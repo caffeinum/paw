@@ -28,6 +28,18 @@
  *    so a manager that hung during a long starvation still surfaces the same day, with the load named.
  * A broker that can't be reached (wifi down, a fly redeploy) says nothing about the manager: that probe
  * neither counts nor ends the streak. Any answer ends it; a different pid set starts a new one.
+ *
+ * WHO IS TOLD (`told`): the report goes to the keeper's log once, and to each of two channels until it lands —
+ * the desktop (`osascript`, this machine's screen) and the MESH (a DM from the peer `keeper` to every human
+ * peer on the space's roster, so a headless machine's hang reaches the operator's chat on another machine;
+ * the broker is known to answer whenever a manager is judged silent). A channel that fails is retried on
+ * later ticks, up to {@link TELL_TRIES}; the log says the first failure and the giving up, nothing between.
+ * The end of a reported streak goes once to the channels the report reached.
+ *
+ * A BLIND watch (`spaces/<s>/hangwatch-blind.json`): a probe that can't judge the manager — the broker
+ * unreachable, or the broker answering but refusing the probe's credentials — is no miss, so a watch that
+ * only ever gets such verdicts would say nothing forever. {@link BLIND_MS} (2h) of nothing but those is said
+ * once (log + desktop), and once more when the watch sees again.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -40,6 +52,20 @@ export const HANG_STARVED_MS = 2 * 3_600_000;
 export const STARVED_FACTOR = 2;
 /** A record the keeper hasn't touched for this long is not evidence (the keeper stopped ticking). */
 export const HANG_STALE_MS = 10 * 60_000;
+/** How many ticks a report channel that fails is retried before the keeper gives up on it for the streak. */
+export const TELL_TRIES = 30;
+/** A watch that can't judge the manager for this long is said once. */
+export const BLIND_MS = 2 * 3_600_000;
+
+/** Where a report goes besides the log: this machine's screen, and the human peers on the mesh. */
+export type TellChannel = "desktop" | "mesh";
+export const TELL_CHANNELS: readonly TellChannel[] = ["desktop", "mesh"];
+/** One channel's delivery of a streak's report: when it landed, else how many ticks tried and the last failure. */
+export interface Tell {
+  at?: number;
+  tries: number;
+  why?: string;
+}
 
 /** What one probe of a manager found. */
 export type ProbeVerdict =
@@ -47,7 +73,9 @@ export type ProbeVerdict =
   /** The broker answered and the manager did not (timeout, no responders, a resolve that never came back). */
   | { kind: "silent"; why: string }
   /** The probe couldn't reach the broker — says nothing about the manager. */
-  | { kind: "unreachable"; why: string };
+  | { kind: "unreachable"; why: string }
+  /** The broker answered but refused the probe (credentials, permissions) — the watch can't judge the manager. */
+  | { kind: "blind"; why: string };
 
 export interface HangState {
   v: 1;
@@ -65,8 +93,10 @@ export interface HangState {
   /** load1 / cores at the last miss. */
   load: number;
   cores: number;
-  /** Set once the streak was reported; the report is never repeated for this streak. */
+  /** Set once the streak was reported; the log line is never repeated for this streak. */
   alertedAt?: number;
+  /** Per channel, where the report has (not yet) landed — see WHO IS TOLD above. */
+  told?: Partial<Record<TellChannel, Tell>>;
 }
 
 export type HangEvent =
@@ -94,14 +124,32 @@ export function readHangState(space: string, home = pawHome()): HangState | unde
   const nums = [s?.since, s?.lastProbe, s?.misses, s?.calmMisses, s?.load, s?.cores];
   if (s?.v !== 1 || s.space !== space || !Array.isArray(s.pids) || !s.pids.every((p) => Number.isInteger(p) && p > 0) || !nums.every((n) => typeof n === "number" && Number.isFinite(n)) || typeof s.why !== "string")
     throw new Error(`paw: hang watch record ${p} has an unexpected shape — delete it to reset`);
+  if (s.told !== undefined && !validTold(s.told)) throw new Error(`paw: hang watch record ${p} has an unexpected shape — delete it to reset`);
   return s;
 }
 
-export function writeHangState(s: HangState, home = pawHome()): void {
-  const p = hangStatePath(s.space, home);
+const validTold = (t: unknown): boolean =>
+  typeof t === "object" &&
+  t !== null &&
+  Object.entries(t).every(([k, v]) => (TELL_CHANNELS as readonly string[]).includes(k) && typeof v === "object" && v !== null && Number.isInteger((v as Tell).tries) && ((v as Tell).at === undefined || Number.isFinite((v as Tell).at)));
+
+/** Atomic replace through a tmp file of this process's own (two writers never share one). */
+function writeAtomic(p: string, body: unknown): void {
   mkdirSync(join(p, ".."), { recursive: true });
-  writeFileSync(`${p}.tmp`, JSON.stringify(s, null, 2) + "\n");
-  renameSync(`${p}.tmp`, p);
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(body, null, 2) + "\n");
+  renameSync(tmp, p);
+}
+
+export function writeHangState(s: HangState, home = pawHome()): void {
+  writeAtomic(hangStatePath(s.space, home), s);
+}
+
+/** Move a record that doesn't read aside (`<file>.corrupt-<stamp>`) so the watch can start fresh; returns where it went. */
+export function setAsideRecord(p: string, now: number): string {
+  const to = `${p}.corrupt-${now}`;
+  renameSync(p, to);
+  return to;
 }
 
 export function clearHangState(space: string, home = pawHome()): void {
@@ -147,7 +195,7 @@ export function hangStep(
     if (cur?.alertedAt !== undefined) events.push({ kind: "ended", how: "answers", state: cur });
     return { next: undefined, events };
   }
-  if (v.kind === "unreachable") return { next: cur ? { ...cur, lastProbe: o.now } : undefined, events };
+  if (v.kind === "unreachable" || v.kind === "blind") return { next: cur ? { ...cur, lastProbe: o.now } : undefined, events };
   const calm = !starved(o.load, o.cores);
   const next: HangState = {
     ...(cur ?? { v: 1 as const, space: o.space, pids: sortedPids(o.pids), since: o.now, misses: 0, calmMisses: 0 }),
@@ -165,6 +213,15 @@ export function hangStep(
   }
   return { next, events };
 }
+
+/** The channels a reported streak's report still has to reach (not landed, not given up). Pure. */
+export function pendingTells(s: HangState | undefined): TellChannel[] {
+  if (s?.alertedAt === undefined) return [];
+  return TELL_CHANNELS.filter((c) => s.told?.[c]?.at === undefined && (s.told?.[c]?.tries ?? 0) < TELL_TRIES);
+}
+
+/** The channels a reported streak's report reached — where its end is said. Pure. */
+export const toldChannels = (s: HangState): TellChannel[] => TELL_CHANNELS.filter((c) => s.told?.[c]?.at !== undefined);
 
 /** No manager of this home runs the space any more. Pure. */
 export function hangGone(prev: HangState | undefined): HangEvent[] {
@@ -226,4 +283,83 @@ export function hangSay(e: HangEvent, now: number): HangSay {
       return { log: `paw keeper: ✓ ${who} ${what}`, notify: { title: `paw: ${s.space}'s manager ${e.how === "answers" ? "answers again" : e.how === "gone" ? "is gone" : "was replaced"}`, body: `${who} ${what}` } };
     }
   }
+}
+
+/** The mesh DM for an event (the peer `keeper` to every human peer): the report and its end, naming the
+ *  machine whose keeper saw it — the restart runs THERE. `started` is the log's alone. Pure. */
+export function hangMeshText(e: HangEvent, now: number, machine: string): string | undefined {
+  const s = e.state;
+  if (e.kind === "started") return undefined;
+  if (e.kind === "alert") {
+    const load = starved(s.load, s.cores) ? ` Host load is ${s.load.toFixed(0)}/${s.cores} — a restart won't fix starvation.` : "";
+    return `✕ ${s.space}'s manager on ${machine} isn't answering: ${hangFact(s, now)}. Nothing was restarted.${load} When you choose, on ${machine}: \`${hangRestartCommand(s.space)}\` (bounces every agent ${machine} runs in ${s.space} — your go)`;
+  }
+  const say = hangSay(e, now).log.replace(/^paw keeper: ✓ /, "");
+  return `✓ on ${machine}: ${say}`;
+}
+
+/** A watch that can't judge the manager (see A BLIND watch above). */
+export interface BlindState {
+  v: 1;
+  space: string;
+  /** What the probes got: the broker unreachable, or the broker refusing the probe. */
+  kind: "unreachable" | "blind";
+  since: number;
+  lastProbe: number;
+  probes: number;
+  why: string;
+  /** Set once said; never repeated for this streak. */
+  toldAt?: number;
+}
+
+export type BlindEvent = { kind: "blind"; state: BlindState } | { kind: "sees"; state: BlindState };
+
+export function blindStatePath(space: string, home = pawHome()): string {
+  return join(home, "spaces", space, "hangwatch-blind.json");
+}
+
+export function readBlindState(space: string, home = pawHome()): BlindState | undefined {
+  const p = blindStatePath(space, home);
+  if (!existsSync(p)) return undefined;
+  let s: BlindState;
+  try {
+    s = JSON.parse(readFileSync(p, "utf8")) as BlindState;
+  } catch (e) {
+    throw new Error(`paw: hang watch record ${p} is not JSON (${(e as Error).message}) — delete it to reset`);
+  }
+  const nums = [s?.since, s?.lastProbe, s?.probes];
+  if (s?.v !== 1 || s.space !== space || (s.kind !== "unreachable" && s.kind !== "blind") || !nums.every((n) => typeof n === "number" && Number.isFinite(n)) || typeof s.why !== "string" || (s.toldAt !== undefined && !Number.isFinite(s.toldAt)))
+    throw new Error(`paw: hang watch record ${p} has an unexpected shape — delete it to reset`);
+  return s;
+}
+
+export function writeBlindState(s: BlindState, home = pawHome()): void {
+  writeAtomic(blindStatePath(s.space, home), s);
+}
+
+export function clearBlindState(space: string, home = pawHome()): void {
+  rmSync(blindStatePath(space, home), { force: true });
+}
+
+/** One probe applied to the blind record. A gap of more than {@link HANG_STALE_MS} since the last probe (the
+ *  keeper wasn't ticking: a sleeping laptop) starts a new streak. Pure. */
+export function blindStep(prev: BlindState | undefined, o: { space: string; verdict: ProbeVerdict; now: number }): { next: BlindState | undefined; events: BlindEvent[] } {
+  const v = o.verdict;
+  if (v.kind === "answered" || v.kind === "silent") return { next: undefined, events: prev?.toldAt !== undefined ? [{ kind: "sees", state: prev }] : [] };
+  const cur = prev && o.now - prev.lastProbe <= HANG_STALE_MS ? prev : undefined;
+  const next: BlindState = { ...(cur ?? { v: 1 as const, space: o.space, since: o.now, probes: 0 }), kind: v.kind, lastProbe: o.now, why: v.why, probes: (cur?.probes ?? 0) + 1 };
+  if (next.toldAt === undefined && o.now - next.since >= BLIND_MS) {
+    next.toldAt = o.now;
+    return { next, events: [{ kind: "blind", state: next }] };
+  }
+  return { next, events: [] };
+}
+
+/** What the keeper says for a blind event. Pure. */
+export function blindSay(e: BlindEvent, now: number): HangSay {
+  const s = e.state;
+  if (e.kind === "sees") return { log: `paw keeper: ✓ the hang watch sees ${s.space}'s manager again (it couldn't for ${spanText(s.lastProbe - s.since)}: ${s.why})` };
+  const what = s.kind === "unreachable" ? `the broker hasn't answered (${s.why})` : `the broker refuses the keeper's probe (${s.why})`;
+  const body = `${what} for ${spanText(now - s.since)}, ${probes(s.probes)} — a hang of ${s.space}'s manager would go unreported until this clears`;
+  return { log: `paw keeper: ⚠ can't watch ${s.space}'s manager: ${body}`, notify: { title: `paw: can't watch ${s.space}'s manager`, body } };
 }

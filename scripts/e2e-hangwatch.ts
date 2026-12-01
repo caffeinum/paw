@@ -9,8 +9,9 @@
  *   1 `paw status` brings up mesh + manager; a real sweep finds it answering (no record)
  *   2 SIGSTOP the test manager: a real sweep's probe says `silent` inside the cap, a streak starts
  *   3 the streak's nine earlier minutes are seeded (the clock is the only thing faked): the next real sweep
- *     REPORTS once — the log line + one notification naming `paw restart --full --space <s>`; another sweep
- *     does not repeat it
+ *     REPORTS once — the log line + one notification naming `paw restart --full --space <s>` + one REAL mesh
+ *     DM from the peer `keeper` to the space's human peer (read back with `paw inbox --json`); another sweep
+ *     does not repeat any of them
  *   4 the readers: `paw status --problems --json` shows ONE manager-hung row without waiting on the hung ps;
  *     `paw doctor` names the keeper's streak; a verb that needs the manager fails with the keeper's fact
  *   5 SIGCONT: a real sweep says ONE recovery line, the record is gone, `--problems` reads the space again
@@ -90,8 +91,14 @@ try {
   const alert = logs.find((l) => l.startsWith(`paw keeper: ✕ ${space}:`));
   ok(r3?.events.some((e) => e.kind === "alert") === true && !!alert && alert.includes(`paw restart --full --space ${space}`) && alert.includes("Nothing was restarted"), `3 reported: ${alert}`);
   ok(process.env.PAW_E2E_NOTIFY === "1" || (notes.length === 1 && notes[0]!.includes(`paw restart --full --space ${space}`)), `  one notification: ${notes[0] ?? "(shown on the desktop)"}`);
+  const reached = logs.find((l) => /the report reached .* on the mesh/.test(l));
+  ok(reached === 'paw keeper: the report reached you on the mesh (as "keeper")', `  mesh, to the human peer only (never the manager's endpoint): ${reached ?? logs.filter((l) => /mesh/.test(l)).join(" | ")}`);
+  type Inbox = { messages: Array<{ from?: string; text?: string }> };
+  const inbox = () => (JSON.parse(paw("inbox", "--json").stdout) as Inbox).messages.filter((m) => m.from === "keeper");
+  const dms = inbox();
+  ok(dms.length === 1 && (dms[0]!.text ?? "").includes(`paw restart --full --space ${space}`) && (dms[0]!.text ?? "").includes("isn't answering"), `  the human peer's inbox holds it: ${dms[0]?.text ?? JSON.stringify(dms)}`);
   await sweep();
-  ok(logs.filter((l) => l.startsWith(`paw keeper: ✕ ${space}:`)).length === 1 && notes.length <= 1, "  the next tick does not repeat it");
+  ok(logs.filter((l) => l.startsWith(`paw keeper: ✕ ${space}:`)).length === 1 && notes.length <= 1 && inbox().length === 1, "  the next tick does not repeat it (log, notification, mesh)");
 
   const pj = paw("status", "--problems", "--json");
   const j = JSON.parse(pj.stdout) as { spaces: Array<{ space: string; read: string }>; problems: Array<{ reason: string; name: string; fact: string; actions: Array<{ cmd: string; key?: string }> }> };
@@ -109,6 +116,8 @@ try {
   frozen = [];
   const r5 = await sweep();
   ok(r5?.verdict?.kind === "answered" && r5.events.some((e) => e.kind === "ended") && logs.some((l) => l.includes("answers again")) && H.readHangState(space) === undefined, `5 thawed: ${logs.find((l) => l.includes("answers again"))}`);
+  const endDm = inbox().find((m) => (m.text ?? "").includes("answers again"));
+  ok(!!endDm && logs.includes('paw keeper: its end reached you on the mesh (as "keeper")'), `  its end reached the mesh too: ${endDm?.text}`);
   const back = JSON.parse(paw("status", "--problems", "--json").stdout) as { spaces: Array<{ space: string; read: string }> };
   ok(back.spaces.find((s) => s.space === space)?.read === "ok", "  --problems reads the space again");
 

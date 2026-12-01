@@ -143,7 +143,13 @@ console.log("classifyMiss");
   assert(v("no manager answered on the endpoint rails (no-responders: x)") === JSON.stringify({ kind: "silent", why: "no manager answered" }), "no responders → silent");
   assert(v("timeout") === JSON.stringify({ kind: "silent", why: "no answer" }) && v("deadline-exceeded: describe") === JSON.stringify({ kind: "silent", why: "no answer" }), "a timeout / resolve deadline → silent");
   assert(v("connect ECONNREFUSED 127.0.0.1:4222") === JSON.stringify({ kind: "unreachable", why: "connection refused" }), "connection refused → unreachable (the broker, not the manager)");
-  assert(v("Authorization Violation") === JSON.stringify({ kind: "unreachable", why: "rejected credentials" }), "rejected credentials → unreachable");
+  assert(v("Authorization Violation") === JSON.stringify({ kind: "blind", why: "rejected credentials" }), "rejected credentials after the broker answered → blind (the watch can't judge), never unreachable");
+  assert(v('Permissions Violation for Publish to "ep.inst.x.y.ps"') === JSON.stringify({ kind: "blind", why: "rejected credentials" }) && v("user authentication expired") === JSON.stringify({ kind: "blind", why: "rejected credentials" }), "a permission / expired-auth refusal on the rail → blind");
+  assert(
+    v('paw: no manager of this machine has registered in remote space "team2027" yet (no instance identity under /x) — refusing …') === JSON.stringify({ kind: "silent", why: 'no manager of this machine has registered in remote space "team2027" yet' }),
+    "paw's own error: its first clause, never `paw`",
+    W.classifyMiss('paw: no manager of this machine has registered in remote space "team2027" yet (no instance identity under /x) — refusing …'),
+  );
   assert(W.classifyMiss(undefined).kind === "silent" && W.classifyMiss("").kind === "silent", "a refusal with no text is still a miss");
 }
 
@@ -196,6 +202,7 @@ console.log("sweep");
   let clock = T0;
   const logs: string[] = [];
   const notes: string[] = [];
+  const told: string[] = [];
   const verdicts = new Map<string, ProbeVerdict | Error>();
   const base = {
     now: () => clock,
@@ -210,6 +217,8 @@ console.log("sweep");
       return v;
     },
     notify: (title: string, body: string) => void notes.push(`${title} | ${body}`),
+    tell: async (s: string, server: string, text: string) => (told.push(`${s} ${server} ${text}`), ["aleks-macbook", "aleks-mac-mini"]),
+    machine: () => "aleks-mac-mini",
     log: (l: string) => void logs.push(l),
   };
   // b: no manager any more, but a REPORTED streak on disk → one "gone" line, record dropped.
@@ -234,11 +243,20 @@ console.log("sweep");
   }
   const alerts = logs.filter((l) => l.startsWith("paw keeper: ✕ a:"));
   assert(alerts.length === 1 && notes.length - n0 === 1 && /^paw: a's manager isn't answering \|/.test(notes[n0]!), "16 ticks of silence: ONE report, ONE notification", { alerts, notes });
+  assert(
+    told.length === 1 && /^a nats:\/\/fake\/a ✕ a's manager on aleks-mac-mini isn't answering: manager pid 111 hasn't answered the keeper for 10m — 11 probes \(last: no answer\)\. Nothing was restarted\. When you choose, on aleks-mac-mini: `paw restart --full --space a`/.test(told[0]!),
+    "…and ONE mesh report to the human peers, naming the machine and the command (the mini's hang reaches the mac)",
+    told,
+  );
+  assert(logs.filter((l) => l === 'paw keeper: the report reached aleks-macbook, aleks-mac-mini on the mesh (as "keeper")').length === 1, "who the mesh report reached is one log line");
+  const toldRec = H.readHangState("a")?.told;
+  assert(toldRec?.desktop?.at !== undefined && toldRec.mesh?.at !== undefined, "the record says both channels landed", toldRec);
   // The notifier failing is said, never fatal.
   verdicts.set("a", { kind: "answered", ms: 5 });
   clock = T0 + 16 * MIN;
   const rec = await W.hangwatchSweep({ ...base, spaces: () => ["a"], managers: () => ({ ours: [111], unknown: [] }), notify: () => { throw new Error("no GUI here"); } });
-  assert(rec[0]!.events[0]?.kind === "ended" && logs.some((l) => /a's manager \(pid 111\) answers again/.test(l)) && logs.some((l) => /couldn't show the desktop notification \(no GUI here\) — the line above is the report/.test(l)) && !existsSync(H.hangStatePath("a")), "it answers: one recovery line; a notifier that throws is logged", logs.slice(-3));
+  assert(rec[0]!.events[0]?.kind === "ended" && logs.some((l) => /a's manager \(pid 111\) answers again/.test(l)) && logs.some((l) => /couldn't send the desktop notification of that \(no GUI here\) — the line above is the report/.test(l)) && !existsSync(H.hangStatePath("a")), "it answers: one recovery line; a notifier that throws is logged", logs.slice(-3));
+  assert(told.length === 2 && /^a nats:\/\/fake\/a ✓ on aleks-mac-mini: a's manager \(pid 111\) answers again/.test(told[1]!), "the end goes to the mesh too, once", told);
   // Bounded and concurrent: two spaces whose managers never answer finish together, at the cap.
   const t0 = Date.now();
   const never: import("../src/hangwatch.ts").ProbeDeps = { broker: async () => true, ps: () => new Promise(() => {}), capMs: 800 };
@@ -247,6 +265,239 @@ console.log("sweep");
   assert(out.every((o) => o.verdict?.kind === "silent") && took < 1300, `two hung managers are probed concurrently, the sweep ends at the cap (${took}ms)`, out);
   H.clearHangState("x");
   H.clearHangState("y");
+}
+
+console.log("delivery: retried until it lands, never repeated");
+{
+  const home = process.env.PAW_HOME!;
+  let clock = T0;
+  const logs: string[] = [];
+  const shown: string[] = [];
+  const told: string[] = [];
+  let notifyFails = 0;
+  let tellFails = 0;
+  let verdict: ProbeVerdict = silent;
+  const run = (o: Partial<import("../src/hangwatch.ts").SweepDeps> = {}) =>
+    W.hangwatchSweep({
+      now: () => clock,
+      load: () => 2,
+      cores: 10,
+      home,
+      spaces: () => ["d"],
+      managers: () => ({ ours: [444], unknown: [] }),
+      server: () => "tls://b",
+      probe: async () => verdict,
+      notify: (t) => {
+        if (notifyFails > 0) {
+          notifyFails--;
+          throw new Error("osascript failed: timed out");
+        }
+        shown.push(t);
+      },
+      tell: async (_s, _server, text) => {
+        if (tellFails > 0) {
+          tellFails--;
+          throw new Error("no human peer is online on the mesh");
+        }
+        told.push(text);
+        return ["aleks-macbook"];
+      },
+      machine: () => "aleks-mac-mini",
+      log: (l) => void logs.push(l),
+      ...o,
+    });
+  // A notifier that fails for the first 15 ticks of the report, a mesh with nobody on it for 3.
+  for (let i = 0; i <= 10; i++) {
+    clock = T0 + i * MIN;
+    if (i === 10) {
+      notifyFails = 15;
+      tellFails = 3;
+    }
+    await run();
+  }
+  for (let i = 11; i <= 40; i++) {
+    clock = T0 + i * MIN;
+    await run();
+  }
+  assert(shown.length === 1 && told.length === 1, "a failing notifier and an empty mesh are retried each tick: each lands exactly once", { shown, told });
+  assert(logs.filter((l) => l.startsWith("paw keeper: ✕ d:")).length === 1, "the ✕ log line stays one per streak");
+  assert(
+    logs.filter((l) => /couldn't send the desktop notification for d \(osascript failed: timed out\) — retrying each tick, up to 30 times/.test(l)).length === 1 &&
+      logs.filter((l) => /couldn't send the mesh report for d/.test(l)).length === 1,
+    "each channel's first failure is one log line, the retries are quiet",
+    logs.filter((l) => /couldn't/.test(l)),
+  );
+  const rec = H.readHangState("d");
+  assert(rec?.told?.desktop?.tries === 16 && rec.told.desktop.at === T0 + 25 * MIN && rec.told.mesh?.tries === 4, "the record keeps the tries and when each landed", rec?.told);
+
+  // A mesh that never takes it: given up after TELL_TRIES, said once; a non-silent verdict doesn't spend a try.
+  H.clearHangState("d");
+  logs.length = 0;
+  told.length = 0;
+  tellFails = 1_000;
+  for (let i = 0; i <= 10; i++) {
+    clock = T0 + i * MIN;
+    await run();
+  }
+  verdict = { kind: "unreachable", why: "no route" };
+  for (let i = 11; i <= 20; i++) {
+    clock = T0 + i * MIN;
+    await run();
+  }
+  assert(H.readHangState("d")?.told?.mesh?.tries === 1, "the mesh isn't tried while the broker doesn't answer (no try spent)", H.readHangState("d")?.told);
+  verdict = silent;
+  for (let i = 21; i <= 70; i++) {
+    clock = T0 + i * MIN;
+    await run();
+  }
+  assert(H.readHangState("d")?.told?.mesh?.tries === H.TELL_TRIES && logs.filter((l) => /gave up on the mesh report for d after 30 tries \(last: no human peer is online on the mesh\)/.test(l)).length === 1, "a channel that never lands: given up after 30 tries, one line", logs.filter((l) => /mesh/.test(l)));
+  tellFails = 0;
+  verdict = { kind: "answered", ms: 3 };
+  clock = T0 + 71 * MIN;
+  await run();
+  assert(told.length === 0 && logs.some((l) => /d's manager \(pid 444\) answers again/.test(l)), "its end goes only where the report landed (desktop), not to the mesh it never reached", told);
+  verdict = silent;
+  H.clearHangState("d");
+}
+
+console.log("a listing that failed is never 'gone'");
+{
+  const home = process.env.PAW_HOME!;
+  const logs: string[] = [];
+  const notes: string[] = [];
+  const reported: HangState = { v: 1, space: "e", pids: [555, 556], since: T0, lastProbe: T0 + 20 * MIN, misses: 20, calmMisses: 20, why: "no answer", load: 1, cores: 10, alertedAt: T0 + 10 * MIN, told: { desktop: { at: T0 + 10 * MIN, tries: 1 } } };
+  H.writeHangState(reported);
+  const base = { now: () => T0 + 21 * MIN, load: () => 2, cores: 10, home, spaces: () => ["e"], server: () => "nats://x", probe: async () => silent, notify: (t: string) => void notes.push(t), tell: async () => [], machine: () => "m", log: (l: string) => void logs.push(l) };
+  let r = await W.hangwatchSweep({ ...base, managers: () => ({ ours: [], unknown: [{ pid: 555, why: "ps of pid 555 was stopped by SIGTERM (over 5s)" }, { pid: 556, why: "ps of pid 556 was stopped by SIGTERM (over 5s)" }] }) });
+  assert(r[0]!.events.length === 0 && notes.length === 0 && JSON.stringify(H.readHangState("e")) === JSON.stringify(reported), "a ps that timed out for the hung pids: no 'gone', no notification, the record untouched", { events: r[0]!.events, notes });
+  r = await W.hangwatchSweep({ ...base, managers: () => ({ ours: [555], unknown: [{ pid: 556, why: "ps of pid 556 failed (EAGAIN)" }] }) });
+  assert(r[0]!.events.length === 0 && H.readHangState("e")?.pids.join() === "555,556" && logs.some((l) => /hang watch of e skipped this tick — couldn't look at pid 556; the record is kept/.test(l)), "one pid of the streak unlistable: not 'replaced' either — the tick is skipped, said", logs.slice(-2));
+  r = await W.hangwatchSweep({ ...base, managers: () => { throw new Error("couldn't list e's manager processes (pgrep stopped by SIGTERM, over 5s)"); } });
+  assert(r[0]!.error !== undefined && H.readHangState("e") !== undefined && notes.length === 0, "a pgrep that failed: the space's error line, the record kept");
+
+  // The real listing: a fake `ps`/`pgrep` that fail are errors, never "exited".
+  const bin = join(ROOT, "fakebin");
+  const { mkdirSync, chmodSync } = await import("node:fs");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "ps"), "#!/bin/sh\necho 'ps: boom' >&2\nexit 2\n");
+  writeFileSync(join(bin, "pgrep"), "#!/bin/sh\necho 'pgrep: boom' >&2\nexit 3\n");
+  chmodSync(join(bin, "ps"), 0o755);
+  chmodSync(join(bin, "pgrep"), 0o755);
+  const realPath = process.env.PATH;
+  const gone = W.ownManagers("e", home, () => [99_999_991]);
+  assert(gone.ours.length === 0 && gone.unknown.length === 0, "a pid the real ps says doesn't exist: exited (not unknown)", gone);
+  process.env.PATH = `${bin}:${realPath}`;
+  try {
+    const failed = W.ownManagers("e", home, () => [process.pid]);
+    assert(failed.ours.length === 0 && failed.unknown.length === 1 && /ps of pid \d+ exited 2: ps: boom/.test(failed.unknown[0]!.why), "a ps that fails: the pid is UNKNOWN with the reason, never dropped as exited", failed);
+    await throwsAsync(() => W.listManagerPids("e"), /couldn't list e's manager processes \(pgrep exited 3: pgrep: boom\)/, "a pgrep that fails throws, never []");
+  } finally {
+    process.env.PATH = realPath;
+  }
+  assert(W.listManagerPids("hangwatch-no-such-space-xyz").length === 0, "a pgrep that matches nothing is [] (exit 1)");
+  H.clearHangState("e");
+}
+
+console.log("one sweep per space at a time");
+{
+  const home = process.env.PAW_HOME!;
+  const notes: string[] = [];
+  H.writeHangState({ v: 1, space: "f", pids: [666], since: T0, lastProbe: T0 + 9 * MIN, misses: 10, calmMisses: 9, why: "no answer", load: 1, cores: 10 });
+  const sweepF = () =>
+    W.hangwatchSweep({
+      now: () => T0 + 10 * MIN,
+      load: () => 2,
+      cores: 10,
+      home,
+      spaces: () => ["f"],
+      managers: () => ({ ours: [666], unknown: [] }),
+      server: () => "nats://x",
+      probe: () => new Promise((r) => setTimeout(() => r(silent), 300)),
+      notify: (t) => void notes.push(t),
+      tell: async () => ["you"],
+      machine: () => "m",
+      log: () => {},
+    });
+  const [a, b] = await Promise.all([sweepF(), sweepF()]);
+  const rs = [a![0]!, b![0]!];
+  assert(rs.filter((r) => r.skipped).length === 1 && rs.filter((r) => r.events.some((e) => e.kind === "alert")).length === 1 && notes.length === 1, "two sweeps at once: one runs, one is skipped — ONE alert, ONE notification", { rs, notes });
+  assert(H.readHangState("f")?.misses === 11 && !existsSync(join(home, "spaces", "f", "hangwatch.lock")), "no lost increment; the lock is released", H.readHangState("f"));
+  H.clearHangState("f");
+}
+
+console.log("an unreadable record and a blind watch are said once");
+{
+  const home = process.env.PAW_HOME!;
+  const logs: string[] = [];
+  const notes: string[] = [];
+  let clock = T0;
+  let verdict: ProbeVerdict = { kind: "blind", why: "rejected credentials" };
+  const run = () =>
+    W.hangwatchSweep({
+      now: () => clock,
+      load: () => 2,
+      cores: 10,
+      home,
+      spaces: () => ["g"],
+      managers: () => ({ ours: [777], unknown: [] }),
+      server: () => "nats://x",
+      probe: async () => verdict,
+      notify: (t, body) => void notes.push(`${t} | ${body}`),
+      tell: async () => ["you"],
+      machine: () => "m",
+      log: (l) => void logs.push(l),
+    });
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(join(home, "spaces", "g"), { recursive: true });
+  writeFileSync(H.hangStatePath("g"), "{trunc");
+  await run();
+  const moved = logs.filter((l) => /hang watch record .*hangwatch\.json is not JSON .* moved it to .*hangwatch\.json\.corrupt-\d+; the hang watch of g starts fresh/.test(l));
+  assert(moved.length === 1 && notes.length === 1 && /hang watch record was unreadable/.test(notes[0]!) && !existsSync(H.hangStatePath("g")), "a truncated record: moved aside, said once (log + desktop)", { logs, notes });
+  for (let i = 1; i <= 121; i++) {
+    clock = T0 + i * MIN;
+    await run();
+  }
+  assert(logs.filter((l) => /not JSON/.test(l)).length === 1, "…and never again — the watch runs on");
+  const blindLines = logs.filter((l) => l.startsWith("paw keeper: ⚠ can't watch g's manager"));
+  assert(
+    blindLines.length === 1 && /the broker refuses the keeper's probe \(rejected credentials\) for 2h, 121 probes — a hang of g's manager would go unreported until this clears/.test(blindLines[0]!) && notes.length === 2 && /^paw: can't watch g's manager \|/.test(notes[1]!),
+    "2h of a blind watch: ONE log line + ONE notification",
+    { blindLines, notes },
+  );
+  assert(H.readHangState("g") === undefined, "blind probes never count as misses");
+  verdict = silent;
+  clock = T0 + 122 * MIN;
+  await run();
+  assert(logs.some((l) => /✓ the hang watch sees g's manager again \(it couldn't for 2h: rejected credentials\)/.test(l)) && H.readBlindState("g") === undefined && H.readHangState("g")?.misses === 1, "it sees again: one line, the blind record gone, the miss counts", logs.slice(-3));
+
+  // Unreachable for 2h is said too; a sleeping laptop's gap restarts the count.
+  const b0 = H.blindStep(undefined, { space: "g", verdict: { kind: "unreachable", why: "no route" }, now: T0 });
+  const gap = H.blindStep(b0.next, { space: "g", verdict: { kind: "unreachable", why: "no route" }, now: T0 + 3 * 3_600_000 });
+  assert(gap.events.length === 0 && gap.next?.since === T0 + 3 * 3_600_000, "a gap the keeper didn't tick through starts a new blind streak, never an instant report", gap);
+  assert(/the broker hasn't answered \(no route\)/.test(H.blindSay({ kind: "blind", state: { ...b0.next!, toldAt: T0 } }, T0 + 2 * 3_600_000).log), "an unreachable broker is said as such");
+  H.clearHangState("g");
+}
+
+console.log("human peers on the roster");
+{
+  const now = T0;
+  const pres = (name: string, id: string, kind: string, status = "idle", ts = now, role?: string) => ({ card: { name, id, kind, ...(role ? { role } : {}) }, status, ts }) as unknown as import("@cotal-ai/core").Presence;
+  const hs = W.humanPeers(
+    [
+      pres("aleks-macbook", "o.a", "endpoint"),
+      pres("aleks-macbook", "o.a", "endpoint"),
+      pres("aleks-mac-mini", "o.b", "endpoint"),
+      pres("lizard", "o.c", "agent"),
+      pres("paw-bind", "o.d", "endpoint"),
+      pres("keeper", "o.e", "endpoint"),
+      pres("you", "o.f", "endpoint", "offline"),
+      pres("old", "o.g", "endpoint", "idle", now - 60_000),
+      pres("manager", "o.h", "endpoint", "idle", now, "manager"),
+      pres("console", "o.i", "endpoint", "idle", now, "operator"),
+    ],
+    now,
+  );
+  assert(JSON.stringify(hs) === JSON.stringify([{ id: "o.a", name: "aleks-macbook" }, { id: "o.b", name: "aleks-mac-mini" }, { id: "o.i", name: "console" }]), "live endpoint presences with no role (or cotal's operator console), one per id; agents, the manager, paw-* tools, the keeper and stale/offline records are not humans", hs);
 }
 
 console.log("ownership");
