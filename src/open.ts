@@ -125,7 +125,7 @@ async function open(argv: string[]): Promise<void> {
   const noSeat = noSeatHereRefusal(space, name, folder);
   if (noSeat) throw new Error(noSeat);
   // The mesh + manager come up only now, once this open may go ahead (a remote space needs its own).
-  await ensure({ needMesh: true, needManager: true, ...(isRemoteSpace(space) ? { space } : {}) });
+  await ensure({ needMesh: true, needManager: true, space });
   await attachResolved(space, name, { folder, model, brief, kind, noAttach });
 }
 

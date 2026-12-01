@@ -68,7 +68,6 @@ async function gateDm(ensureFn: () => Promise<unknown>, args: string[], space: s
     expired: (e) => new Error(waitExpiredMessage({ server, budgetMs: waitMs, meshUp: false, lastError: e.message })),
   });
 }
-const { isRemoteSpace } = await import("../src/server.ts");
 const { serverFlagFor } = await import("../src/server-flag.ts");
 
 /** Verbs bin/paw.ts answers itself without any registry Command — they load no command module. */
@@ -232,9 +231,9 @@ try {
     throw new Error(`paw: unknown command "${cmd}" — run \`paw\` for the list, or \`paw cotal ${cmd} …\` for a raw cotal verb.`);
   }
 
-  // The gate ensures the CURRENT space (PAW_SPACE or the default), as it always has — except when the
-  // command names a REMOTE space with --space: then that space's broker/manager is the one it needs.
-  // `<agent>#<space>` becomes `<agent> --space <space>` FIRST, so the gate below ensures that space.
+  // The gate ensures the space the command runs in: --space / `<agent>#<space>` (hoisted to --space
+  // FIRST), else PAW_SPACE or the default. A local --space once fell through to PAW_SPACE here, so
+  // `paw attach yapless#paw` under PAW_SPACE=team2027 failed on team2027's hung manager (2026-12-01).
   const args = hoistAddressSpace(cmd, raw.slice(1));
   // A machine checkup over every space resolves no default space and gates nothing: it must run even
   // under an empty PAW_SPACE, one of the states it reports.
@@ -256,7 +255,7 @@ try {
     // without one must not start failing on a malformed PAW_SERVER or record it never reads.
     const serverFlag = explicitServer(args);
     const vetted = cmd !== "mesh" && serverFlag !== undefined ? withServer(args, serverFlagFor(space, serverFlag)) : args;
-    const gate = isRemoteSpace(space) ? { space } : {};
+    const gate = { space };
     if (cmd === "dm") await gateDm(() => ensure({ needMesh: true, needManager: true, ...gate }), vetted, space);
     else if (NEEDS_MANAGER.has(cmd)) await ensure({ needMesh: true, needManager: true, ...gate });
     else if (NEEDS_MESH.has(cmd)) await ensure({ needMesh: true, ...gate });
