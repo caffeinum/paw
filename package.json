@@ -40,6 +40,7 @@
     "check:github": "node scripts/check-github.ts",
     "check:images": "node scripts/check-images.ts",
     "check:launch": "node scripts/check-launch.ts",
+    "check:launcher": "node scripts/check-launcher.ts",
     "check:log": "node scripts/check-log.ts",
     "check:loop": "node scripts/check-loop.ts",
     "check:markdown": "node scripts/check-markdown.ts",

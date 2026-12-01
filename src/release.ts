@@ -78,6 +78,30 @@ export function releaseIdOfRoot(root: string, dir = releasesDir()): string | und
   return rel && !rel.startsWith("..") && !rel.includes("/") && !isAbsolute(rel) && !rel.startsWith(".") ? rel : undefined;
 }
 
+/**
+ * The release THIS process's own code runs from, or undefined when it runs from a checkout. The
+ * global launcher (scripts/paw-launcher.sh) runs the CLI from the current release when the checkout's
+ * node_modules is missing or off its lockfile, so a verb that reads or bakes "the checkout" (snapshot
+ * it, point a launchd job at it) must ask this first instead of trusting REPO_ROOT. (PAW_RELEASE=dev
+ * can't land here: the launcher refuses it on a broken checkout, and daemonRoot() stays untouched —
+ * it is in the manager's launch closure, so changing it would cost a full restart.) Both spellings are compared — the runtime may hand us the realpath (`/private/var`) of a
+ * `$PAW_HOME` under `/var`.
+ */
+export function releaseOfCode(root = REPO_ROOT): string | undefined {
+  const real = (p: string) => (existsSync(p) ? realpathSync(p) : p);
+  return releaseIdOfRoot(root) ?? releaseIdOfRoot(real(root), real(releasesDir()));
+}
+
+/** Throw unless this process runs from a checkout: `what` would otherwise read a release as one. */
+export function assertRunsFromCheckout(what: string, root = REPO_ROOT): void {
+  const id = releaseOfCode(root);
+  if (id === undefined) return;
+  throw new Error(
+    `paw: ${what} needs the checkout, but this paw runs from release ${id} (the launcher runs the release ` +
+      `while the checkout's node_modules is missing or off its lockfile) — run \`pnpm install --frozen-lockfile\` in the checkout, then retry.`,
+  );
+}
+
 /** Every file under `dir` (relative paths), sorted, skipping node_modules and dot-dirs — the same
  *  walk on the same tree must always yield the same list, or the id isn't deterministic. */
 function walk(root: string, rel = ""): string[] {

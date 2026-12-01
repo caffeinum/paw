@@ -31,8 +31,10 @@
  * stale by the next reboot. A space with no record starts nothing. An older plist (no `--boot`) keeps
  * starting only its own space until `paw launchd install` is re-run — `status` says so.
  *
- * Runs the CLI the documented way — plain node (native TS) over the CHECKOUT's bin/paw.ts (the daemons it
- * ensures resolve through the pinned release, as always). PATH is written into the plist from
+ * Runs the CLI the way an interactive `paw` does — through paw's launcher (`$PAW_HOME/bin/paw-launcher`,
+ * rendered from scripts/paw-launcher.sh), on node: the CHECKOUT's bin/paw.mjs while its node_modules matches
+ * the lockfile, else the current release's with one note (2026-12-01). The daemons it ensures resolve
+ * through the pinned release, as always. PATH is written into the plist from
  * `toolDirs()` because launchd starts jobs with a minimal environment — the same class of failure
  * `nodeBin`/`withToolPath` exist for.
  *
@@ -40,13 +42,14 @@
  */
 import { registry, type Command } from "@cotal-ai/core";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { psRowAlive, type PsRow } from "../addressing.ts";
 import { withManagerControl } from "../control.ts";
+import { JOB_LAUNCHER, LAUNCHER_TEMPLATE, jobEntry, renderLauncher } from "../launcher.ts";
 import { nodeBin, resolveSpace, toolDirs } from "../lifecycle.ts";
-import { REPO_ROOT } from "../release.ts";
+import { REPO_ROOT, assertRunsFromCheckout } from "../release.ts";
 import { pawServer } from "../server.ts";
 import { FLEET_LABEL, fleetJobBoots, GLOBAL_INTERVAL_S, GLOBAL_LABEL, jobState, launchctl, launchdDomain, plistPath, readJobPlist, renameInFleetArgs, WEB_LABEL } from "../launchd-plist.ts";
 
@@ -143,11 +146,14 @@ ${env}
  *  real node binary lives in a VERSIONED directory — brew's Cellar (a `brew upgrade node` deleted it and
  *  took paw-web/fleet/global down at once, 2026-08-31) and nvm's `versions/node/vX` alike. On this box
  *  node comes from nvm, never brew (operator rule), and nvm has no fixed symlink — so the stable thing
- *  paw can bake is a SHIM it owns (`$PAW_HOME/bin/<name>`) that sources nvm.sh and execs `nvm which default`
+ *  paw can bake is a SHIM it owns (`$PAW_HOME/bin/<name>`) that sources nvm.sh and asks `nvm which default`
  *  at launch: nvm itself picks the node every time the job starts, so an `nvm install`/`alias default`
- *  later needs no reinstall. Without nvm the shim execs nodeBin() (resolved once, baked).
+ *  later needs no reinstall. Without nvm the shim carries nodeBin() (resolved once, baked).
  *  One shim PER JOB, named after it: macOS lists a launchd agent in Login Items / Background Items under
- *  its executable's basename, so a shared `node` shim made every paw job read "node" (2026-10-19). */
+ *  its executable's basename, so a shared `node` shim made every paw job read "node" (2026-10-19).
+ *  The shim hands that node to paw's launcher (its first argument, {@link writeJobLauncher}) as
+ *  PAW_LAUNCHER_NODE instead of exec'ing node on the checkout itself (2026-12-01), so a job gets the same
+ *  tree check as an interactive `paw`; every exec keeps the job's pid. */
 export function stableNodeBin(name: string): string {
   const nvmDir = process.env.NVM_DIR ?? join(homedir(), ".nvm");
   const dir = join(pawHome(), "bin");
@@ -158,32 +164,56 @@ export function stableNodeBin(name: string): string {
   return shim;
 }
 /** The shim body: nvm's own resolution, no re-implementation. `--no-use` skips the slow auto-use on
- *  source; `nvm which default` prints the absolute binary; exec so the job's pid IS node. */
+ *  source; `nvm which default` prints the absolute binary. */
 export function nvmShim(nvmDir: string): string {
   return `#!/bin/sh
-# paw-owned node shim: let nvm pick the DEFAULT node at launch time (written by \`paw launchd install\`).
+# paw-owned job shim: nvm's DEFAULT node at launch time, handed to paw's launcher ("$1") (written by \`paw launchd install\`).
 export NVM_DIR=${JSON.stringify(nvmDir)}
 . "$NVM_DIR/nvm.sh" --no-use || { echo "paw node shim: can't source $NVM_DIR/nvm.sh" >&2; exit 78; }
-NODE="$(nvm which default 2>/dev/null)"
-[ -x "$NODE" ] || { echo "paw node shim: nvm has no usable default node (nvm alias default <v>)" >&2; exit 78; }
-exec "$NODE" "$@"
+PAW_LAUNCHER_NODE="$(nvm which default 2>/dev/null)"
+[ -x "$PAW_LAUNCHER_NODE" ] || { echo "paw node shim: nvm has no usable default node (nvm alias default <v>)" >&2; exit 78; }
+export PAW_LAUNCHER_NODE
+exec /bin/sh "$@"
 `;
 }
 /** No nvm: the node resolved at install time, behind a named shim all the same. */
 export function fixedShim(node: string): string {
   return `#!/bin/sh
-# paw-owned node shim (written by \`paw launchd install\`; no nvm, so the node resolved at install).
-exec ${JSON.stringify(node)} "$@"
+# paw-owned job shim (written by \`paw launchd install\`; no nvm, so the node resolved at install), handed to paw's launcher ("$1").
+export PAW_LAUNCHER_NODE=${JSON.stringify(node)}
+exec /bin/sh "$@"
 `;
 }
 function pawHome(): string {
   return process.env.PAW_HOME ?? join(homedir(), ".paw");
 }
 
-/** The CLI invocation every job shares: absolute node + the checkout's bin/paw.ts (node strips the
- *  types itself — no tsx). */
+/**
+ * Render the checkout's launcher template (scripts/paw-launcher.sh) with `repo` baked in, to
+ * `$PAW_HOME/bin/paw-launcher`, atomically. Every job runs it: the checkout while its node_modules is the
+ * one pnpm-lock.yaml names, else the current release with one note in the job's log, else a loud exit —
+ * a job that ran `node <checkout>/bin/paw.ts` raw died every 60s with ERR_MODULE_NOT_FOUND when
+ * node_modules vanished, and ran a drifted tree silently (2026-12-01). A rendered copy, not the template in
+ * place: it survives a branch switch to a commit without the template, and doctor can tell when it's stale.
+ */
+export function writeJobLauncher(repo = REPO_ROOT, home = pawHome()): string {
+  const template = join(repo, LAUNCHER_TEMPLATE);
+  if (!existsSync(template)) throw new Error(`paw: ${template} is missing — \`paw launchd install\` needs a checkout that has the launcher template`);
+  const dir = join(home, "bin");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, JOB_LAUNCHER);
+  const tmp = `${path}.tmp.${process.pid}`;
+  writeFileSync(tmp, renderLauncher(readFileSync(template, "utf8"), repo), { mode: 0o755 });
+  chmodSync(tmp, 0o755);
+  renameSync(tmp, path);
+  return path;
+}
+
+/** The CLI invocation every job shares: the job's named node shim + paw's launcher (which judges the
+ *  checkout's tree and runs node over the checkout's or the release's bin/paw.mjs — no tsx). */
 function pawCli(name: string): string[] {
-  return [stableNodeBin(name), join(REPO_ROOT, "bin", "paw.ts")];
+  assertRunsFromCheckout("`paw launchd install`");
+  return [stableNodeBin(name), writeJobLauncher()];
 }
 
 function jobEnv(): Record<string, string> {
@@ -321,6 +351,12 @@ async function run(argv: string[]): Promise<void> {
     const job = readJobPlist(FLEET_LABEL);
     if (job && !fleetJobBoots(job.plist.ProgramArguments))
       console.log(`  ⚠ the fleet job predates \`paw start --boot\`: after a reboot it brings back only its own space — re-run \`paw launchd install\` so every space this machine hosts comes back`);
+    const raw = [FLEET_LABEL, WEB_LABEL, GLOBAL_LABEL].filter((l) => {
+      const j = l === FLEET_LABEL ? job : readJobPlist(l);
+      return j && jobEntry(j.plist.ProgramArguments)?.kind === "raw";
+    });
+    if (raw.length)
+      console.log(`  ⚠ ${raw.join(", ")} run${raw.length === 1 ? "s" : ""} the checkout's bin/paw.ts straight (installed before 2026-12-01): no tree check, no release fallback — re-run \`paw launchd install\``);
     return;
   }
 

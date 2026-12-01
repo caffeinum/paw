@@ -65,6 +65,13 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   tty never create an agent unless `--no-attach` (spawn/reuse, print how to attach, exit 0 — scripted hires, #88); spawning verbs inside an agent default to its COTAL_SPACE (#78). Core-free above its `// FAST PATH` marker (core/lifecycle are `await import`s):
   `paw chat` on a tty paints its pre-shell first (check:chat walks the graph). → [cli.md#binpawts](docs/notes/cli.md#binpawts)
 - `bin/paw.mjs` — package `bin` shim: native TS on node ≥22.18, else node → repo tsx (no dist/ build); every launcher's no-bun fallback = `node bin/paw.mjs`, never tsx. → [cli.md#binpawmjs](docs/notes/cli.md#binpawmjs)
+- `scripts/paw-launcher.sh` + `scripts/install-launcher.sh` — THE global `~/.local/bin/paw` (2026-12-01: node_modules vanished,
+  bun auto-installed the wrong nkeys, every command died): the installer bakes the checkout it runs from; bun ALWAYS `--no-install`;
+  healthy tree (`.modules.yaml` + `.pnpm/lock.yaml` == pnpm-lock.yaml) → checkout, else the release daemonRoot() would pick + ONE
+  note naming `pnpm install --frozen-lockfile`; no/broken release or `PAW_RELEASE=dev` → loud. The launchd jobs (keeper, fleet
+  boot, web) run a rendered copy (`$PAW_HOME/bin/paw-launcher`, node only via the shim's `PAW_LAUNCHER_NODE`) and the cotal
+  plugin runs the template — old plists need `paw launchd install`, the plugin `pnpm plugin:install`. From a release `paw release` +
+  `launchd install` refuse (`releaseOfCode`); doctor `launcher`/`launcher.deps`/`launchd.launcher` rows; `check:launcher`. → [cli.md#the-global-launcher](docs/notes/cli.md#the-global-launcher)
 - `bin/cotald.ts` — cotal composition root (runCli + manager + paw connector aliased as the default
   agent type); **only ever a subprocess**; the only file allowed to import @cotal-ai/cli/manager. → [cli.md#bincotaldts](docs/notes/cli.md#bincotaldts)
 - `src/commands/` — self-registering commands: stop, msg, ask, who, history (read-only), watch (tap
@@ -469,7 +476,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 
 ## Dev
 - ESM, tsx, no build step: `pnpm paw <cmd>`. `pnpm typecheck`, `pnpm check:launch` (+ the other `check:*`).
-- Launcher `~/.local/bin/paw` may exec bun; verify the manager process is `node …/tsx/…`, never bun.
+- Launcher `~/.local/bin/paw` is generated (`sh scripts/install-launcher.sh`), may exec bun (always `--no-install`); verify the manager process is `node …/tsx/…`, never bun.
 - **GitHub:** `main` tracks `origin/main` (caffeinum/paw); work lands as branches → PRs → merged on GitHub
   (since 2026-10-19). Local `private-main` is a frozen archive of the pre-2026-09-10 history, never pushed —
   `scripts/githooks/pre-push` refuses it. Visibility is the operator's call.

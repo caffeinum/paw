@@ -126,26 +126,27 @@ function assertPawCheckout(root: string, source: string): void {
   }
 }
 
-/** How to execute `<root>/bin/paw.ts`. Prefers bun (the same choice ~/.local/bin/paw makes), falls
- *  back to node + `<root>/bin/paw.mjs`, which strips the types natively on node >= 22.18 (~0.7s) and
- *  only reaches for tsx (~4s on a loaded box) on an older node. Every path is ABSOLUTE. */
-export function pawExec(root: string): { exec: string; args: string[] } {
-  const entry = join(root, "bin", "paw.ts");
-
+/** How to run paw for `root`: through the checkout's own launcher (scripts/paw-launcher.sh with
+ *  PAW_REPO=root) — the judgement `~/.local/bin/paw` and the launchd jobs make: the checkout while its
+ *  node_modules is the one pnpm-lock.yaml names, else the current release with one note, else a loud exit;
+ *  bun (preferred, as before) always `--no-install` (2026-12-01: with node_modules gone bun fetched the wrong
+ *  nkeys from its cache). With no `$HOME/.bun/bin/bun` the node is resolved HERE, absolutely, and handed over
+ *  as PAW_LAUNCHER_NODE (node over `bin/paw.mjs`) — a stripped PATH (launchd, Raycast, a mesh-agent shell)
+ *  has none. */
+export function pawExec(root: string): { exec: string; args: string[]; env: Record<string, string> } {
   const explicit = process.env.PAW_BIN?.trim();
   if (explicit) {
     if (!isAbsolute(explicit)) throw new Error(`paw: PAW_BIN must be an absolute path, got "${explicit}"`);
     if (!existsSync(explicit)) throw new Error(`paw: PAW_BIN points at ${explicit}, which does not exist`);
-    return { exec: explicit, args: [] };
+    return { exec: explicit, args: [], env: {} };
   }
 
+  const launcher = join(root, "scripts", "paw-launcher.sh");
+  if (!existsSync(launcher)) {
+    throw new Error(`paw: ${launcher} is missing — ${root} predates paw's launcher (2026-12-01); update the checkout, or set PAW_BIN to an executable paw launcher.`);
+  }
   const bunHome = join(process.env.HOME ?? "", ".bun", "bin", "bun");
-  if (existsSync(bunHome)) return { exec: bunHome, args: [entry] };
-  if (basename(process.execPath).startsWith("bun")) return { exec: process.execPath, args: [entry] };
-
-  const launcher = join(root, "bin", "paw.mjs");
-  if (!existsSync(launcher)) throw new Error(`paw: ${launcher} is missing — ${root} is not a complete paw checkout.`);
-  return { exec: nodeBin(), args: [launcher] };
+  return { exec: "/bin/sh", args: [launcher], env: existsSync(bunHome) ? { PAW_REPO: root } : { PAW_REPO: root, PAW_LAUNCHER_NODE: nodeBin() } };
 }
 
 function nodeBin(): string {
@@ -162,10 +163,10 @@ function nodeBin(): string {
 /** Run paw with `argv`, inheriting this terminal. Resolves with the child's exit code. */
 function runPaw(argv: readonly string[]): Promise<number> {
   const root = pawRoot();
-  const { exec, args } = pawExec(root);
+  const { exec, args, env } = pawExec(root);
 
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(exec, [...args, ...argv], { stdio: "inherit" });
+    const child = spawn(exec, [...args, ...argv], { stdio: "inherit", env: { ...process.env, ...env } });
 
     // The child shares this terminal's foreground process group, so Ctrl-C already reaches it
     // directly — paw's own SIGINT handling (chat's REPL, the pty attach client) must be the one
