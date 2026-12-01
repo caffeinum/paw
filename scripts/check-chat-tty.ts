@@ -7,6 +7,7 @@
  *   1. a line typed BEFORE the prompt and one typed once it shows are both queued, then delivered to
  *      echoer exactly once each, in order — and nothing reaches #general;
  *   2. `@ghost hi` typed before ready says "no peer named ghost", posts nothing, and is back in the input;
+ *  2b. `@Ghost Person/@Mika: …` typed to a live target: refused once with a hint, Enter again sends it whole;
  *   3. `paw chat nosuch` + an early line: the line is refused and kept (✕ not sent … text kept), the
  *      process stays up, /quit leaves, #general stays silent;
  *   4. echoer DMs "you" the moment its presence appears: the DM renders (listeners attach before connect);
@@ -189,6 +190,30 @@ try {
     ok("2. @ghost before ready → no peer named ghost", /no peer named "ghost"/.test(r.plain), r.plain.split("\n").slice(-6).join(" | "));
     ok("2. …and the refused line is back in the input, never lost", /(that line|your text) is back in the input/.test(r.plain) && /> ?@ghost hi-ghost/.test(r.plain), r.plain.split("\n").slice(-6).join(" | "));
     ok("2. …and nothing was sent anywhere", dms.every((d) => !/hi-ghost/.test(d)) && general.length === 0);
+  }
+
+  // 2b. a leading `@word` that names no peer, typed TO a live target, is a mention: refused once (with the
+  // hint), then the very next Enter on the same line sends it, whole, to the target.
+  {
+    dms.length = 0;
+    general.length = 0;
+    const line = "@Ghost Person/@Mika: hi-mention";
+    const r = await chat(["echoer"], async (io) => {
+      await io.waitFor(/you → /, 20_000);
+      await sleep(300);
+      io.write(line + "\r");
+      await io.waitFor(/Enter again sends the whole line to echoer/, 20_000);
+      await sleep(300);
+      ok("2b. the first Enter sends nothing", dms.every((d) => !/hi-mention/.test(d)), JSON.stringify(dms));
+      io.write("\r");
+      const end = Date.now() + 15_000;
+      while (Date.now() < end && !dms.some((d) => /hi-mention/.test(d))) await sleep(50);
+      await sleep(300);
+      io.write("/quit\r");
+    });
+    ok("2b. @Ghost … refused by name with the mention hint", /no peer named "Ghost"/.test(r.plain) && /Enter again sends the whole line to echoer/.test(r.plain), r.plain.split("\n").slice(-8).join(" | "));
+    ok("2b. …Enter again sends the WHOLE line to echoer, once", dms.filter((d) => d === line).length === 1, JSON.stringify(dms));
+    ok("2b. …and #general heard nothing", general.length === 0, JSON.stringify(general));
   }
 
   // 3. an unreachable target: the queued line is refused and kept, the chat stays up, /quit leaves.

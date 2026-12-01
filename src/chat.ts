@@ -1298,6 +1298,9 @@ async function chat(argv: string[]): Promise<void> {
    *  `state.bang`). The `!` is CONSUMED — it is the mode now, shown by the prompt, not a character in
    *  what you typed — so the line you send and the line you see agree. One command per entry. */
   let bang = false;
+  /** A line refused because its leading `@word` named no peer — a mention like `@Aleks Bykhun/@Mika: …`
+   *  typed TO the current target. Submitting the same line again sends it, whole, to that target. */
+  let mentionRetry: string | undefined;
   /** Messages a filtered session did not show. Counted, never printed — see elsewhereBadge. */
   let hiddenCount = 0;
   const bangPrompt = (): string => `${c.yellow("$ >")} `;
@@ -3517,6 +3520,9 @@ async function chat(argv: string[]): Promise<void> {
     /** The line was refused whole (its target can't be reached): nothing of it was sent. `body` is the
      *  line with its dragged paths already swapped for placeholders (they are staged). */
     let refused: { refusedTo: string; body: string } | undefined;
+    /** Only the VERY next line may confirm a refused mention (see mentionRetry). */
+    const retryMention = mentionRetry;
+    mentionRetry = undefined;
     /** The line as typed, paths swapped for placeholders — what a refusal keeps. */
     let line = typed;
     /** Not sent to `to` and not reachable from this line again: back into the input (or, replayed,
@@ -3788,9 +3794,16 @@ async function chat(argv: string[]): Promise<void> {
             if (switched) loadBacklog(curName);
             if (body) sendDm(curName, curId, flush(body, curName), false);
           } else if (!peer) {
-            emit(c.red(`no peer named "${to}" present (/who to list)`));
-            warnStranded(to, body);
-            if (body) keep(to);
+            const mentionTo = body && fresh && !opts.replay && curName && curId && !targetLost && to.toLowerCase() !== curName.toLowerCase() ? curName : undefined;
+            if (mentionTo && retryMention === text) {
+              sendDm(mentionTo, curId!, flush(text, mentionTo));
+            } else {
+              emit(c.red(`no peer named "${to}" present (/who to list)`));
+              warnStranded(to, body);
+              if (body) keep(to);
+              mentionRetry = mentionTo ? text : undefined;
+              if (mentionTo) emit(c.dim(`  a mention, not an address? Enter again sends the whole line to ${mentionTo}`));
+            }
           } else if (peer.status === "offline") {
             emit(c.red(`"${peer.card.name}" hasn't come up yet — a cold start can outlast the wait; try \`@${to}\` again in a moment`));
             warnStranded(to, body);
