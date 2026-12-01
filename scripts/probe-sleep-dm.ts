@@ -24,7 +24,7 @@ process.env.PAW_RUNTIME ??= "pty";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function consumers(): Promise<Array<{ name: string; pending: number; ackPending: number; delivered: number; optStart?: number; filter?: string }>> {
-  const nc = await connect({ servers: pawServer() });
+  const nc = await connect({ servers: pawServer(space) });
   try {
     const jsm = await jetstreamManager(nc);
     const out = [];
@@ -41,14 +41,14 @@ async function consumers(): Promise<Array<{ name: string; pending: number; ackPe
 
 const folder = mkdtempSync(join(tmpdir(), "pawsleep-"));
 let ep: CotalEndpoint | undefined;
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 try {
   await ensure({ needMesh: true, needManager: true, space });
   await sleep(3000);
   const name = setFolderName(space, folder, "sleeper").name;
   const r1 = await ensureAgentSpawned(ctl, { space, name, cwd: folder });
   console.log(`spawned #1 id=${r1.id}`);
-  ep = new CotalEndpoint({ space, servers: pawServer(), channels: [], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint" } });
+  ep = new CotalEndpoint({ space, servers: pawServer(space), channels: [], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint" } });
   ep.on("error", () => {});
   await ep.start();
   await sleep(2500);
@@ -80,5 +80,5 @@ try {
   await ep?.stop().catch(() => {});
   await ctl.close();
   await stop({ space }).catch((e) => console.error("stop:", e.message));
-  await purgeTestSpace(space, pawServer());
+  await purgeTestSpace(space, pawServer(space));
 }

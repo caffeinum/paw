@@ -92,7 +92,7 @@ const cleanup: string[] = [];
 try {
   await until(() => spawnSync("nc", ["-z", "127.0.0.1", String(port)]).status === 0 || undefined, 10_000);
   await ensure({ needMesh: true, needManager: true, space });
-  prober = new CotalEndpoint({ space, servers: pawServer(), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
+  prober = new CotalEndpoint({ space, servers: pawServer(space), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
   prober.on("error", () => {});
   prober.on("message", (_m: unknown, d: { ack(): void }) => d.ack());
   await prober.start();

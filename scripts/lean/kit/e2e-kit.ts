@@ -101,7 +101,7 @@ const ramRows: string[] = [];
 try {
   await until(() => spawnSync("nc", ["-z", "127.0.0.1", String(port)]).status === 0 || undefined, 10_000, 100);
   await ensure({ needMesh: true, needManager: true, space });
-  prober = new CotalEndpoint({ space, servers: pawServer(), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
+  prober = new CotalEndpoint({ space, servers: pawServer(space), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
   prober.on("error", () => {});
   prober.on("message", (m: { from?: { name?: string }; parts?: Array<{ text?: string }> }, d: { ack(): void }) => {
     inbox.push({ from: m.from?.name ?? "?", text: (m.parts ?? []).map((p) => p.text ?? "").join(" ") });
@@ -122,7 +122,7 @@ try {
     setFolderName(space, work, a.name);
     ensurePersonaFile(space, a.name);
     const log = openSync(join(root, "kit.log"), "a");
-    const args = ["run", "--session", copy, "--cwd", work, "--name", a.name, "--space", space, "--server", pawServer(), "--provider", a.provider, "--state", join(root, "state"), "--effort", "low"];
+    const args = ["run", "--session", copy, "--cwd", work, "--name", a.name, "--space", space, "--server", pawServer(space), "--provider", a.provider, "--state", join(root, "state"), "--effort", "low"];
     if (a.model) args.push("--model", a.model);
     const t0 = Date.now();
     const p = spawn(BIN, args, { stdio: ["ignore", log, log], env: process.env });

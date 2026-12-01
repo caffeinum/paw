@@ -130,9 +130,9 @@ assert(!HOST_RE.test("./react.dev"), "'./react.dev' (path) is NOT host-shaped");
 {
   // A plain existing folder resolves to ITSELF (canonical), kind folder.
   const fld = realpathSync(mkdtempSync(join(tmpdir(), "paw-url-plain-")));
-  const a = resolveAddress(fld);
+  const a = resolveAddress(fld, "dispatchtest");
   assert(a.cwd === fld && a.kind === "folder", "a plain existing folder → itself, kind folder");
-  assert(resolveFolderArg(fld) === fld, "resolveFolderArg is the .cwd shim of resolveAddress");
+  assert(resolveFolderArg(fld, "dispatchtest") === fld, "resolveFolderArg is the .cwd shim of resolveAddress");
 
   // "." and "./sub" resolve relative to the cwd.
   const cwd0 = process.cwd();
@@ -140,10 +140,10 @@ assert(!HOST_RE.test("./react.dev"), "'./react.dev' (path) is NOT host-shaped");
   mkdirSync(join(here, "sub"));
   const sub = realpathSync(join(here, "sub"));
   process.chdir(here);
-  assert(resolveAddress(".").cwd === here, '"." → the cwd');
-  assert(resolveAddress("./sub").cwd === realpathSync(join(here, "sub")), '"./sub" → the subfolder');
-  assert(resolveAddress(undefined).cwd === here, "undefined target → the cwd (default folder)");
-  assert(resolveFolderArg(sub) === realpathSync(sub), "an absolute path resolves to itself");
+  assert(resolveAddress(".", "dispatchtest").cwd === here, '"." → the cwd');
+  assert(resolveAddress("./sub", "dispatchtest").cwd === realpathSync(join(here, "sub")), '"./sub" → the subfolder');
+  assert(resolveAddress(undefined, "dispatchtest").cwd === here, "undefined target → the cwd (default folder)");
+  assert(resolveFolderArg(sub, "dispatchtest") === realpathSync(sub), "an absolute path resolves to itself");
   process.chdir(cwd0);
 
   // A <repo>@<branch> worktree still routes to the worktree LEAF (build a real repo+worktree, hermetic).
@@ -154,7 +154,7 @@ assert(!HOST_RE.test("./react.dev"), "'./react.dev' (path) is NOT host-shaped");
   rmSync(wtDir, { recursive: true, force: true });
   g(repo, "worktree", "add", "-b", "feat/x", wtDir);
   const wtReal = realpathSync(wtDir);
-  const wtAddr = resolveAddress(`${repo}@feat/x`);
+  const wtAddr = resolveAddress(`${repo}@feat/x`, "dispatchtest");
   assert(wtAddr.cwd === wtReal && wtAddr.kind === "worktree", "<repo>@<branch> → the worktree leaf, kind worktree");
   assert(isAddressHandle(`${repo}@feat/x`), "a <repo>@<branch> ref is an address handle");
 
@@ -170,15 +170,15 @@ assert(!HOST_RE.test("./react.dev"), "'./react.dev' (path) is NOT host-shaped");
   mkdirSync(join(hostCwd, "react.dev"));
   process.chdir(hostCwd);
   assert(!isAddressHandle("react.dev"), "a host-shaped string that's a local folder is NOT a handle (folder wins)");
-  assert(resolveAddress("react.dev").cwd === realpathSync(join(hostCwd, "react.dev")), "host-shaped local folder → the folder (no web mint)");
+  assert(resolveAddress("react.dev", "dispatchtest").cwd === realpathSync(join(hostCwd, "react.dev")), "host-shaped local folder → the folder (no web mint)");
   // A host-shaped string that is NOT local → a website mint (hermetic: mkdir under PAW_HOME/web, no network).
   assert(isAddressHandle("some-unknown-host.dev"), "a host-shaped string with no local folder IS a handle");
-  const webAddr = resolveAddress("some-unknown-host.dev");
+  const webAddr = resolveAddress("some-unknown-host.dev", "dispatchtest");
   assert(webAddr.kind === "web" && webAddr.cwd === realpathSync(join(process.env.PAW_HOME!, "web", "some-unknown-host.dev")), "bare non-local host → web scratch under PAW_HOME/web");
   process.chdir(cwd0);
 
   // web: FORCES the website interpretation, skipping the smart-route — github.com/o/r is a SITE, not a clone.
-  const forced = resolveAddress("web:github.com/o/r");
+  const forced = resolveAddress("web:github.com/o/r", "dispatchtest");
   assert(forced.kind === "web" && forced.cwd === realpathSync(join(process.env.PAW_HOME!, "web", "github.com")), "web: forces website (github.com/o/r → web scratch, no clone)");
   assert(isAddressHandle("web:github.com/o/r") && isAddressHandle("gh:o/r") && isAddressHandle("github:o/r") && isAddressHandle("https://x.dev"), "explicit scheme handles are all address handles");
 

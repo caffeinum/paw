@@ -91,7 +91,7 @@ const ram = (label: string, root: number | undefined) => {
 };
 
 const names = ["hl", "tui"];
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 let prober: CotalEndpoint | undefined;
 const inbox: Array<{ from: string; text: string }> = [];
 const waitText = async (text: string, from?: string, ms = 180_000) => {
@@ -124,7 +124,7 @@ try {
   }
   setPersonaKeys(space, "hl", { headless: "true" });
 
-  prober = new CotalEndpoint({ space, servers: pawServer(), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
+  prober = new CotalEndpoint({ space, servers: pawServer(space), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
   prober.on("error", () => {});
   prober.on("message", (m: { from?: { name?: string }; parts?: Array<{ kind: string; text?: string }> }, d: { ack(): void }) => {
     inbox.push({ from: m.from?.name ?? "?", text: (m.parts ?? []).map((p) => p.text ?? "").join(" ") });

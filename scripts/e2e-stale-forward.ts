@@ -61,7 +61,7 @@ const paw = (...args: string[]) => execFileSync("node", [join(REPO, "bin/paw.ts"
 
 /** A mesh seat as the forwarder sees one: present under a name, consuming its DM inbox. */
 async function seat(name: string): Promise<{ ep: CotalEndpoint; got: CotalMessage[] }> {
-  const ep = new CotalEndpoint({ space, servers: pawServer(), channels: [], registerPresence: true, consume: true, watchPresence: true, card: { name, kind: "agent" } });
+  const ep = new CotalEndpoint({ space, servers: pawServer(space), channels: [], registerPresence: true, consume: true, watchPresence: true, card: { name, kind: "agent" } });
   const got: CotalMessage[] = [];
   ep.on("message", (m: CotalMessage) => {
     if (m.to) got.push(m);
@@ -115,7 +115,7 @@ try {
   ok("a mailbox restart re-forwards nothing", fwd().length === 1, `${fwd().length} copies`);
 
   // ── what the human sees ─────────────────────────────────────────────────────────────────────────
-  const you = new CotalEndpoint({ space, servers: pawServer(), channels: [], registerPresence: false, consume: false, watchPresence: false, card: { name: HUMAN_PEER, kind: "endpoint", id: stableHumanId(space) } });
+  const you = new CotalEndpoint({ space, servers: pawServer(space), channels: [], registerPresence: false, consume: false, watchPresence: false, card: { name: HUMAN_PEER, kind: "endpoint", id: stableHumanId(space) } });
   you.on("error", () => {});
   await you.start();
   await you.unicast(oldId, "STALE-2 from you to the old id");

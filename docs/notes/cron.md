@@ -25,7 +25,8 @@ paw cron ls [--all]   ·   paw cron rm <id>   ·   paw cron tick
 For hourly scripts (vibeos-cron-retry.sh, vibeos-hosted-prefer-first.sh) that should not cost a claude
 turn every hour. At fire time the KEEPER runs `<cmd>` itself (`runCommand`): `/bin/sh -c`, cwd = the
 agent's registered folder, `daemonEnv()` (PATH backfilled, harness markers stripped, no COTAL_NAME/SPACE),
-`PAW_CRON_JOB`/`PAW_CRON_AGENT` set, own process group killed at the timeout (default 10m, `--timeout`).
+`PAW_CRON_JOB`/`PAW_CRON_AGENT` set, `PAW_SPACE` = the job's space (a bare `paw …` in it acts there, 2026-12-01),
+own process group killed at the timeout (default 10m, `--timeout`).
 - exit 0 + empty stdout ⇒ silent: nothing sent, no mesh touched (the job still counts as fired).
 - non-empty stdout ⇒ ONE DM from "cron": header + prompt (optional with --run) + stdout (first 8000 chars,
   truncation said) + stderr tail if any.

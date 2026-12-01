@@ -154,12 +154,11 @@ try {
     const replyNote = oneShotReplyNote(rest);
     if (replyNote) console.error(replyNote);
     const spaceless = COTAL_SPACELESS.has(rest[0]);
-    // A `--space` naming a REMOTE space is the space this verb needs up (as the command gate does);
-    // with no --space, the current space may itself be remote (PAW_SPACE=team2027).
-    const remote = spaceless ? undefined : readRemoteMesh(explicitSpace(rest) ?? resolveSpace());
-    const space = spaceless
-      ? undefined
-      : (await ensure({ needMesh: true, needManager: COTAL_NEEDS_MANAGER.has(rest[0]), ...(remote ? { space: remote.space } : {}) })).space;
+    // The space this verb runs in — its `--space`, else PAW_SPACE or the default — is the one ensured, local
+    // or remote: a local `--space` once fell through to PAW_SPACE here, as the command gate did (2026-12-01).
+    const space = spaceless ? undefined : (explicitSpace(rest) ?? resolveSpace());
+    const remote = space === undefined ? undefined : readRemoteMesh(space);
+    if (space !== undefined) await ensure({ needMesh: true, needManager: COTAL_NEEDS_MANAGER.has(rest[0]), space });
     if (remote) {
       // cotal can't resolve a remote paw space by name: run it from the record root (its signer) with
       // the record's server and no --space — see remoteCotalArgv.
@@ -255,10 +254,9 @@ try {
     // without one must not start failing on a malformed PAW_SERVER or record it never reads.
     const serverFlag = explicitServer(args);
     const vetted = cmd !== "mesh" && serverFlag !== undefined ? withServer(args, serverFlagFor(space, serverFlag)) : args;
-    const gate = { space };
-    if (cmd === "dm") await gateDm(() => ensure({ needMesh: true, needManager: true, ...gate }), vetted, space);
-    else if (NEEDS_MANAGER.has(cmd)) await ensure({ needMesh: true, needManager: true, ...gate });
-    else if (NEEDS_MESH.has(cmd)) await ensure({ needMesh: true, ...gate });
+    if (cmd === "dm") await gateDm(() => ensure({ needMesh: true, needManager: true, space }), vetted, space);
+    else if (NEEDS_MANAGER.has(cmd)) await ensure({ needMesh: true, needManager: true, space });
+    else if (NEEDS_MESH.has(cmd)) await ensure({ needMesh: true, space });
 
     const argv = expandEqFlags(withDefaultSpace(vetted, space));
     await command.run({ values: {}, positionals: [], raw: argv });

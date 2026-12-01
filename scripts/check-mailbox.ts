@@ -47,7 +47,7 @@ function throws(fn: () => unknown, re: RegExp, msg: string): void {
   }
 }
 
-const { resolveSpace } = await import("../src/space.ts");
+const { defaultSpaceFor, resolveSpace } = await import("../src/space.ts");
 const lc = await import("../src/lifecycle.ts");
 
 console.log("1. resolveSpace");
@@ -60,7 +60,7 @@ console.log("1. resolveSpace");
   process.env.PAW_SPACE = "   ";
   throws(() => resolveSpace(), /PAW_SPACE is set but empty/, "whitespace PAW_SPACE fails loud");
   process.env.PAW_SPACE = "";
-  throws(() => lc.ensureSpaceFor("x-local"), /PAW_SPACE is set but empty/, "ensureSpaceFor (the CLI gate's space) fails loud too");
+  throws(() => defaultSpaceFor("stop"), /PAW_SPACE is set but empty/, "the CLI gate's default space fails loud too");
   process.env.PAW_SPACE = ` ${SPACE} `;
   assert(resolveSpace() === SPACE, "a set PAW_SPACE is trimmed");
   process.env.PAW_SPACE = saved;

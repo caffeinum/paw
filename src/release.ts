@@ -211,15 +211,24 @@ function stampManagerFingerprint(staging: string): void {
   }
 }
 
+/** The spaces on this machine with hub mode on (or every one under PAW_COTAL_HUB=1). A release serves
+ *  EVERY space here, so the check reads them all — PAW_SPACE's alone once let a release ship without the
+ *  shim that another space's hub needs (2026-12-01 sweep). */
+function hubSpaces(): string[] {
+  const root = join(pawHome(), "spaces");
+  const here = existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : [];
+  return [...new Set([resolveSpace(), ...here])].filter((s) => hubEnabled(s));
+}
+
 /** Compile the cotal hub's per-agent shim into the release (src/hub/paths.ts), so the daemons never
  *  build into a tree they're running from. Without a C compiler this fails loud when the hub is on
- *  (hub mode on — it can't run without one) and otherwise says so and carries on: the default
+ *  in any space here (hub mode on — it can't run without one) and otherwise says so and carries on: the default
  *  mode never touches the shim, and the connector builds it on first hub use if one appears later. */
 function buildReleaseShim(staging: string): void {
   try {
     buildShim(staging);
   } catch (e) {
-    if (hubEnabled(resolveSpace())) throw e;
+    if (hubSpaces().length) throw e;
     console.error(`${(e as Error).message} — skipped (hub mode is off).`);
   }
 }

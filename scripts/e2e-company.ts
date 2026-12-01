@@ -112,7 +112,7 @@ try {
   }), 20_000);
   if (!natsUp) throw new Error(`nats-server never came up on ${natsPort}`);
   await ensure({ needMesh: true, needManager: true, space });
-  const ctl = new ManagerControl(space, pawServer());
+  const ctl = new ManagerControl(space, pawServer(space));
   for (const n of names) {
     const d = mkdtempSync(join(tmpdir(), `pawco-${n}-`));
     setFolderName(space, d, n);
@@ -137,7 +137,7 @@ try {
   ok("1 no channel/invite failure reported", !created.body.channelError && !(created.body.failed ?? []).length, JSON.stringify(created.body));
 
   // 2 ─ channel card + invites + kickoff
-  const reg = await readChannelRegistry({ servers: pawServer(), space });
+  const reg = await readChannelRegistry({ servers: pawServer(space), space });
   const card = reg.channels?.["test-co"];
   ok("2 #test-co registry card: description = mission, instructions = the brief", card?.description === "prove the loop" && !!card?.instructions?.includes("only alpha escalates to operator"), JSON.stringify(card).slice(0, 200));
   const outs = async () => ((await get("/api/inbox?sent=1&limit=1000")).body.messages as Array<{ dir?: string; to?: string; text: string }>).filter((m) => m.dir === "out");
@@ -251,7 +251,7 @@ try {
   ok("P the page payload carries the bead's external_ref", (pp.body.issues as Array<{ id: string; externalRef?: string }>).some((i) => i.id === sb && i.externalRef === "https://github.com/cli/cli/pull/1"));
   const pi = await get("/api/pr-info?url=" + encodeURIComponent("https://github.com/cli/cli/pull/1"));
   ok("P /api/pr-info answers for a GitHub PR (state when gh can see it, null otherwise)", pi.status === 200 && "pr" in pi.body, JSON.stringify(pi.body).slice(0, 160));
-  ok("P the brief tells members to link PRs", String((await readChannelRegistry({ servers: pawServer(), space })).channels?.["test-co"]?.instructions).includes("--external-ref <PR url>"));
+  ok("P the brief tells members to link PRs", String((await readChannelRegistry({ servers: pawServer(space), space })).channels?.["test-co"]?.instructions).includes("--external-ref <PR url>"));
 
   // 8 ─ unknown + duplicate
   const nope = await get("/api/company/nope");

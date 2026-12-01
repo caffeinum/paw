@@ -125,7 +125,7 @@ try {
 } finally {
   await target?.stop().catch(() => {});
   await stop({ space }).catch((e) => console.error("stop:", (e as Error).message));
-  await purgeTestSpace(space, pawServer()).catch((e) => {
+  await purgeTestSpace(space, pawServer(space)).catch((e) => {
     console.error("purge:", (e as Error).message);
     fails++;
   });

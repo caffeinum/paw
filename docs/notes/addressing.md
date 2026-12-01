@@ -646,6 +646,36 @@ the full bound — that one is the broker, not paw.
 - Test: `check:hash-space` (parser precedence, each family's hoisted argv through its own exported
   parser, and every address verb through the real CLI failing loud before any mesh).
 
+## the named space is the space (2026-12-01)
+
+Incident: `paw attach yapless#paw` with `PAW_SPACE=team2027` (the operator's ~/.zshrc, permanently) probed
+team2027's hung manager — bin/paw.ts's gate and src/open.ts passed the space to `ensure()` only when it was
+REMOTE (`...(isRemoteSpace(space) ? { space } : {})`), so a LOCAL named space fell back to PAW_SPACE (fixed
+in ce8b901). The sweep after it found the same fallback in seven more places; all now act on the named space:
+- `ensure()` / `restartManager()` / `stop()` (src/lifecycle.ts) take a REQUIRED `space` — no resolveSpace()
+  default left to fall into; `ensureManagerOn(ctl)` / `withEnsuredManager(space, …)` ensure `ctl`'s own
+  space. `ensureSpaceFor` (= "the `--space` when remote, else the current space") is gone: status, chat, stop,
+  rm, rename, teleport's stop/start each ensured PAW_SPACE's manager for a local `--space`.
+- `paw cotal <verb> --space <local>` ensures that space (it ensured PAW_SPACE's unless the named one was remote).
+- `resolveAddress(target, space)` / `resolveFolderArg(target, space)`: a bare dotted word (`getslash.co`) is
+  looked up among the COMMAND's space's agents, never PAW_SPACE's (chat/open/dm).
+- chat's pre-shell paints the space chat itself will default to (`defaultSpaceFor("chat")`, the gate's rule),
+  and `paw __complete` offers the `--space` the line names (`completionSpace`).
+- `paw release` refuses a shim-less snapshot when hub mode is on in ANY space here, not only PAW_SPACE's.
+- `paw cron --run`: the command runs with `PAW_SPACE` = the job's space, so its own bare `paw …` acts there.
+- Kept on purpose: `pawServer(space = resolveSpace())` / `isRemoteSpace` keep their default (src/server.ts is
+  in the manager fingerprint) but no caller may use it; display-only `space === resolveSpace() ? name :
+  name#space` hints; prune's keep-list; the known-space list `#space` validates against.
+- Every detached paw child (restart, adopt/relocate/archive/rename hand-offs, wake DMs, `paw log -f`, the problems
+  TUI's actions, teleport's remote `paw …`, the mailbox daemon) already carries `--space`; COTAL_* is stripped there.
+- `check:space-routing` makes it un-regressable: every verb in src/command-modules.ts (+ `cotal`, `down`) is a
+  case or a reasoned exemption, every NEEDS_MESH/NEEDS_MANAGER verb must be an "ensure" case; the REAL CLI runs
+  each under `PAW_SPACE=A` naming B (local and a remote record) with `scripts/space-routing-hook.mjs` (a
+  module-load hook: `ensure`/`restartManager`/`stop` record their space and throw, every `ManagerControl`
+  records its space) — any other space fails; then a lint over src/+bin/: every `ensure({…})` names `space`,
+  no bare `pawServer()`/`isRemoteSpace()`, no `ensureSpaceFor`. Mutation-tested: re-introducing the incident's
+  fallback in the gate, open.ts or status.ts fails 16 cases.
+
 ## namespace owner (2026-11-11)
 
 `src/namespace.ts` is the one answer to "which agent is this, in which space, and does it run HERE?".

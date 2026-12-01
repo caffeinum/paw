@@ -61,7 +61,7 @@ const vmFreeMb = () => {
   return Math.round(((n("Pages free") + n("Pages speculative")) * page) / 1048576);
 };
 
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 let prober: CotalEndpoint | undefined;
 try {
   await ensure({ needMesh: true, needManager: true, space });
@@ -73,7 +73,7 @@ try {
   await Promise.all([ensureAgentSpawned(ctl, { space, name: sleeper, cwd: sleeperDir }), ensureAgentSpawned(ctl, { space, name: caller, cwd: callerDir })]);
   ok("both agents spawned", true);
 
-  prober = new CotalEndpoint({ space, servers: pawServer(), channels: [], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint" } });
+  prober = new CotalEndpoint({ space, servers: pawServer(space), channels: [], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint" } });
   prober.on("error", () => {});
   const inbox: Array<{ from: string; text: string }> = [];
   prober.on("message", (m: { from?: { name?: string }; parts?: Array<{ kind: string; text?: string }> }) =>
@@ -175,7 +175,7 @@ try {
   await ctl.despawn("caller").catch(() => {});
   await ctl.close();
   await stop({ space }).catch((e) => console.error("stop:", (e as Error).message));
-  await purgeTestSpace(space, pawServer()).catch((e) => {
+  await purgeTestSpace(space, pawServer(space)).catch((e) => {
     console.error("purge:", (e as Error).message);
     fails++;
   });

@@ -26,7 +26,7 @@ const spaceDir = join(process.env.PAW_HOME?.trim() || join(homedir(), ".paw"), "
 const text = (m: CotalMessage) => m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
 
 await ensure({ needMesh: true, space });
-const server = pawServer();
+const server = pawServer(space);
 
 const creds = await controlCreds(space);
 const you = new CotalEndpoint({

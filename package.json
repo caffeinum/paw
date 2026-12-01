@@ -35,6 +35,7 @@
     "check:commands": "node scripts/check-commands.ts",
     "check:concurrency": "node scripts/check-concurrency.ts",
     "check:dispatch": "node scripts/check-dispatch.ts",
+    "check:space-routing": "node scripts/check-space-routing.ts",
     "check:foreground": "node scripts/check-foreground.ts",
     "check:github": "node scripts/check-github.ts",
     "check:images": "node scripts/check-images.ts",

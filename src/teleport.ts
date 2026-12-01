@@ -27,7 +27,7 @@ import { withManagerControl } from "./control.ts";
 import { observerEndpoint } from "./feed.ts";
 import { readForeground } from "./foreground.ts";
 import { hosting, type Hosting } from "./hosted.ts";
-import { ensureSpaceFor, resolveSpace, withEnsuredManager } from "./lifecycle.ts";
+import { resolveSpace, withEnsuredManager } from "./lifecycle.ts";
 import { liveSessionProcs } from "./named.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { readCwd, readResumeId, readSandbox } from "./session.ts";
@@ -195,14 +195,14 @@ async function waitDown(ep: CotalEndpoint, name: string, keep: number, ms: numbe
 
 /** Stop the agent here and wait for its claude to let go of the session file. */
 export async function stopHere(space: string, name: string, pin: string | undefined): Promise<{ wasLive: boolean; released: boolean }> {
-  const wasLive = await withEnsuredManager(space, (ctl) => stopAgent(ctl, name), { ensureSpace: ensureSpaceFor(space) });
+  const wasLive = await withEnsuredManager(space, (ctl) => stopAgent(ctl, name));
   const deadline = Date.now() + SESSION_RELEASE_MS;
   while (pin && liveSessionProcs(pin).length && Date.now() < deadline) await sleep(1000);
   return { wasLive, released: !pin || liveSessionProcs(pin).length === 0 };
 }
 
 async function startHere(space: string, name: string, cwd: string): Promise<void> {
-  const r = await withEnsuredManager(space, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd, reuseUnmanaged: false, restartLive: "allow" }), { ensureSpace: ensureSpaceFor(space) });
+  const r = await withEnsuredManager(space, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd, reuseUnmanaged: false, restartLive: "allow" }));
   if (r.stuck) throw new Error(`paw: "${name}" is stuck starting here: ${r.stuck}`);
 }
 

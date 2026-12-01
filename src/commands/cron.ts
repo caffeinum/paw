@@ -218,7 +218,7 @@ export async function cronSweep(now = Date.now(), log: (line: string) => void = 
         const timeoutMs = job.timeoutMs ?? RUN_TIMEOUT_MS;
         let r: RunResult;
         try {
-          r = await runCommand(job.run, folderForName(space, job.agent)!, timeoutMs, job);
+          r = await runCommand(job.run, folderForName(space, job.agent)!, timeoutMs, space, job);
         } catch (e) {
           r = { code: undefined, timedOut: false, stdout: "", stderr: `could not start /bin/sh: ${(e as Error).message}` };
         }
@@ -263,11 +263,12 @@ export async function cronSweep(now = Date.now(), log: (line: string) => void = 
 }
 
 /** Run a `--run` command the way a daemon runs things: /bin/sh in the agent's folder, PATH backfilled
- *  (daemonEnv), stdout + stderr captured, killed at `timeoutMs`. */
-export async function runCommand(cmd: string, cwd: string, timeoutMs: number, job?: CronJob): Promise<RunResult> {
+ *  (daemonEnv), stdout + stderr captured, killed at `timeoutMs`. PAW_SPACE = the job's `space`, so a bare
+ *  `paw …` in the command acts where the job lives, never the keeper's inherited PAW_SPACE (2026-12-01 sweep). */
+export async function runCommand(cmd: string, cwd: string, timeoutMs: number, space: string, job?: CronJob): Promise<RunResult> {
   const { spawn } = await import("node:child_process");
   const { daemonEnv } = await import("../lifecycle.ts");
-  const env = daemonEnv({ PAW_CRON_JOB: job?.id ?? "", PAW_CRON_AGENT: job?.agent ?? "" });
+  const env = daemonEnv({ PAW_SPACE: space, PAW_CRON_JOB: job?.id ?? "", PAW_CRON_AGENT: job?.agent ?? "" });
   for (const k of ["COTAL_NAME", "COTAL_SPACE"]) delete env[k];
   return new Promise((resolve, reject) => {
     const child = spawn("/bin/sh", ["-c", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
