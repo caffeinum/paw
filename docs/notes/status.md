@@ -212,12 +212,14 @@ The asleep agent's backlog read uses the stand-in identity already on disk — i
 **live.json caveat.** The keeper rewrites `spaces/<s>/live.json` every tick from the running ps rows, so a
 crashed seat leaves the record within a minute. The record names a non-running agent only after a reboot
 (held 1h), while the space's manager is down, or while the keeper isn't running. "Dead" therefore has four
-sources (manager-down, restart-stuck, seat-exited, live-record), not one. A seat the manager RETIRED (gone
+sources (manager-down, restart-stuck, seat-exited, live-record), not one — plus `manager-hung`, a space row
+from the keeper's hang watch (docs/notes/cli.md#keeper-hang-watch-2026-12-01). A seat the manager RETIRED (gone
 from ps) after live.json moved on is not detected (needs a `lastSeen` map — keeper change, follow-up).
 
 | group | glyph | reason | detection | FACT |
 |---|---|---|---|---|
 | DEAD | ✕ | manager-down | no manager here, live.json names N | `manager not running on this machine — live.json lists N: a, b +K` |
+| | | manager-hung | the keeper's hang watch REPORTED this space's running manager (fresh record, pid still running) — the space's only row; its ps is never waited on | `manager pid N hasn't answered the keeper — 61 probes (last: no answer)`; DO (shown) `paw restart --full --space s` |
 | | | restart-stuck | `stuck && !live` | `wake gate gave up — restarted N× without reaching the mesh` |
 | | | seat-exited | `seat === "exited"`, not asleep | `seat exited — the manager lists it, nothing runs` |
 | | | live-record | in live.json, not live, no ps row, not asleep/elsewhere, folder there | `not running — live.json says it was up` |

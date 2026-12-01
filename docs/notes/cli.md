@@ -428,6 +428,69 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   (60s); a sweep failure is logged, never fails the tick. Filed upstream as cotal feedback 0c3eddb2
   (asks: redelivery backoff, presence ≠ idle with ack-pending DMs, connector self-heal).
 
+## keeper hang watch (2026-12-01)
+
+- `src/hangwatch.ts` + `src/hang-state.ts` — **a hung manager is reported, never restarted.** The case
+  (2026-11-30): team2027's manager on the mac (pid 93868, 11 days old) stopped answering its control rail at
+  some point; nothing said so until `paw attach` failed with "isn't answering — paw won't start a second one".
+  `paw doctor` could already tell — nobody ran it. Now the `paw global` keeper tick (60s) starts with
+  `hangwatchSweep()`: for every `spaces/<s>` dir of this PAW_HOME whose manager runs HERE (`managerMatchPattern`'s
+  space-exact command signature — never a recorded pid — filtered to this home by `managerOwnerHome`: the
+  release path, else the process's `PAW_HOME`; a manager whose home can't be told is logged and left alone),
+  one read-only probe: the broker first (`diagnoseConnect`, 3s steps — a broker that doesn't answer says
+  nothing about the manager), then one `ps` over a fresh `ManagerControl` (10s resolve + 10s ps, remote spaces
+  pinned to this machine's instance like every rail). Every probe races a hard 30s cap, spaces are probed
+  concurrently, the handle's close is never awaited — the tick can't hang on it (the 2026-10-29 hung tick).
+  The manager list is the hang watch's own `pgrep` + `ps` (`listManagerPids`/`ownManagers`): a listing that
+  FAILED or timed out (exit ≠ 0/1, a signal, a spawn error) throws or marks the pid `unknown` — never "exited".
+  A streak pid that can't be looked at skips the tick (record kept, said); a failed pgrep is the space's error
+  line. Before this, one slow `ps` under swap read as "the manager is gone" (✓ notification, record deleted),
+  and the same hung pid re-alerted 10 min later.
+- One sweep per space at a time: `spaces/<s>/hangwatch.lock` (src/lock.ts, NOT waited for — a concurrent
+  `paw global` skips the space this tick; stale after 5 min). Records are written through a per-pid tmp file.
+- `classifyMiss` (the `ps` error, after the broker already answered): transport words (connection refused, no
+  route, dns failed, hung up, reconnecting) = `unreachable`; a credential/permission refusal on the rail
+  (`rejected credentials`: Authorization/Permissions Violation, expired auth) = `blind`; anything else =
+  `silent`, paw's own `paw: …` errors named by their first clause (never "paw").
+- State: `spaces/<s>/hangwatch.json` = the current streak of unanswered probes (pids, since, misses,
+  calmMisses, last reason, load, `alertedAt`); absent = none. Any answer deletes it; another pid set starts a
+  new streak; an unreachable broker or a blind probe neither counts nor ends it. Malformed → the readers
+  (problems, doctor, ensure()) fail loud ("delete it to reset"); the keeper moves it aside (below).
+- **When it's "hung"** (`sustained`): 10 misses at CALM load spanning ≥10 min. A probe already gives the
+  manager 20s — ensure()'s own readiness window — so ten in a row is minutes of a manager every paw command
+  fails against; ten ticks clear booting (≤60s), a restart (new pid) and a broker reconnect (one epoch
+  refusal). A miss while load1 ≥ 2×cores (pacing.ts' headroom gate) does NOT count — a live manager answers
+  late on a starved host (load 141 on 2026-08-21, ~550 after the 2026-10-30 login), and a restart would deepen
+  it — and doesn't end the streak either. Bounded: 2h of misses at ANY load is hung too, the load named.
+- **Said once per streak:** the keeper's log line, and on two channels until each LANDS — a macOS
+  notification (`osascript display notification`, title/body as argv; refused over ssh / outside a GUI session)
+  and a **mesh report**: a DM from the peer `keeper` (sender creds like cron/github) to every human peer on the
+  space's roster (`humanPeers`: live endpoint presences with no role or cotal's `operator` — the mailbox beacon
+  / chat of each machine; the manager's `role: manager` endpoint, `paw-*` tools and stale records are not
+  humans), 20s cap, "nobody online" = a failure. Why: the mini runs headless (its screen is an ssh-tunnelled
+  VNC), so its notification and its launchd log reach nobody, and the mac's `--problems` reads only the mac's
+  record; the mesh is safe to use here because a manager is only judged `silent` after the broker answered.
+  Each channel's delivery is in the record (`told.desktop|mesh = {at?, tries, why?}`, written AFTER the
+  `alertedAt` write, so a tick that dies mid-send never re-reports): retried every tick, the mesh only on a
+  `silent` tick (the broker just answered), ≤30 tries; the first failure and the giving up are one log line
+  each. Both name `paw restart --full --space <s>` (bounces every agent there — the operator's go); the mesh
+  text names the machine it runs on. From then on, while the record is fresh (≤10 min since the last probe) and names a running pid: `paw status --problems` / `paw top
+  --problems` show one DEAD `manager-hung` space row (command SHOWN, never bound to a key; the hung ps is never
+  waited on), `paw doctor`'s manager row adds `keeper: no answer for 14m, 12 probes, reported`, and ensure()'s
+  "isn't answering" error adds the keeper's fact + the command (`keeperHangNote`). The streak's start and end
+  are one log line each; the end ("answers again" / "is gone" / "was replaced by pid N") goes once to the
+  channels the report reached.
+- **A blind watch is said too** (`spaces/<s>/hangwatch-blind.json`): `unreachable` / `blind` probes never count
+  as misses, so a watch getting only those would say nothing forever. 2h of nothing else (a gap > 10 min — a
+  sleeping laptop — restarts the count) = ONE log line + notification ("can't watch <s>'s manager: … a hang
+  would go unreported until this clears"), one line when it sees again. A record that doesn't read (truncated,
+  wrong shape) is moved to `<file>.corrupt-<ms>`, said once (log + notification), and the watch starts fresh.
+- NEVER restarts, stops or signals anything — the keeper's auto-unstick was removed for exactly that.
+- Tests: `check:hangwatch` (streak rules, the cap against a fake manager that never answers / answers late /
+  after the cap, a fake broker socket, the sweep, retried delivery, a failed ps/pgrep, two concurrent sweeps, a corrupt record, a blind watch, `humanPeers`, the readers), `check:doctor`,
+  isolated e2e `scripts/e2e-hangwatch.ts` (SIGSTOPs its OWN test manager, reads the real `keeper` DM back with
+  `paw inbox --json`; not in CI).
+
 ## paw start
 
 - `src/start.ts` — `paw start [<name>…]`: **COLD-START the fleet** — ensure mesh+manager, then spawn EVERY
@@ -629,7 +692,7 @@ importing a command module would register its verb from doctor's and break check
   apiserver plist; `diagnoseInstallRoot`'s own command), `worktrees` (`git worktree list --porcelain` prunable).
 - per space: `broker` (`diagnoseConnect`; a local broker down with no manager is a ✓ fact), `signer` (A: chmod
   600; else `checkSignerRoot`'s message) and `name` (remote only), `manager` (wrapper/child pairs count once;
-  duplicates, bun, no answer = ✕ with the log's cause; none of this home's while `live.json` names agents = ✕
+  duplicates, bun, no answer = ✕ with the log's cause + the keeper's streak for that pid ([keeper hang watch](#keeper-hang-watch-2026-12-01)); none of this home's while `live.json` names agents = ✕
   with `paw start <names>` — the problems view's own manager-down rule, `classify()` from src/problems.ts), `manager.tmpdir`, `ui` (tmux only), `mailbox` (another
   home's = ⚠ fact, or ✕ B `kill <pid>` when both homes run there; none while this home's manager runs or
   agents sleep = ⚠ A `ensureMailbox`), `presence` (local, broker up,

@@ -25,6 +25,7 @@ import { readSleepRecord, readStandInIdentity, readWakingRecord, standInActor, t
 import { ago, collectStatus, folderGone, hungTool, inboxStuck, inboxText, tilde, toolLabel, type AgentStatus, type InboxState } from "./status.ts";
 import { UNSTICK_TOOL_DEFAULT_MIN } from "./unstick.ts";
 import { FAIL, isReasonWord, LIVE, OFF, OK, problemLine, reasonOf, reasonWord, WARN } from "./ux.ts";
+import { hangFact, hangRestartCommand, liveHang, readHangState, type HangState } from "./hang-state.ts";
 
 export const QUIET_TURN_MS = 10 * 60_000;
 export const IDLE_BG_MS = 60 * 60_000;
@@ -37,6 +38,7 @@ const WEDGE_TAIL = 64 * 1024;
 export type Group = "dead" | "stuck" | "asleep" | "folder-gone" | "elsewhere" | "idle-bg";
 export type Reason =
   | "manager-down"
+  | "manager-hung"
   | "restart-stuck"
   | "seat-exited"
   | "live-record"
@@ -58,13 +60,13 @@ export type ActionClass = "start" | "disruptive" | "message" | "read" | "shown";
 
 /** The order rules are tried in; the FIRST match is the row's reason, the rest go to `also`. */
 const ORDER: Reason[] = [
-  "manager-down", "restart-stuck", "seat-exited", "live-record",
+  "manager-down", "manager-hung", "restart-stuck", "seat-exited", "live-record",
   "hung-tool", "failure", "off-mesh", "inbox", "wedged", "quiet-turn",
   "wake-failed", "waking-slow", "backlog", "sleep-corrupt",
   "folder-gone", "offline-elsewhere", "idle-bg",
 ];
 const GROUP_OF: Record<Reason, Group> = {
-  "manager-down": "dead", "restart-stuck": "dead", "seat-exited": "dead", "live-record": "dead",
+  "manager-down": "dead", "manager-hung": "dead", "restart-stuck": "dead", "seat-exited": "dead", "live-record": "dead",
   "hung-tool": "stuck", failure: "stuck", "off-mesh": "stuck", inbox: "stuck", wedged: "stuck", "quiet-turn": "stuck",
   "wake-failed": "asleep", "waking-slow": "asleep", backlog: "asleep", "sleep-corrupt": "asleep",
   "folder-gone": "folder-gone", "offline-elsewhere": "elsewhere", "idle-bg": "idle-bg",
@@ -77,7 +79,9 @@ export const GROUPS: Array<{ group: Group; title: string; glyph: string }> = [
   { group: "elsewhere", title: "OFFLINE ON ANOTHER MACHINE", glyph: OFF },
   { group: "idle-bg", title: "IDLE WITH BACKGROUND WORK", glyph: LIVE },
 ];
-const DEAD = new Set<Reason>(["manager-down", "restart-stuck", "seat-exited", "live-record"]);
+const DEAD = new Set<Reason>(["manager-down", "manager-hung", "restart-stuck", "seat-exited", "live-record"]);
+/** The rows that are about a space's manager, not one agent: NAME shows `<space> (space)`. */
+export const SPACE_REASONS: ReadonlySet<Reason> = new Set<Reason>(["manager-down", "manager-hung"]);
 const SLEEP_WORDS = new Set(["asleep", "waking", "wake failed", "sleep record corrupt"]);
 
 export interface Action {
@@ -131,6 +135,8 @@ export interface SpaceInput {
   live?: LiveRecord;
   /** No manager process for this space on this machine (pgrep) — the only source of the manager-down row. */
   managerDown: boolean;
+  /** The keeper's hang watch has REPORTED this space's running manager as not answering ({@link liveHang}) — the only source of the manager-hung row. */
+  hung?: HangState;
   rows: AgentStatus[];
   sleep: ReadonlyMap<string, SleepFacts>;
   wedges: ReadonlyMap<string, Wedge>;
@@ -291,7 +297,8 @@ function factOf(reason: Reason, row: AgentStatus, input: SpaceInput, now: number
       return { fact: `idle, holds ${plural(items.length, "background proc")} ${fmtMb(mem)}: ${listNames(labels, 2)}`, since: row.activeMs, sinceWhat: "idle" };
     }
     case "manager-down":
-      throw new Error("paw: manager-down is a space row, not an agent's");
+    case "manager-hung":
+      throw new Error(`paw: ${reason} is a space row, not an agent's`);
   }
 }
 
@@ -353,6 +360,17 @@ export function classify(input: SpaceInput, now: number): Problem[] {
       actions: [s], also: [], primary: s,
     }];
   }
+  if (input.hung) {
+    // Shown, never bound to a key: a manager restart bounces every agent of the space — the operator types it.
+    const a: Action = { cmd: `${hangRestartCommand(space)}  (bounces every agent in ${space} — your go)`, here: true, class: "shown" };
+    return [{
+      group: "dead", reason: "manager-hung", name: space, space,
+      where: { label: input.machine, here: true },
+      fact: hangFact(input.hung, undefined),
+      since: input.hung.since, sinceWhat: "since",
+      actions: [a], also: [], primary: a,
+    }];
+  }
   const out: Problem[] = [];
   for (const row of input.rows) {
     if (row.unregistered) continue;
@@ -390,7 +408,7 @@ export interface SpaceRead {
   space: string;
   remote: boolean;
   server: string;
-  read: "ok" | "manager-down" | "error";
+  read: "ok" | "manager-down" | "manager-hung" | "error";
   error?: string;
 }
 
@@ -406,6 +424,8 @@ export interface ProblemsReport {
 export interface CollectDeps {
   now: () => number;
   managerUp: (space: string) => boolean;
+  /** The keeper's hang-watch record of the space (src/hang-state.ts); a malformed one throws. */
+  hang: (space: string) => HangState | undefined;
   liveRecord: (space: string) => LiveRecord | undefined;
   status: (space: string) => Promise<{ rows: AgentStatus[]; errors: string[] }>;
   fleet: (space: string) => Promise<Fleet>;
@@ -448,6 +468,13 @@ async function backlogOf(space: string, name: string, rec: SleepRecord): Promise
 export const realDeps: CollectDeps = {
   now: () => Date.now(),
   managerUp: (s) => managerProcs(s).length > 0,
+  // Only a record about a manager process that still runs: after `paw restart --full` the new pid is not the
+  // hung one, and the keeper's next tick drops the old record.
+  hang: (s) => {
+    const h = readHangState(s);
+    const running = managerProcs(s);
+    return h?.pids.some((p) => running.includes(p)) ? h : undefined;
+  },
   liveRecord: readLiveRecord,
   status: (s) => withManagerControl(s, pawServer(s), (ctl) => collectStatus(s, ctl, { git: false }), { only: ["ps"] }),
   fleet: (s) => snapshotFleet(s, { sampleMs: 0 }),
@@ -478,6 +505,9 @@ async function readSpace(space: string, d: CollectDeps, errors: string[]): Promi
       if (!live?.names.length) return { notRead: true };
       return { read: { ...base, read: "manager-down" }, input: { space, machine, live, managerDown: true, rows: [], sleep: new Map(), wedges: new Map(), asks: [], gone: new Set(), ownedHere: () => true } };
     }
+    // A manager the keeper has reported hung: its ps would only time out — say what the keeper measured.
+    const hung = liveHang(d.hang(space), d.now());
+    if (hung) return { read: { ...base, read: "manager-hung" }, input: { space, machine, ...(live ? { live } : {}), managerDown: false, hung, rows: [], sleep: new Map(), wedges: new Map(), asks: [], gone: new Set(), ownedHere: () => true } };
     const fleet = d.fleet(space).catch((e: Error) => {
       errors.push(`paw: couldn't read ${space}'s background processes (${errorText(e.message)})`);
       return undefined;
@@ -569,7 +599,7 @@ const elideRight = (s: string, max: number) => (s.length <= max ? s : max <= 1 ?
 export function problemLines(problems: Problem[], o: { width: number; now: number; tty: boolean; doColumn?: boolean; fact?: (p: Problem) => string }): Line[] {
   const paint = paintWith(o.tty);
   const doCol = o.doColumn !== false;
-  const nameOf = (p: Problem) => (p.reason === "manager-down" ? `${p.space} (space)` : problemId(p));
+  const nameOf = (p: Problem) => (SPACE_REASONS.has(p.reason) ? `${p.space} (space)` : problemId(p));
   const factOf = (p: Problem) => o.fact?.(p) ?? p.fact;
   const nameW = Math.max(0, ...problems.map((p) => nameOf(p).length));
   const whereW = Math.max(1, ...problems.map((p) => (p.where?.label ?? "—").length));

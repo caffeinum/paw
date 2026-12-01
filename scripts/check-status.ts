@@ -846,6 +846,7 @@ assert(!inferBusy("idle", true, BUSY_NOW + 5_000, BUSY_NOW), "an mtime in the FU
     const deps = (o: Partial<CD>): Partial<CD> => ({
       now: () => N,
       managerUp: () => true,
+      hang: () => undefined,
       liveRecord: () => undefined,
       status: fakeStatus([]),
       fleet,

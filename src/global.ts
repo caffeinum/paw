@@ -59,6 +59,10 @@ function parseSpace(argv: string[]): string | undefined {
 
 async function globalUp(argv: string[]): Promise<void> {
   const space = parseSpace(argv) ?? resolveSpace();
+  // The hang watch (src/hangwatch.ts) goes FIRST: everything after it may itself wait on a hung manager —
+  // this space's own ensure() included. Every manager of this home, probed with a hard cap; a sustained
+  // silence is reported once, never acted on. A failure is logged, never fails the tick.
+  await import("./hangwatch.ts").then((m) => m.hangwatchSweep()).catch((e: Error) => console.error(`paw keeper: hang watch failed: ${e.message}`));
   const folder = canonicalDir(globalFolder()); // dedicated ~/.paw/global workspace (full machine access, neutral cwd)
   // Fail loud rather than CLOBBER: the dedicated folder should only ever map to `global`. If it somehow
   // already holds a different name, force-renaming would orphan that agent — refuse and guide instead.

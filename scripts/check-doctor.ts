@@ -321,6 +321,16 @@ console.log("manager");
   expectRow(await dc.checkManager(ctx({ offline: true }), "test-m"), "manager", "ok", "pid 100 · pty · release abc123 · answer not checked (--offline)", "none", "--offline doesn't probe");
   writeFileSync(join(sp("test-m"), "manager.log"), "boot\nmanager ready\n");
   expectRow(await dc.checkManager(ctx({ net: fakeNet({ managerPs: async () => { throw new Error("request timeout"); } }) }), "test-m"), "manager", "fail", "pid 100 · pty · release abc123 · isn't answering (no answer in 2s)", "command", "a clean log adds no log segment");
+  {
+    // The keeper's hang watch has a streak for THIS pid: doctor says how long the keeper has had no answer.
+    const { writeHangState, clearHangState } = await import("../src/hang-state.ts");
+    const c = ctx({ net: fakeNet({ managerPs: async () => { throw new Error("request timeout"); } }) });
+    writeHangState({ v: 1, space: "test-m", pids: [100], since: c.now - 14 * 60_000, lastProbe: c.now - 30_000, misses: 12, calmMisses: 12, why: "no answer", load: 1, cores: 8, alertedAt: c.now - 4 * 60_000 }, PAW);
+    expectRow(await dc.checkManager(c, "test-m"), "manager", "fail", "pid 100 · pty · release abc123 · isn't answering (no answer in 2s) · keeper: no answer for 14m, 12 probes, reported", "command", "the keeper's streak for this pid rides the manager row");
+    writeHangState({ v: 1, space: "test-m", pids: [999], since: c.now - 14 * 60_000, lastProbe: c.now - 30_000, misses: 12, calmMisses: 12, why: "no answer", load: 1, cores: 8 }, PAW);
+    expectRow(await dc.checkManager(c, "test-m"), "manager", "fail", "pid 100 · pty · release abc123 · isn't answering (no answer in 2s)", "command", "another pid's streak is not this manager's");
+    clearHangState("test-m", PAW);
+  }
   listing = [mgr(100, 1, " --runtime weird")];
   expectRow(await dc.checkManager(ctx({ offline: true }), "test-m"), "manager", "ok", "pid 100 · release abc123 · answer not checked (--offline)", "none", "an unreadable runtime is left out, never a placeholder");
   // Another PAW_HOME's manager on a same-named space (a test home beside the live one): a fact, no command, no probe.
