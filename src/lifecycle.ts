@@ -62,6 +62,7 @@ import { ensureShim, hubEnabled, hubModeFile, hubSocketPath } from "./hub/paths.
 import { STAMP_ENV } from "./log-stamp.ts";
 import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
 import { logOffset } from "./manager-log.ts";
+import { HANG_STALE_MS, hangFact, hangRestartCommand, readHangState, type HangState } from "./hang-state.ts";
 
 export interface EnsureOpts {
   /** Bring up (or adopt) the NATS mesh. Commands that talk to the mesh need this. */
@@ -1787,6 +1788,19 @@ export async function restartKeepingManager(space: string): Promise<number[]> {
  * throw — so the operator always ends with a working manager. A fresh start (no previous manager) has
  * nothing to roll back to and just throws the readiness-timeout error.
  */
+/** What the keeper's hang watch (src/hangwatch.ts) knows about THIS manager, for ensure()'s "isn't answering"
+ *  error: how long it has gone unanswered. Empty when the keeper has no current streak for these pids. */
+export function keeperHangNote(space: string, running: number[], now: number): string {
+  let s: HangState | undefined;
+  try {
+    s = readHangState(space);
+  } catch (e) {
+    return ` · ${(e as Error).message.replace(/^paw: /, "")}`;
+  }
+  if (!s || now - s.lastProbe > HANG_STALE_MS || !s.pids.some((p) => running.includes(p))) return "";
+  return ` · the keeper: ${hangFact(s, now)} — \`${hangRestartCommand(space)}\` bounces every agent in ${space}`;
+}
+
 /** A running manager's runtime differs from the resolved one: restart only on an explicit ask. */
 export function runtimeMismatchAction(switchRuntime: boolean, envRuntime: string | undefined): "switch" | "warn" {
   return switchRuntime || envRuntime !== undefined ? "switch" : "warn";
@@ -1878,7 +1892,8 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
       const cores = cpus().length;
       throw new Error(
         `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one · wait a bit, or \`paw restart\` if it's hung` +
-          (load > cores ? ` (host load ${load.toFixed(0)}/${cores})` : ""),
+          (load > cores ? ` (host load ${load.toFixed(0)}/${cores})` : "") +
+          keeperHangNote(space, running, Date.now()),
       );
     }
     // No manager running → we're about to START one fresh under `runtime`; cmux needs a surface.
@@ -1951,11 +1966,27 @@ export function mailboxOwnerHome(cmd: string, envCmdOf: string | undefined | (()
   const args = cmd.trim();
   const marker = / --home (.+)$/.exec(args);
   if (marker) return marker[1];
-  const envCmd = typeof envCmdOf === "function" ? envCmdOf() : envCmdOf; // read lazily: only a legacy beacon needs the `ps -E` call
+  return envHome(args, envCmdOf, "mailbox", "no --home");
+}
+
+/**
+ * The PAW_HOME a running manager (`cotald.ts supervise`) belongs to: the home its release lives under
+ * (`<home>/releases/<id>/bin/cotald.ts`), else its environment's `PAW_HOME` (none = `~/.paw`) — a checkout
+ * manager (`PAW_RELEASE=dev`) names no release. Throws when neither tells, never a guess. Pure.
+ */
+export function managerOwnerHome(cmd: string, envCmdOf: string | undefined | (() => string | undefined)): string {
+  const fromRelease = /(\S+)\/releases\/[^/\s]+\/bin\/cotald\.ts/.exec(cmd)?.[1];
+  if (fromRelease) return fromRelease;
+  return envHome(cmd.trim(), envCmdOf, "manager", "no release path");
+}
+
+/** `PAW_HOME` from a process's `ps -E` line (`args` = its bare command line); `~/.paw` when the env has none. */
+function envHome(args: string, envCmdOf: string | undefined | (() => string | undefined), what: string, missing: string): string {
+  const envCmd = typeof envCmdOf === "function" ? envCmdOf() : envCmdOf; // read lazily: only when the command line doesn't tell
   const env = envCmd?.startsWith(args) ? envCmd.slice(args.length) : envCmd;
   if (!env || !/(^| )PATH=/.test(env)) {
     throw new Error(
-      `paw: can't tell which PAW_HOME the running mailbox belongs to — its command line has no --home and its environment is unreadable (\`${args}\`)`,
+      `paw: can't tell which PAW_HOME the running ${what} belongs to — its command line has ${missing} and its environment is unreadable (\`${args}\`)`,
     );
   }
   const m = /(?:^| )PAW_HOME=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/.exec(env);

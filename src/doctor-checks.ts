@@ -29,6 +29,7 @@ import {
   ensureMailbox,
   mailboxOwnerHome,
   managerLogPath,
+  managerOwnerHome as ownerHomeOfManager,
   nodeBin,
   readRuntimePreference,
   runtimeOfCommands,
@@ -38,6 +39,7 @@ import {
   withoutBenignWarnings,
 } from "./lifecycle.ts";
 import { pidAlive } from "./lock.ts";
+import { HANG_STALE_MS, readHangState, spanText } from "./hang-state.ts";
 import { classify, localNameFor, localSpaces, readPersonaFact } from "./namespace.ts";
 import { spacesInArgv } from "./prune.ts";
 import { PS_ENV } from "./ps-env.ts";
@@ -406,10 +408,8 @@ export function managerProcs(ctx: DoctorCtx, space: string): Proc[] {
  * else its environment's PAW_HOME (none = ~/.paw). Undefined when neither tells.
  */
 export function managerOwnerHome(ctx: DoctorCtx, p: Proc): string | undefined {
-  const fromRelease = /(\S+)\/releases\/[^/\s]+\/bin\/cotald\.ts/.exec(p.cmd)?.[1];
-  if (fromRelease) return fromRelease;
   try {
-    return mailboxOwnerHome(p.cmd, () => ctx.sh.psEnv(p.pid));
+    return ownerHomeOfManager(p.cmd, () => ctx.sh.psEnv(p.pid));
   } catch {
     return undefined;
   }
@@ -1209,7 +1209,14 @@ async function checkOwnManager(ctx: DoctorCtx, s: string, procs: Proc[]): Promis
   const a = await managerAnswer(ctx, s, spaceServer(s).server);
   if (a.ok) return [{ ...base, status: "ok", fact: `${head} · answers (${a.agents.length} ${plural(a.agents.length, "agent", "agents")})` }];
   const cause = managerLogCause(s);
-  return [{ ...base, status: "fail", fact: `${head} · isn't answering (${a.why}${cause ? `; log: ${cause}` : ""})`, command: fullRestart(s) }];
+  return [{ ...base, status: "fail", fact: `${head} · isn't answering (${a.why}${cause ? `; log: ${cause}` : ""})${keeperStreak(ctx, s, p.pid)}`, command: fullRestart(s) }];
+}
+
+/** How long the keeper's hang watch (src/hangwatch.ts) has had no answer from this manager; empty when it has no streak for it. */
+function keeperStreak(ctx: DoctorCtx, s: string, pid: number): string {
+  const h = readHangState(s, ctx.pawHome);
+  if (!h || !h.pids.includes(pid) || ctx.now - h.lastProbe > HANG_STALE_MS) return "";
+  return ` · keeper: no answer for ${spanText(ctx.now - h.since)}, ${h.misses} ${plural(h.misses, "probe", "probes")}${h.alertedAt !== undefined ? ", reported" : ""}`;
 }
 
 export function checkManagerTmpdir(ctx: DoctorCtx, s: string): Row[] {
@@ -1331,7 +1338,7 @@ export async function checkPresence(ctx: DoctorCtx, s: string): Promise<Row[]> {
 }
 
 /** Reasons doctor shows in its own rows (agents.folder, sleep — they work --offline), left out of `agents`. */
-const OWN_ROW_REASONS = new Set<string>(["manager-down", "folder-gone", "wake-failed", "sleep-corrupt"]);
+const OWN_ROW_REASONS = new Set<string>(["manager-down", "manager-hung", "folder-gone", "wake-failed", "sleep-corrupt"]);
 
 /**
  * The agents of a space with an answering manager, read by the problems view itself (src/problems.ts):

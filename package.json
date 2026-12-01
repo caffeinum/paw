@@ -96,7 +96,8 @@
     "check:cron": "node scripts/check-cron.ts",
     "check:kv-consumer-perms": "node scripts/check-kv-consumer-perms.ts",
     "check:pgrep": "node scripts/check-pgrep-ancestors.ts",
-    "check:doctor": "node scripts/check-doctor.ts"
+    "check:doctor": "node scripts/check-doctor.ts",
+    "check:hangwatch": "node scripts/check-hangwatch.ts"
   },
   "dependencies": {
     "@cotal-ai/cli": "0.110.0",
