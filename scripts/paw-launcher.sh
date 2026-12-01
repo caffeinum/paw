@@ -8,6 +8,11 @@
 # with no usable release it fails loud. bun always gets --no-install: with no node_modules it would
 # otherwise fetch whatever version its global cache holds (2026-12-01: nkeys 2.1.0 for the lock's
 # 2.0.3, and every command died). Never tsx (cli.md#binpawmjs).
+#
+# The launchd jobs (`paw launchd install`: the keeper tick, the fleet boot, `paw web`) and the cotal plugin run
+# a copy of this same file, so they get the same judgement. A job's shim sets PAW_LAUNCHER_NODE (absolute): node
+# over bin/paw.mjs, never bun — those jobs stay on node. cmp/readlink are called by absolute path: a caller with
+# an empty PATH must get the real verdict, not a false "doesn't match".
 PAW_REPO="${PAW_REPO:-@PAW_REPO@}"
 case "$PAW_REPO" in
   @*@) echo "paw: this launcher was never installed — run \`sh scripts/install-launcher.sh\` in the paw checkout" >&2; exit 1 ;;
@@ -23,7 +28,7 @@ tree_problem() {
   PROBLEM=
   if [ ! -f "$1/node_modules/.modules.yaml" ] || [ ! -f "$1/node_modules/.pnpm/lock.yaml" ]; then
     PROBLEM="node_modules is missing"
-  elif ! cmp -s "$1/pnpm-lock.yaml" "$1/node_modules/.pnpm/lock.yaml"; then
+  elif ! /usr/bin/cmp -s "$1/pnpm-lock.yaml" "$1/node_modules/.pnpm/lock.yaml"; then
     PROBLEM="node_modules doesn't match pnpm-lock.yaml"
   fi
 }
@@ -36,7 +41,7 @@ if [ -n "$PROBLEM" ]; then
   RELEASES="${PAW_HOME:-$HOME/.paw}/releases"
   case "${PAW_RELEASE:-}" in
     dev) echo "paw: PAW_RELEASE=dev runs the checkout, but $PAW_REPO's $PROBLEM — fix: $FIX" >&2; exit 1 ;;
-    "") ID=$(readlink "$RELEASES/current" 2>/dev/null) || { echo "paw: $PAW_REPO's $PROBLEM and no release is pinned in $RELEASES to run instead — fix: $FIX" >&2; exit 1; }
+    "") ID=$(/usr/bin/readlink "$RELEASES/current" 2>/dev/null) || { echo "paw: $PAW_REPO's $PROBLEM and no release is pinned in $RELEASES to run instead — fix: $FIX" >&2; exit 1; }
         ID=${ID%/}; ID=${ID##*/} ;;
     *) ID=$PAW_RELEASE ;;
   esac
@@ -48,6 +53,15 @@ if [ -n "$PROBLEM" ]; then
   echo "${DIM}paw: running release $ID — the checkout's $WHY · fix: $FIX${OFF}" >&2
 fi
 
+if [ -n "${PAW_LAUNCHER_NODE:-}" ]; then
+  JOB_NODE=$PAW_LAUNCHER_NODE
+  unset PAW_LAUNCHER_NODE # the job's choice, not its children's: an agent's own `paw` keeps bun
+  case "$JOB_NODE" in
+    /*) [ -x "$JOB_NODE" ] || { echo "paw: PAW_LAUNCHER_NODE=$JOB_NODE is not an executable (a launchd job's shim or the cotal plugin set it — re-run \`paw launchd install\` / \`pnpm plugin:install\`)" >&2; exit 1; } ;;
+    *) echo "paw: PAW_LAUNCHER_NODE must be an absolute path, got \"$JOB_NODE\"" >&2; exit 1 ;;
+  esac
+  exec "$JOB_NODE" "$ROOT/bin/paw.mjs" "$@"
+fi
 if [ -x "$HOME/.bun/bin/bun" ]; then exec "$HOME/.bun/bin/bun" --no-install "$ROOT/bin/paw.ts" "$@"; fi
 if command -v bun >/dev/null 2>&1; then exec bun --no-install "$ROOT/bin/paw.ts" "$@"; fi
 NODE=$(command -v node 2>/dev/null)

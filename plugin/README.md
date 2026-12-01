@@ -258,11 +258,14 @@ no stamp at all, and even then only if that path really is a paw checkout.
 `PAW_BIN` is a fourth escape hatch: point it at an executable paw launcher (e.g.
 `~/.local/bin/paw`) and the runtime-selection logic is skipped entirely.
 
-Runtime selection otherwise mirrors `~/.local/bin/paw`: prefer `$HOME/.bun/bin/bun`, else bun if
-cotal itself runs under bun, else `<node> <root>/bin/paw.mjs` (native type stripping; it falls back to
-the checkout's tsx itself only on node < 22.18). Every path is
-resolved **absolutely** — a stripped PATH (launchd, Raycast, a mesh-agent shell) has none of these on
-it, which paw already learned the hard way (`nodeBin` / `withToolPath` in `src/lifecycle.ts`).
+Otherwise the plugin runs the checkout's own launcher, `/bin/sh <root>/scripts/paw-launcher.sh` with
+`PAW_REPO=<root>` — the template `~/.local/bin/paw` is rendered from (2026-12-01), so `cotal paw` makes the same
+call: the checkout while its `node_modules` is the one `pnpm-lock.yaml` names, else the current release with one
+note, else a loud exit; `$HOME/.bun/bin/bun` preferred, always `--no-install`. With no bun there, the plugin
+resolves node **absolutely** itself and hands it over as `PAW_LAUNCHER_NODE` (`<node> <root>/bin/paw.mjs`) — a
+stripped PATH (launchd, Raycast, a mesh-agent shell) has none, which paw already learned the hard way
+(`nodeBin` / `withToolPath` in `src/lifecycle.ts`). The installed copy is a BUILD: after pulling a change here,
+`pnpm plugin:install` again.
 
 ### This is why it isn't publishable
 

@@ -13,11 +13,16 @@
  *   - the node fallback (no bun) follows the same choice via bin/paw.mjs
  *   - the INSTALLED bun really refuses to auto-install under --no-install (not assumed: run it)
  *   - the healthy path's overhead stays in the few-ms budget
+ *   - an empty PATH still gets the real verdict; PAW_LAUNCHER_NODE (a launchd job's / the plugin's node) runs
+ *     node, never bun, and isn't inherited
+ *   - the three launchd jobs' real argv (shim → rendered launcher → node) and the cotal plugin's pawExec go
+ *     through the same judgement (they ran bin/paw.ts raw before); the real chain answers `global --help`
+ *   - the installer keeps a symlinked launcher as the link and refuses a path sh would evaluate
  *
  * No mesh, no daemons, nothing outside a temp dir. Run: pnpm check:launcher
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,7 +55,7 @@ const LOCK = "lockfileVersion: '9.0'\n\nimporters:\n  .: {}\n";
  *  (unless `installed: false`) the two files pnpm leaves behind a finished install. */
 function tree(dir: string, label: string, installed = true): void {
   mkdirSync(join(dir, "bin"), { recursive: true });
-  const say = `console.log(JSON.stringify({ label: ${JSON.stringify(label)}, argv: process.argv.slice(2), execArgv: process.execArgv }));\n`;
+  const say = `console.log(JSON.stringify({ label: ${JSON.stringify(label)}, argv: process.argv.slice(2), execArgv: process.execArgv, launcherNode: process.env.PAW_LAUNCHER_NODE ?? null, runtime: process.versions.bun ? "bun" : "node" }));\n`;
   writeFileSync(join(dir, "bin", "paw.ts"), say);
   writeFileSync(join(dir, "bin", "paw.mjs"), say);
   writeFileSync(join(dir, "pnpm-lock.yaml"), LOCK);
@@ -81,6 +86,29 @@ writeFileSync(launcher, "#!/bin/sh\necho old hand-written launcher\n");
 const again = spawnSync("sh", [join(repo, "scripts", "install-launcher.sh"), launcher], { encoding: "utf8" });
 ok(again.status === 0 && readFileSync(`${launcher}.bak`, "utf8").includes("old hand-written launcher") && readFileSync(launcher, "utf8") === text, "a re-install replaces a different launcher and keeps it as .bak", again.stdout + again.stderr);
 
+// the mini's launcher is a SYMLINK to <checkout>/bin/paw.mjs: the backup must be the link, not a copy of paw.mjs
+const linked = join(bin, "paw-linked");
+symlinkSync(join(repo, "bin", "paw.mjs"), linked);
+const mjsBefore = readFileSync(join(repo, "bin", "paw.mjs"), "utf8");
+const viaLink = spawnSync("sh", [join(repo, "scripts", "install-launcher.sh"), linked], { encoding: "utf8" });
+ok(viaLink.status === 0 && lstatSync(`${linked}.bak`).isSymbolicLink() && readlinkSync(`${linked}.bak`) === join(repo, "bin", "paw.mjs"), "a symlinked launcher is kept as the LINK at .bak (a copy of paw.mjs there would look for ~/.local/bin/paw.ts)", viaLink.stdout + viaLink.stderr);
+ok(lstatSync(linked).isFile() && readFileSync(linked, "utf8") === text.replace(repo, repo) && readFileSync(join(repo, "bin", "paw.mjs"), "utf8") === mjsBefore, "…the link itself is replaced by the launcher, its target untouched");
+// a checkout path sh would evaluate on every launch is refused, never baked
+const evil = join(tmp, "x$(echo pwned)", "paw");
+tree(evil, "evil");
+mkdirSync(join(evil, "scripts"));
+for (const f of ["paw-launcher.sh", "install-launcher.sh"]) cpSync(join(REPO, "scripts", f), join(evil, "scripts", f));
+const evilDest = join(bin, "paw-evil");
+const ev = spawnSync("sh", [join(evil, "scripts", "install-launcher.sh"), evilDest], { encoding: "utf8" });
+ok(ev.status !== 0 && /can't bake a checkout path/.test(ev.stderr) && !existsSync(evilDest), "a checkout path holding $ ` or \" is refused by the installer (it would run on every launch)", ev.stdout + ev.stderr);
+let refusedRender = "";
+try {
+  renderLauncher("x", "/a/$(b)");
+} catch (e) {
+  refusedRender = (e as Error).message;
+}
+ok(/can't bake a checkout path/.test(refusedRender), "…and by renderLauncher (`paw launchd install`'s render)", refusedRender);
+
 // ── a HOME whose bun is a recorder in front of the real one (or of node, when there is no bun) ─────────
 const home = join(tmp, "home");
 const bunLog = join(tmp, "bun.log");
@@ -95,10 +123,11 @@ ok(!existsSync(join(dirname(process.execPath), "bun")), `node's dir carries no b
 
 const pawHome = join(tmp, "pawhome");
 const releases = join(pawHome, "releases");
-interface Run { status: number | null; stdout: string; stderr: string; out?: { label: string; argv: string[]; execArgv: string[] }; bunArgs: string[] }
-function run(env: Record<string, string> = {}, args: string[] = ["who", "a b", "--x"], opts: { node?: boolean; file?: string } = {}): Run {
+interface Run { status: number | null; stdout: string; stderr: string; out?: { label: string; argv: string[]; execArgv: string[]; launcherNode: string | null; runtime: string }; bunArgs: string[] }
+function run(env: Record<string, string> = {}, args: string[] = ["who", "a b", "--x"], opts: { node?: boolean; file?: string; argv?: string[] } = {}): Run {
   rmSync(bunLog, { force: true });
-  const r = spawnSync("sh", [opts.file ?? launcher, ...args], {
+  const [exe, ...pre] = opts.argv ?? ["/bin/sh", opts.file ?? launcher]; // absolute: a PATH="" case must still start sh
+  const r = spawnSync(exe!, [...pre, ...args], {
     encoding: "utf8",
     env: { HOME: opts.node ? nodeHome : home, PATH: opts.node ? nodePath : "/usr/bin:/bin", PAW_HOME: pawHome, ...env },
   });
@@ -195,6 +224,78 @@ const other = join(tmp, "Github", "paw");
 tree(other, "other-checkout");
 r = run({ PAW_REPO: other });
 ok(r.status === 0 && r.out?.label === "other-checkout", "PAW_REPO overrides the baked checkout", show(r));
+
+// ── a caller with an EMPTY PATH gets the real verdict (cmp/readlink by absolute path) ─────────────────
+r = run({ PATH: "" });
+ok(r.status === 0 && r.out?.label === "checkout" && r.stderr === "", "PATH=\"\" on a healthy tree → the checkout, silently (no false \"doesn't match\")", show(r));
+renameSync(join(repo, "node_modules"), join(repo, "node_modules.away"));
+r = run({ PATH: "" });
+ok(r.status === 0 && r.out?.label === "release-a" && noteLines(r).length === 1 && /node_modules is missing/.test(r.stderr), "PATH=\"\" on a broken tree → the current release (readlink found), one note", show(r));
+renameSync(join(repo, "node_modules.away"), join(repo, "node_modules"));
+
+// ── PAW_LAUNCHER_NODE: a launchd job's (and the plugin's) node — never bun ──────────────────────────────
+r = run({ PAW_LAUNCHER_NODE: process.execPath });
+ok(r.status === 0 && r.out?.label === "checkout" && r.out.runtime === "node" && r.bunArgs.length === 0 && r.stderr === "", "PAW_LAUNCHER_NODE on a healthy tree → that node over the checkout's bin/paw.mjs, never bun, silently", show(r));
+ok(r.out?.launcherNode === null, "…and it is not handed down to paw's children (an agent's own `paw` keeps bun)", JSON.stringify(r.out));
+ok(JSON.stringify(r.out?.argv) === JSON.stringify(["who", "a b", "--x"]), "…with every argument verbatim", JSON.stringify(r.out?.argv));
+writeFileSync(join(repo, "pnpm-lock.yaml"), LOCK.replace("'9.0'", "'9.0'\n# bumped"));
+r = run({ PAW_LAUNCHER_NODE: process.execPath });
+ok(r.status === 0 && r.out?.label === "release-a" && r.bunArgs.length === 0 && noteLines(r).length === 1 && /doesn't match pnpm-lock\.yaml/.test(r.stderr), "PAW_LAUNCHER_NODE + lockfile drift → node over the release, one note", show(r));
+writeFileSync(join(repo, "pnpm-lock.yaml"), LOCK);
+r = run({ PAW_LAUNCHER_NODE: "node" });
+ok(r.status !== 0 && r.stdout === "" && /PAW_LAUNCHER_NODE must be an absolute path/.test(r.stderr), "a relative PAW_LAUNCHER_NODE → fails loud", show(r));
+r = run({ PAW_LAUNCHER_NODE: join(tmp, "no-node") });
+ok(r.status !== 0 && r.stdout === "" && /is not an executable/.test(r.stderr), "a PAW_LAUNCHER_NODE that isn't there → fails loud", show(r));
+
+// ── the launchd jobs: shim → paw's rendered launcher → node (2026-12-01: they ran bin/paw.ts raw) ────────
+const { fixedShim, globalJob, webJob, fleetJob, writeJobLauncher } = await import("../src/commands/launchd.ts");
+const jobLauncher = writeJobLauncher(repo, pawHome);
+ok(jobLauncher === join(pawHome, "bin", "paw-launcher") && bakedRepo(readFileSync(jobLauncher, "utf8")) === repo && readFileSync(jobLauncher, "utf8") === text, "writeJobLauncher renders the checkout's template with it baked in — the same bytes the installer writes");
+const jobShim = join(pawHome, "bin", "paw-global");
+writeFileSync(jobShim, fixedShim(process.execPath), { mode: 0o755 });
+const jobOpts = { cli: [jobShim, jobLauncher], env: {}, log: join(tmp, "job.log"), cwd: tmp };
+const jobArgv = (args: string[]) => run({}, [], { argv: args });
+for (const [what, job, verb] of [["global keeper", globalJob("test-x", jobOpts), ["global", "--space", "test-x"]], ["web", webJob("test-x", 7799, jobOpts), ["web", "--no-open", "--port", "7799", "--space", "test-x"]], ["fleet boot", fleetJob("test-x", ["a"], jobOpts), ["start", "--boot", "a", "--space", "test-x"]]] as const) {
+  r = jobArgv(job.args);
+  ok(r.status === 0 && r.out?.label === "checkout" && r.out.runtime === "node" && r.bunArgs.length === 0 && r.stderr === "" && JSON.stringify(r.out.argv) === JSON.stringify(verb), `the ${what} job's argv → node over the checkout, silently, args verbatim (bun on the box is never used)`, show(r));
+}
+rmSync(join(repo, "node_modules"), { recursive: true });
+r = jobArgv(globalJob("test-x", jobOpts).args);
+ok(r.status === 0 && r.out?.label === "release-a" && r.out.runtime === "node" && noteLines(r).length === 1 && /running release aaaaaaaaaaaa/.test(r.stderr), "missing node_modules → the keeper tick runs the current release, one note in its log (it used to die every 60s)", show(r));
+install(repo);
+writeFileSync(join(repo, "pnpm-lock.yaml"), LOCK.replace("'9.0'", "'9.0'\n# bumped"));
+r = jobArgv(webJob("test-x", undefined, jobOpts).args);
+ok(r.status === 0 && r.out?.label === "release-a" && /doesn't match pnpm-lock\.yaml/.test(r.stderr), "lockfile drift → the web job runs the release with a note (it ran the drifted checkout silently)", show(r));
+rmSync(join(releases, "current"));
+r = jobArgv(fleetJob("test-x", ["a"], jobOpts).args);
+ok(r.status !== 0 && r.stdout === "" && /no release is pinned/.test(r.stderr), "drift and no release → the fleet job fails loud into its log, runs nothing", show(r));
+symlinkSync("aaaaaaaaaaaa", join(releases, "current"));
+writeFileSync(join(repo, "pnpm-lock.yaml"), LOCK);
+
+// the REAL chain `paw launchd install` bakes: its own shim (nvm's when there is one) → the launcher rendered from
+// THIS checkout → node → the real bin/paw.mjs, asked only for `global --help` (answered before any gate: no mesh)
+const real = globalJob(`test-launcher-${process.pid}`, { env: {}, log: join(tmp, "real.log"), cwd: tmp });
+ok(real.args[0] === join(pawHome, "bin", "paw-global") && real.args[1] === join(pawHome, "bin", "paw-launcher") && bakedRepo(readFileSync(real.args[1], "utf8")) === REPO_ROOT, "pawCli bakes [<PAW_HOME>/bin/paw-global, <PAW_HOME>/bin/paw-launcher → this checkout] into every job", real.args.join(" "));
+const help = spawnSync(real.args[0]!, [...real.args.slice(1), "--help"], { encoding: "utf8", env: { HOME: homedir(), PATH: "/usr/bin:/bin", PAW_HOME: pawHome, PAW_SPACE: `test-launcher-${process.pid}` }, timeout: 60_000 });
+ok(help.status === 0 && /global/.test(help.stdout) && help.stderr === "", "…and the real chain runs: `paw global --help` through shim → launcher → node, silently on a healthy checkout", `status ${help.status}\n${help.stdout.slice(0, 300)}${help.stderr.slice(0, 600)}`);
+
+// ── the cotal plugin runs the same launcher (PAW_REPO=<root>) ───────────────────────────────────────────
+const { pawExec } = await import("../plugin/src/index.ts");
+const prevHome = process.env.HOME;
+const viaPlugin = (h: string): Run => {
+  process.env.HOME = h;
+  const p = pawExec(repo);
+  process.env.HOME = prevHome;
+  return run({ ...p.env }, ["who"], { argv: [p.exec, ...p.args], node: h === nodeHome });
+};
+r = viaPlugin(home);
+ok(r.status === 0 && r.out?.label === "checkout" && r.bunArgs[0] === "--no-install" && r.stderr === "", "plugin, bun on the box → the launcher's bun --no-install over the checkout", show(r));
+r = viaPlugin(nodeHome);
+ok(r.status === 0 && r.out?.label === "checkout" && r.out.runtime === "node" && r.bunArgs.length === 0, "plugin, no bun → the node it resolved itself (PAW_LAUNCHER_NODE) over the checkout", show(r));
+rmSync(join(repo, "node_modules"), { recursive: true });
+r = viaPlugin(home);
+ok(r.status === 0 && r.out?.label === "release-a" && noteLines(r).length === 1 && r.bunArgs[0] === "--no-install", "plugin, missing node_modules → the release with one note (bun never auto-installs)", show(r));
+install(repo);
 
 // ── the installed bun honours --no-install (run it; a bun upgrade must not silently drop it) ─────────
 if (existsSync(REAL_BUN)) {

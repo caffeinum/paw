@@ -41,7 +41,7 @@ import { pidAlive } from "./lock.ts";
 import { classify, localNameFor, localSpaces, readPersonaFact } from "./namespace.ts";
 import { spacesInArgv } from "./prune.ts";
 import { PS_ENV } from "./ps-env.ts";
-import { LAUNCHER_TEMPLATE, bakedRepo, renderLauncher, treeProblem } from "./launcher.ts";
+import { LAUNCHER_TEMPLATE, bakedRepo, jobEntry, renderLauncher, treeProblem } from "./launcher.ts";
 import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, releasePath, releasesDir, releasesInUse } from "./release.ts";
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
@@ -721,7 +721,7 @@ export function checkReleaseInUse(ctx: DoctorCtx): Row[] {
     let command: string | undefined;
     if (/cotald\.ts supervise /.test(p.cmd) && space) command = fullRestart(space);
     else if ((/paw\.ts mailbox /.test(p.cmd) || /hub\/daemon\.mjs /.test(p.cmd)) && space) command = `paw restart --space ${space}`;
-    else if (/paw\.ts web\b/.test(p.cmd)) command = `launchctl kickstart -k ${launchdDomain()}/${WEB_LABEL}`;
+    else if (/paw\.m?[jt]s web\b/.test(p.cmd)) command = `launchctl kickstart -k ${launchdDomain()}/${WEB_LABEL}`;
     rows.push({ id: "release.in-use", status: "fail", fact: `pid ${p.pid} runs release ${id}, which is gone from disk`, items: [p.cmd.slice(0, 80)], ...(command ? { command } : {}) });
   }
   return rows;
@@ -756,7 +756,7 @@ export function checkLaunchdFleet(ctx: DoctorCtx): Row[] {
   const body = statSync(exe).size < 4096 ? readFileSync(exe, "utf8") : "";
   if (body.startsWith("#!/bin/sh")) {
     const nvm = /export NVM_DIR=("[^"\n]*")/.exec(body);
-    const fixed = /exec ("[^"\n]*") "\$@"/.exec(body);
+    const fixed = /export PAW_LAUNCHER_NODE=("[^"\n]*")/.exec(body) ?? /exec ("[^"\n]*") "\$@"/.exec(body);
     if (nvm) {
       const nvmSh = join(JSON.parse(nvm[1]!) as string, "nvm.sh");
       if (!existsSync(nvmSh)) return missing(nvmSh);
@@ -785,6 +785,69 @@ function jobLogPath(ctx: DoctorCtx, label: string, log: string): string | undefi
 function jobLog(ctx: DoctorCtx, label: string, log: string): string {
   const path = jobLogPath(ctx, label, log);
   return path ? `  (log: ${path})` : "";
+}
+
+/**
+ * What each installed job runs after its node shim (2026-12-01). A job made by `paw launchd install` runs
+ * `$PAW_HOME/bin/paw-launcher` (the global launcher, rendered): the checkout while its node_modules matches
+ * the lockfile, else the release. An older job runs `<checkout>/bin/paw.ts` straight — a missing tree killed
+ * the keeper every 60s and crash-looped `paw web`, a drifted one ran silently. The fix re-installs the jobs
+ * with their current names, port and space (it re-runs `paw start --boot` and reloads `paw web`; no live
+ * agent is restarted).
+ */
+export function checkLaunchdLauncher(ctx: DoctorCtx): Row[] {
+  if (!darwin(ctx)) return [];
+  const tilde = tildeOf(ctx.home);
+  const jobs: { label: string; args: string[] }[] = [];
+  for (const label of [FLEET_LABEL, WEB_LABEL, GLOBAL_LABEL]) {
+    try {
+      const job = readJobPlist(label, ctx.sh.plutil);
+      if (job) jobs.push({ label, args: job.plist.ProgramArguments });
+    } catch {
+      /* an unreadable plist is launchd.fleet's (or launchctl's) row, not this one */
+    }
+  }
+  if (!jobs.length) return [];
+  const command = launchdReinstall(jobs);
+  const raw: string[] = [];
+  const missing: string[] = [];
+  const stale: string[] = [];
+  const unknown: string[] = [];
+  const via = new Set<string>();
+  for (const { label, args } of jobs) {
+    const e = jobEntry(args);
+    if (!e || e.kind === "missing") {
+      if (label !== FLEET_LABEL) missing.push(`${label} (${tilde(e?.path ?? "no program")})`); // the fleet's is launchd.fleet's row
+    }
+    else if (e.kind === "raw") raw.push(`${label} (${tilde(e.path)})`);
+    else if (e.stale === undefined) unknown.push(`${label} (${tilde(join(e.repo, LAUNCHER_TEMPLATE))} is gone)`);
+    else if (e.stale) stale.push(`${label} (${tilde(e.path)} is older than ${tilde(join(e.repo, LAUNCHER_TEMPLATE))})`);
+    else via.add(`${tilde(e.path)} → ${tilde(e.repo)}`);
+  }
+  const rows: Row[] = [];
+  if (missing.length) rows.push({ id: "launchd.launcher", status: "fail", fact: `${plural(missing.length, "a job runs", `${missing.length} jobs run`)} a launcher that is missing — ${plural(missing.length, "it", "they")} can't start`, items: missing, command });
+  if (raw.length) rows.push({ id: "launchd.launcher", status: "warn", fact: `${plural(raw.length, "a job runs", `${raw.length} jobs run`)} the checkout straight, with no tree check — a missing node_modules kills ${plural(raw.length, "it", "them")}, a drifted one runs silently (2026-12-01)`, items: raw, command });
+  if (stale.length) rows.push({ id: "launchd.launcher", status: "warn", fact: `the jobs' launcher is older than the checkout's template`, items: stale, command });
+  if (unknown.length) rows.push({ id: "launchd.launcher", status: "warn", fact: `the jobs' launcher template is gone (a branch from before it?) — can't tell whether it is current`, items: unknown });
+  if (!rows.length) rows.push({ id: "launchd.launcher", status: "ok", fact: `${jobs.length} ${plural(jobs.length, "job runs", "jobs run")} through ${[...via].join(", ")} (the release when node_modules breaks)` });
+  return rows;
+}
+
+/** `paw launchd install …` that re-creates the installed jobs as they are: the fleet's names and space,
+ *  web's port, and `--no-web`/`--no-global` for the ones that aren't installed. */
+function launchdReinstall(jobs: { label: string; args: string[] }[]): string {
+  const of = (label: string) => jobs.find((j) => j.label === label)?.args;
+  const fleet = of(FLEET_LABEL);
+  const web = of(WEB_LABEL);
+  const space = argSpace(fleet ?? web ?? of(GLOBAL_LABEL) ?? []);
+  const port = web ? web[web.indexOf("--port") + 1] : undefined;
+  return [
+    "paw launchd install",
+    ...(fleet ? fleetNames(fleet) : ["<names…>"]),
+    ...(space ? ["--space", space] : []),
+    ...(!web ? ["--no-web"] : web.includes("--port") && port ? ["--web-port", port] : []),
+    ...(!of(GLOBAL_LABEL) ? ["--no-global"] : []),
+  ].join(" ");
 }
 
 export function checkLaunchdWeb(ctx: DoctorCtx): Row[] {
@@ -1076,6 +1139,7 @@ export async function machineChecks(ctx: DoctorCtx): Promise<Row[]> {
     ["launchd.fleet", checkLaunchdFleet],
     ["launchd.web", checkLaunchdWeb],
     ["launchd.global", checkLaunchdGlobal],
+    ["launchd.launcher", checkLaunchdLauncher],
     ["registry", checkRegistry],
     ["registry.leftover", checkRegistryLeftover],
     ["daemons.orphan", checkDaemonsOrphan],

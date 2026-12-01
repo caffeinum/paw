@@ -506,6 +506,38 @@ console.log("launchd");
   expectRow(dc.checkLaunchdGlobal(ctx()), "launchd.global", "warn", "dev.cotal.paw-global is installed but not loaded — global can stay down", "command", "global installed but not loaded");
   expectRow(dc.checkLaunchdGlobal(ctx({ sh: lctl("last exit code = 0\n") })), "launchd.global", "ok", "dev.cotal.paw-global: every 60s, last exit 0", "none", "global healthy");
   expectRow(dc.checkLaunchdGlobal(ctx({ sh: lctl("last exit code = 1\n") })), "launchd.global", "warn", "dev.cotal.paw-global: every 60s, last exit 1", "command", "global failing");
+
+  // what each job runs after its shim (2026-12-01): the checkout straight, or paw's rendered launcher
+  const raw = join(REPO, "bin", "paw.ts");
+  plist("dev.cotal.paw-web", [shim, raw, "web", "--no-open", "--port", "7799", "--space", "paw"]);
+  plist("dev.cotal.paw-global", [shim, raw, "global", "--space", "paw"]);
+  const rawRow = expectRow(dc.checkLaunchdLauncher(ctx()), "launchd.launcher", "warn", "3 jobs run the checkout straight, with no tree check — a missing node_modules kills them, a drifted one runs silently (2026-12-01)", "command", "pre-launcher jobs");
+  assert(rawRow?.command === "paw launchd install a --space paw --web-port 7799", "…the re-install keeps the fleet's names, the space and web's port", rawRow?.command);
+  const jr = join(HOME, "r");
+  mkdirSync(join(jr, "bin"), { recursive: true });
+  mkdirSync(join(jr, "scripts"), { recursive: true });
+  writeFileSync(join(jr, "bin", "paw.ts"), "");
+  const tpl = readFileSync(join(REPO, "scripts", "paw-launcher.sh"), "utf8");
+  writeFileSync(join(jr, "scripts", "paw-launcher.sh"), tpl);
+  const jl = join(HOME, ".paw", "bin", "paw-launcher");
+  writeFileSync(jl, (await import("../src/launcher.ts")).renderLauncher(tpl, jr), { mode: 0o755 });
+  plist("dev.cotal.paw", [shim, jl, "start", "--boot", "a", "--space", "paw"]);
+  plist("dev.cotal.paw-web", [shim, jl, "web", "--no-open", "--space", "paw"]);
+  plist("dev.cotal.paw-global", [shim, jl, "global", "--space", "paw"]);
+  expectRow(dc.checkLaunchdLauncher(ctx()), "launchd.launcher", "ok", "3 jobs run through ~/.paw/bin/paw-launcher → ~/r (the release when node_modules breaks)", "none", "every job through the current launcher");
+  writeFileSync(join(jr, "scripts", "paw-launcher.sh"), tpl + "# newer\n");
+  expectRow(dc.checkLaunchdLauncher(ctx()), "launchd.launcher", "warn", "the jobs' launcher is older than the checkout's template", "command", "a template newer than the jobs' launcher");
+  writeFileSync(join(jr, "scripts", "paw-launcher.sh"), tpl);
+  rmSync(join(la, "dev.cotal.paw-global.plist"));
+  plist("dev.cotal.paw-web", [shim, join(HOME, ".paw", "bin", "gone"), "web", "--no-open", "--space", "paw"]);
+  const gone = expectRow(dc.checkLaunchdLauncher(ctx()), "launchd.launcher", "fail", "a job runs a launcher that is missing — it can't start", "command", "web's launcher deleted");
+  assert(gone?.command === "paw launchd install a --space paw --no-global", "…the re-install leaves out the job that isn't installed", gone?.command);
+  plist("dev.cotal.paw-web", [shim, jl, "web", "--no-open", "--space", "paw"]);
+  writeFileSync(shim, `#!/bin/sh\nexport PAW_LAUNCHER_NODE="${join(HOME, "no-node")}"\nexec /bin/sh "$@"\n`, { mode: 0o755 });
+  expectRow(dc.checkLaunchdFleet(ctx()), "launchd.fleet", "fail", "dev.cotal.paw runs ~/no-node, which is missing — nothing starts at login", "command", "a fixed job shim whose node is gone");
+  writeFileSync(shim, `#!/bin/sh\nexport PAW_LAUNCHER_NODE=${JSON.stringify(process.execPath)}\nexec /bin/sh "$@"\n`, { mode: 0o755 });
+  expectRow(dc.checkLaunchdFleet(ctx()), "launchd.fleet", "ok", "dev.cotal.paw: paw start --boot (1 agent in paw) at login", "none", "a fixed job shim + the launcher");
+  assert(dc.checkLaunchdLauncher(ctx({ platform: "linux" })).length === 0, "launchd.launcher doesn't apply off macOS");
   assert(dc.checkLaunchdFleet(ctx({ platform: "linux" })).length === 0, "launchd rows don't apply off macOS");
 }
 

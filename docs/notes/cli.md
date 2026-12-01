@@ -53,7 +53,7 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   launcher's node fallback should exec `node bin/paw.mjs`, never tsx** — tsx made `paw who` 4–5s and
   `paw --help` 5.4s on a loaded box (2731 module resolves) vs ~0.6s native. The global launcher
   `~/.local/bin/paw` is generated from the repo since 2026-12-01 — see [the global launcher](#the-global-launcher).
-  The cotal plugin's `pawExec` (plugin/src/index.ts) falls back the same way, and passes bun `--no-install` too. A clone / `pnpm paw` / PATH symlink does **not**
+  The cotal plugin's `pawExec` (plugin/src/index.ts) runs the same launcher template (`PAW_REPO=<root>`) — see below. A clone / `pnpm paw` / PATH symlink does **not**
   need a `dist/` build (`dist/` is gitignored; pointing `bin` at it made `npx github:…` run a
   missing file). On the tsx path it fails loud if tsx isn't installed. Daemons still resolve through `daemonRoot()`,
   never through this file. Cold-start: `pnpm install && pnpm paw release && pnpm paw chat .`
@@ -108,15 +108,54 @@ release, not the checkout), `paw release --list` says so instead of comparing "t
 untouched — it is in the manager's launch closure, so changing it would make the next `paw restart` a full
 one (check:doctor's A1).
 
+**Every unattended entry point goes through it too** (a reviewer's catch, same day): the launchd jobs — the 60s
+keeper tick, the fleet `paw start --boot` after a reboot, the KeepAlive `paw web` — used to bake `<node shim>
+<checkout>/bin/paw.ts` into their plists, so a missing tree killed the keeper every 60s, crash-looped web and failed
+the reboot's fleet boot, and a drifted one ran silently. `paw launchd install` now renders the template with the
+checkout baked to `$PAW_HOME/bin/paw-launcher` (`writeJobLauncher`; a rendered copy survives a branch switch to a
+commit without the template) and each plist runs `[<PAW_HOME>/bin/paw-<job>, <PAW_HOME>/bin/paw-launcher, <verb>…]`:
+the job's named shim resolves node (nvm's default, or the node baked at install) and runs the launcher with it as
+`PAW_LAUNCHER_NODE` — node over `bin/paw.mjs`, NEVER bun (those jobs stay node), the variable unset before the exec
+so an agent's own `paw` keeps bun. The note lands in the job's log (`spaces/<s>/launchd{,-web,-global}.log`).
+The cotal plugin (`cotal paw <verb>`) runs `/bin/sh <root>/scripts/paw-launcher.sh` with `PAW_REPO=<root>` (and
+`PAW_LAUNCHER_NODE` when there's no `~/.bun/bin/bun`), so it gets the release fallback as well. bin/paw.ts and
+`pnpm paw` (= `node bin/paw.ts`) are still unchecked — the dev's own invocation.
+
+`cmp`/`readlink` are called by absolute path (`/usr/bin`): with `PATH=""` the template once printed `cmp: No such
+file` and then a FALSE "doesn't match pnpm-lock.yaml". The installer refuses a checkout path containing `|`, `&`, `\`, `$`, a backtick or `"`
+(the path sits inside `"${PAW_REPO:-…}"`, where `$(…)` would run on every launch; `renderLauncher` refuses the same),
+and keeps a SYMLINKED old launcher as the link (the mini's `~/.local/bin/paw -> <checkout>/bin/paw.mjs`: a copy of
+paw.mjs at `.bak` finds its root from its own path and looks for `~/.local/bin/paw.ts`).
+
+**Operator steps, per machine** (none of this is live until done; nothing here restarts an agent):
+1. `cd <checkout> && pnpm install --frozen-lockfile` if `paw doctor` shows `launcher.deps` ⚠.
+2. `sh scripts/install-launcher.sh` — on the MINI this replaces the symlink to `bin/paw.mjs` (node) with the
+   launcher, which prefers bun: its CLI verbs run under bun (`--no-install`) for the first time there. Roll back with
+   `mv ~/.local/bin/paw.bak ~/.local/bin/paw` (the link).
+3. `paw launchd install <the names doctor's launchd.launcher row prints>` — re-renders the jobs' launcher and
+   rewrites the plists. It reloads the jobs: `paw web` restarts and `paw start --boot` re-runs (starts registered
+   agents that are down, never restarts a live one). Until then `paw doctor` shows `launchd.launcher` ⚠ and
+   `paw launchd status` names the jobs still running the checkout raw.
+4. `pnpm plugin:install` where the cotal plugin is registered (`~/.config/cotal/extensions`) — the installed copy is
+   a build, so neither `--no-install` nor the launcher reaches `cotal paw` until then.
+After any later change to scripts/paw-launcher.sh, steps 2 and 3 again (doctor's `launcher` / `launchd.launcher`
+rows say when).
+
 **`paw doctor`** reads it back (src/launcher.ts restates the sh judgement; check:launcher holds the two to the
 same answers): `launcher` = hand-written (⚠, and says when it lets bun auto-install) / older than the template
 (⚠, re-run the installer) / pointing at a non-checkout (✕) / current (✓); `launcher.deps` = the baked checkout's
-tree, ⚠ with `cd <repo> && pnpm install --frozen-lockfile` while paw runs the release.
+tree, ⚠ with `cd <repo> && pnpm install --frozen-lockfile` while paw runs the release. `launchd.launcher` = what each installed job
+runs after its shim: the checkout raw (⚠, an install from before 2026-12-01) / a missing launcher (✕; the fleet's is
+`launchd.fleet`'s row) / older than its template (⚠) / current (✓); its command re-creates the jobs as installed
+(the fleet's names, `--space`, web's `--web-port`, `--no-web`/`--no-global` for an absent job).
 
 Test: `check:launcher` (fake checkout + fake releases + a recording bun stub in front of the real bun:
 healthy → checkout with `--no-install` and args verbatim; missing / unfinished / drifted → release + one note;
 no release / dangling / broken release / dev → loud; node branch; the installer; the REAL bun refusing to
-auto-install; the overhead) and check:doctor's `launcher` block.
+auto-install; the overhead; PATH=""; `PAW_LAUNCHER_NODE` (node, never bun, not inherited, loud when bad); the
+three jobs' real argv from `fleetJob`/`webJob`/`globalJob` through `fixedShim` + `writeJobLauncher` — healthy,
+missing, drifted, no release; the real chain `pawCli` bakes running `paw global --help`; the plugin's `pawExec`; the
+installer over a symlink and a `$(…)` path) and check:doctor's `launcher` + `launchd` blocks.
 
 ## bin/cotald.ts
 
@@ -431,14 +470,16 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   agents the operator deliberately stopped); `dev.cotal.paw-web` = `paw web --no-open`, KeepAlive (a
   long-lived server is what KeepAlive is for). **The agent list is explicit and baked into the plist**
   — `paw start` with no names is the 28-agent herd; with no names, install captures the LIVE fleet and
-  fails loud if nothing is live. Runs node + the checkout's tsx + `bin/paw.ts` (the CLI's documented
-  home; the daemons still resolve through the release), PATH written from `toolDirs()` because launchd
+  fails loud if nothing is live. Runs node over the CHECKOUT's `bin/paw.mjs` through paw's launcher
+  (`$PAW_HOME/bin/paw-launcher`, since 2026-12-01 — the release when the checkout's node_modules breaks, see
+  [the global launcher](#the-global-launcher); the daemons still resolve through the release), PATH written from `toolDirs()` because launchd
   gives a minimal env (`nodeBin`/`toolDirs` now exported). Logs at `spaces/<s>/launchd{,-web}.log`.
   **Named launchers (2026-10-19):** each job execs its OWN copy of the nvm shim, `$PAW_HOME/bin/paw-fleet`
   / `paw-web` / `paw-global`. macOS lists a launchd agent in System Settings → Login Items → Background
   Items under its executable's basename (`sfltool dumpbtm`: Name = basename of Executable Path), so the
   old shared `$PAW_HOME/bin/node` made all three read "node", indistinguishable from any other node job.
-  Existing plists keep the old shim until `paw launchd install` is re-run.
+  Existing plists keep the old shim until `paw launchd install` is re-run. Since 2026-12-01 the shim no longer execs node itself: it
+  exports the node as `PAW_LAUNCHER_NODE` and execs `/bin/sh "$@"`, `$1` being the launcher.
   bootout-then-bootstrap so a re-install replaces the running definition; install also RUNS the fleet
   job immediately (idempotent). Verified live: fleet job exited 0 under launchd ("10 already live"),
   web job running and listening on 7788 after handing over from a manual `paw web`. Pure helpers

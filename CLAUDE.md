@@ -68,8 +68,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `scripts/paw-launcher.sh` + `scripts/install-launcher.sh` — THE global `~/.local/bin/paw` (2026-12-01: node_modules vanished,
   bun auto-installed the wrong nkeys, every command died): the installer bakes the checkout it runs from; bun ALWAYS `--no-install`;
   healthy tree (`.modules.yaml` + `.pnpm/lock.yaml` == pnpm-lock.yaml) → checkout, else the release daemonRoot() would pick + ONE
-  note naming `pnpm install --frozen-lockfile`; no/broken release or `PAW_RELEASE=dev` → loud. From a release `paw release` +
-  `launchd install` refuse (`releaseOfCode`); doctor `launcher`/`launcher.deps` rows; `check:launcher`. → [cli.md#the-global-launcher](docs/notes/cli.md#the-global-launcher)
+  note naming `pnpm install --frozen-lockfile`; no/broken release or `PAW_RELEASE=dev` → loud. The launchd jobs (keeper, fleet
+  boot, web) run a rendered copy (`$PAW_HOME/bin/paw-launcher`, node only via the shim's `PAW_LAUNCHER_NODE`) and the cotal
+  plugin runs the template — old plists need `paw launchd install`, the plugin `pnpm plugin:install`. From a release `paw release` +
+  `launchd install` refuse (`releaseOfCode`); doctor `launcher`/`launcher.deps`/`launchd.launcher` rows; `check:launcher`. → [cli.md#the-global-launcher](docs/notes/cli.md#the-global-launcher)
 - `bin/cotald.ts` — cotal composition root (runCli + manager + paw connector aliased as the default
   agent type); **only ever a subprocess**; the only file allowed to import @cotal-ai/cli/manager. → [cli.md#bincotaldts](docs/notes/cli.md#bincotaldts)
 - `src/commands/` — self-registering commands: stop, msg, ask, who, history (read-only), watch (tap

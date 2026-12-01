@@ -7,7 +7,8 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
 - `scripts/check-launch.ts` (`pnpm check:launch`) — connector smoke checks.
   `scripts/check-launcher.ts` (`pnpm check:launcher`) — the global launcher (scripts/paw-launcher.sh +
   install-launcher.sh) on fake checkouts/releases under a temp HOME: healthy → checkout, broken/drifted
-  node_modules → release + one note, no release → loud, real bun `--no-install` never fetches, overhead budget.
+  node_modules → release + one note, no release → loud, real bun `--no-install` never fetches, overhead budget;
+  the launchd jobs' argv (shim → rendered launcher → node) and the cotal plugin's `pawExec` through the same judgement.
   No daemons. → [cli.md#the-global-launcher](cli.md#the-global-launcher)
   `scripts/check-addressing.ts` (`pnpm check:addressing`) — name/registry/collision/model + the
   ambiguity guard (`assertUnambiguousTarget`: name-vs-folder collision throws, sigils exempt), no daemons.
