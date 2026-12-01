@@ -67,7 +67,7 @@ const live = () => "paw";
 assert(downSpace(["--space", "test-x"], live) === "test-x", "paw down --space test-x targets test-x");
 assert(downSpace(["--space=test-y"], live) === "test-y", "paw down --space=test-y targets test-y");
 assert(downSpace([], live) === "paw", "bare paw down uses the resolved space");
-for (const bad of [["--space"], ["test-x"], ["--space", "a", "--space", "b"], ["--space", "--force"]]) {
+for (const bad of [["--space"], ["--space", ""], ["--space="], ["test-x"], ["--space", "a", "--space", "b"], ["--space", "--force"]]) {
   let threw = false;
   try {
     downSpace(bad, live);

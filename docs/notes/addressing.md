@@ -668,13 +668,26 @@ in ce8b901). The sweep after it found the same fallback in seven more places; al
   name#space` hints; prune's keep-list; the known-space list `#space` validates against.
 - Every detached paw child (restart, adopt/relocate/archive/rename hand-offs, wake DMs, `paw log -f`, the problems
   TUI's actions, teleport's remote `paw …`, the mailbox daemon) already carries `--space`; COTAL_* is stripped there.
+- An EMPTY `--space` (`--space ""`, `--space=`, `--space "$S"` with S unset, a trailing `--space`) fails loud
+  (`explicitSpace` / `downSpace`: "--space needs a space name"). It used to read as "not named": the gate
+  ensured PAW_SPACE while the verb kept `--space ''` (status/stop then ensured a space named '').
 - `check:space-routing` makes it un-regressable: every verb in src/command-modules.ts (+ `cotal`, `down`) is a
   case or a reasoned exemption, every NEEDS_MESH/NEEDS_MANAGER verb must be an "ensure" case; the REAL CLI runs
-  each under `PAW_SPACE=A` naming B (local and a remote record) with `scripts/space-routing-hook.mjs` (a
-  module-load hook: `ensure`/`restartManager`/`stop` record their space and throw, every `ManagerControl`
-  records its space) — any other space fails; then a lint over src/+bin/: every `ensure({…})` names `space`,
-  no bare `pawServer()`/`isRemoteSpace()`, no `ensureSpaceFor`. Mutation-tested: re-introducing the incident's
-  fallback in the gate, open.ts or status.ts fails 16 cases.
+  each under `PAW_SPACE=A` naming B (local and a remote record), each in a fresh fixture home, with
+  `scripts/space-routing-hook.mjs`, a module-load hook that records the space of every
+  `ensure`/`restartManager`/`stop`, `pawServer(space)`, `ManagerControl` and `new CotalEndpoint`. The FIRST
+  `ensure` returns without booting, so the verb's BODY runs past the gate (its dials hit a dead port); later
+  ensures and every restart/stop throw. Any other space fails; a run killed at its 90s bound fails; a verb
+  that names no daemon must exit 0 or with its declared refusal. Then a lint over src/+bin/: every
+  `ensure({…})` names `space` (never inline `resolveSpace()`/`callerSpace()`/`defaultSpaceFor()`), no bare
+  `pawServer()`/`isRemoteSpace()`, no `ensureSpaceFor`. Mutation-tested: the incident's fallback in the gate,
+  open.ts or status.ts fails 16 cases; the NEEDS_MESH gate ensuring `resolveSpace()` via a variable (past the
+  lint) fails 10; `spaceArg ?? resolveSpace()` → `resolveSpace()` in who/dm/inbox (a verb body dropping its
+  space past a correct gate) fails 6.
+- Rollout: all CLI-side. The manager fingerprint is unchanged (a `paw restart` after a release would bounce
+  only the mailbox, and nothing here needs it); the keeper's launchd job runs the checkout's bin/paw.ts, so
+  the `paw cron --run` PAW_SPACE fix is live on merge. Another machine's CLI gets it from its own checkout
+  (`git pull` there — the mini's is `~/Code/caffeinum/paw`; no restart).
 
 ## namespace owner (2026-11-11)
 

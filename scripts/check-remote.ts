@@ -140,6 +140,16 @@ console.log("CLI routing");
 const { explicitSpace } = await import("../src/dispatch.ts");
 assert(explicitSpace(["x", "--space", "team"]) === "team" && explicitSpace(["--space=team"]) === "team", "explicitSpace reads --space / --space=");
 assert(explicitSpace(["x", "--", "--space", "team"]) === undefined && explicitSpace(["x"]) === undefined, "explicitSpace ignores args after -- and absence");
+for (const bad of [["x", "--space", ""], ["x", "--space="], ["x", "--space"], ["x", "--space", "--json"]]) {
+  // An empty/missing value once read as "not named": the gate took PAW_SPACE while the verb kept `--space ''`.
+  let msg = "";
+  try {
+    explicitSpace(bad);
+  } catch (e) {
+    msg = (e as Error).message;
+  }
+  assert(/--space needs a space name/.test(msg), `explicitSpace refuses ${JSON.stringify(bad.slice(1))}`);
+}
 {
   // `paw cotal <verb>` / `paw attach` on a remote space: no --space/--creds for cotal, the record's server.
   const { remoteCotalArgv } = await import("../src/dispatch.ts");

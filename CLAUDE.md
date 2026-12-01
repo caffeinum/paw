@@ -260,8 +260,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   disagreeing `--space` fails loud; github handles keep `#branch`. → [addressing.md#namespace](docs/notes/addressing.md#namespace)
 - **A named space is THE space** (`--space`, `#space`, a record): `ensure()`/`restartManager()`/`stop()` take a
   REQUIRED `space`, never PAW_SPACE's fallback (`ensureSpaceFor` removed — `paw attach yapless#paw` under
-  PAW_SPACE=team2027 probed team2027's hung manager). `check:space-routing`: every verb, PAW_SPACE=A naming B,
-  ensures B only (stubbed ensure) + lint. → [addressing.md#the-named-space-is-the-space-2026-12-01](docs/notes/addressing.md#the-named-space-is-the-space-2026-12-01)
+  PAW_SPACE=team2027 probed team2027's hung manager); an empty `--space ""` fails loud. `check:space-routing`: every
+  verb, PAW_SPACE=A naming B, gate AND body touch B only (hook records ensure/pawServer/rail/endpoint spaces) + lint.
+  → [addressing.md#the-named-space-is-the-space-2026-12-01](docs/notes/addressing.md#the-named-space-is-the-space-2026-12-01)
 - `src/adopt.ts` — `paw adopt`: bring a past/running session live; make-before-break `--force`;
   self-adopt via detached child; `assertSafeRepin` (one agent per session, `--replace` to re-pin);
   worktree sessions adoptable from the repo root. → [addressing.md#paw-adopt](docs/notes/addressing.md#paw-adopt)

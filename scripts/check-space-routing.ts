@@ -12,11 +12,16 @@
  *      with its reason, and NEEDS_MESH / NEEDS_MANAGER (read from bin/paw.ts) are all cases — a new verb
  *      can't ship unclassified;
  *   2. the REAL CLI, with PAW_SPACE = space A, runs each case naming space B (`--space B` / `x#B`) — local
- *      and remote — under scripts/space-routing-hook.mjs, which stubs ensure/restartManager/stop (record
- *      the space, then throw: nothing boots) and records every ManagerControl's space. Any record of a
- *      space other than B fails; a verb that brings daemons up must have recorded B. A control run with
- *      nothing named proves the hook sees A;
- *   3. a lint over src/ + bin/: every `ensure({…})` names its `space`, no `pawServer()`/`isRemoteSpace()`
+ *      and remote — in a FRESH fixture home under scripts/space-routing-hook.mjs. The hook records the
+ *      space of every ensure/restartManager/stop, every pawServer(space) (the one way a space becomes a
+ *      broker URL), every ManagerControl and every CotalEndpoint. The FIRST ensure returns without booting,
+ *      so the verb's own body runs past the gate (its dials go to a dead port and fail there); later
+ *      ensures and every restartManager/stop throw, so nothing boots or is killed. Any record of a space
+ *      other than B fails; a verb that brings daemons up must have recorded B; a run that timed out
+ *      fails; a case that names no daemon must exit 0 or with its own expected refusal. Control runs prove
+ *      the hook sees A when nothing is named, and that an empty `--space ""` is refused, never PAW_SPACE;
+ *   3. a lint over src/ + bin/: every `ensure({…})` names its `space` (never `space: resolveSpace()` /
+ *      `callerSpace()` / `defaultSpaceFor()` inline), no `pawServer()`/`isRemoteSpace()`
  *      without one (src/server.ts keeps its default only because it is in the manager fingerprint), and
  *      no `ensureSpaceFor` / `ensureSpace:` comes back.
  * Hermetic: realpath'd temp PAW_HOME, test-<pid> spaces, PAW_RELEASE=dev, PAW_SERVER on a dead port,
@@ -29,9 +34,12 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-const home = realpathSync(mkdtempSync(join(tmpdir(), "paw-space-routing-")));
+// Under /tmp, not os.tmpdir(): macOS's /var/folders/… home made `spaces/<s>/hub.sock` longer than a unix
+// socket allows, so `paw hub` refused before it ever resolved its space.
+const home = realpathSync(mkdtempSync("/tmp/paw-sr-"));
 const A = `test-${process.pid}-a`; // PAW_SPACE: what a dropped space falls back to
 const B = `test-${process.pid}-b`; // the space every case names
+const C = `test-${process.pid}-c`; // a second local space for `move --to-space` (holds agent `zed`)
 const R = `test-${process.pid}-r`; // a remote-record space, named the same way
 const DEAD = "nats://127.0.0.1:1";
 process.env.PAW_HOME = home;
@@ -49,40 +57,52 @@ function assert(cond: boolean, msg: string): void {
   }
 }
 
-// ── fixtures: agent `alf` in A, B and R, each on its own folder ────────────────────────────────────
+// ── fixtures: agent `alf` in A, B and R, each on its own folder — a fresh home per run, since a verb's
+// body now runs (`paw rm alf#B` really removes alf from B) and runs go in parallel ───────────────────
 const { ensurePersonaFile, setFolderName } = await import("../src/addressing.ts");
 const { writeRemoteMesh } = await import("../src/remote-mesh.ts");
 const remoteRoot = realpathSync(mkdtempSync(join(tmpdir(), "paw-space-routing-root-")));
-writeRemoteMesh({ space: R, server: "tls://127.0.0.1:1", root: remoteRoot, ts: new Date().toISOString() });
-const folderOf = (s: string) => join(home, "work", `alf-${s}`);
-for (const s of [A, B, R]) {
-  mkdirSync(folderOf(s), { recursive: true });
-  ensurePersonaFile(s, setFolderName(s, folderOf(s), "alf").name, { kind: "folder" });
+const folderOf = (h: string, s: string) => join(h, "work", `alf-${s}`);
+let homes = 0;
+function fixtureHome(): string {
+  const h = join(home, `h${homes++}`);
+  mkdirSync(h);
+  process.env.PAW_HOME = h;
+  writeRemoteMesh({ space: R, server: "tls://127.0.0.1:1", root: remoteRoot, ts: new Date().toISOString() });
+  for (const s of [A, B, R]) {
+    mkdirSync(folderOf(h, s), { recursive: true });
+    ensurePersonaFile(s, setFolderName(s, folderOf(h, s), "alf").name, { kind: "folder" });
+  }
+  mkdirSync(join(h, "work", "zed"), { recursive: true });
+  ensurePersonaFile(C, setFolderName(C, join(h, "work", "zed"), "zed").name, { kind: "folder" });
+  process.env.PAW_HOME = home;
+  return h;
 }
-mkdirSync(join(home, "work", "moved"), { recursive: true });
 
 // ── 1. every verb is classified ────────────────────────────────────────────────────────────────────
 type Expect = "ensure" | "ctl" | "none";
-/** argv for space `s` (`--space s` / `alf#s`); `ensure` = the verb must ensure()/restart/stop `s`, `ctl` = it
- *  must at least open a manager rail on `s`, `none` = only that nothing names another space. */
-type Case = { argv: (s: string) => string[]; expect: Expect; cwd?: (s: string) => string; remote?: Expect };
+/** argv for space `s` in fixture home `h` (`--space s` / `alf#s`); `ensure` = the verb must ensure()/restart/
+ *  stop `s`, `ctl` = it must at least open a manager rail on `s`, `none` = it names no daemon — then nothing may
+ *  name another space AND it must exit 0, or 1 with stderr matching `refuses` (its own expected refusal), so
+ *  an early crash or a hang can't pass. */
+type Case = { argv: (s: string, h: string) => string[]; expect: Expect; cwd?: (h: string, s: string) => string; remote?: Expect; refuses?: (s: string) => RegExp };
 const CASES: Record<string, Case> = {
   claude: { argv: (s) => ["--name", `alf#${s}`, "--no-attach"], expect: "ensure", cwd: folderOf },
   chat: { argv: (s) => [`@alf#${s}`], expect: "ensure", remote: "ensure" },
   open: { argv: (s) => [`alf#${s}`, "--no-attach"], expect: "ensure", remote: "ensure" },
   attach: { argv: (s) => [`alf#${s}`], expect: "ensure", remote: "ensure" },
-  adopt: { argv: (s) => [".", "--no-start", "--space", s], expect: "none", cwd: folderOf },
+  adopt: { argv: (s) => [".", "--no-start", "--space", s], expect: "none", cwd: folderOf, refuses: (s) => new RegExp(`no claude sessions found for \\S*/alf-${s} `) },
   hire: { argv: (s) => ["@bob", "a task", "--space", s], expect: "ensure", cwd: folderOf },
   rename: { argv: (s) => [`alf#${s}`, "alf2"], expect: "ensure" },
   rm: { argv: (s) => [`alf#${s}`], expect: "ensure" },
   archive: { argv: (s) => [`alf#${s}`], expect: "ensure" },
-  unarchive: { argv: (s) => ["alf", "--space", s], expect: "none" },
+  unarchive: { argv: (s) => ["alf", "--space", s], expect: "none", refuses: (s) => new RegExp(`no archived agent "alf" in space ${s} `) },
   persona: { argv: (s) => [`alf#${s}`], expect: "none" },
   status: { argv: (s) => ["--space", s], expect: "ensure", remote: "ensure" },
   ps: { argv: (s) => ["--space", s], expect: "ensure" },
   ls: { argv: (s) => ["--space", s], expect: "ensure" },
   sessions: { argv: (s) => ["--space", s], expect: "none", cwd: folderOf },
-  log: { argv: (s) => [`alf#${s}`], expect: "none" },
+  log: { argv: (s) => [`alf#${s}`], expect: "none", refuses: () => /"alf" is pinned to session \S+ but it has no transcript yet/ },
   inbox: { argv: (s) => ["--space", s], expect: "ensure", remote: "ensure" },
   dm: { argv: (s) => [`alf#${s}`, "hi"], expect: "ensure", remote: "ensure" },
   stop: { argv: (s) => [`alf#${s}`], expect: "ensure", remote: "ensure" },
@@ -98,12 +118,12 @@ const CASES: Record<string, Case> = {
   runtime: { argv: (s) => ["--space", s], expect: "none" },
   restart: { argv: (s) => [`alf#${s}`], expect: "ensure", remote: "ensure" },
   hub: { argv: (s) => ["--space", s], expect: "none" },
-  mcp: { argv: (s) => ["ls", "--to", `alf#${s}`], expect: "none" },
+  mcp: { argv: (s) => ["ls", "--to", `alf#${s}`], expect: "none", refuses: () => /"alf" is not sandboxed/ },
   global: { argv: (s) => ["--space", s], expect: "ensure" },
   sleep: { argv: (s) => [`alf#${s}`, "--after", "2h"], expect: "none" },
   start: { argv: (s) => [`alf#${s}`], expect: "ensure", remote: "ensure" },
-  move: { argv: (s) => [`alf#${s}`, "--to-space", `${s}-to`, "--dry-run"], expect: "none" },
-  relocate: { argv: (s) => [`alf#${s}`, join(home, "work", "moved"), "--dry-run"], expect: "none" },
+  move: { argv: (s) => [`alf#${s}`, "--to-space", C, "--dry-run"], expect: "ensure" },
+  relocate: { argv: (s, h) => [`alf#${s}`, join(h, "work", "moved"), "--dry-run"], expect: "ensure" },
   optimize: { argv: (s) => ["--dry-run", "--space", s], expect: "ensure" },
   top: { argv: (s) => ["--space", s], expect: "ctl" },
   tidy: { argv: (s) => ["--dry-run", "--space", s], expect: "ensure" },
@@ -111,8 +131,9 @@ const CASES: Record<string, Case> = {
   github: { argv: (s) => ["forward", "status", "--space", s], expect: "none" },
   nice: { argv: (s) => [`alf#${s}`, "5"], expect: "none" },
   mesh: { argv: () => ["ls"], expect: "none" },
-  office: { argv: (s) => ["status", "--space", s], expect: "none" },
-  spaces: { argv: () => ["--json"], expect: "none" },
+  office: { argv: (s) => ["status", "--space", s], expect: "none", refuses: (s) => new RegExp(`space "${s}" has no office`) },
+  // every space's streams, read off the local broker (dead here) — it names no space it could get wrong
+  spaces: { argv: () => ["--json"], expect: "none", refuses: () => /^connection refused$/m },
   doctor: { argv: (s) => ["--space", s, "--offline", "--json"], expect: "none" },
   web: { argv: (s) => ["--space", s, "--no-open", "--port", "65000"], expect: "ensure" },
   // inline verbs (bin/paw.ts answers them itself)
@@ -162,19 +183,19 @@ type Ran = { traces: Trace[]; status: number | null; err: string };
 const hook = join(REPO, "scripts", "space-routing-hook.mjs");
 const bin = join(REPO, "bin", "paw.ts");
 let seq = 0;
-function runPaw(argv: string[], cwd: string): Promise<Ran> {
+function runPaw(argv: string[], cwd: string, h: string): Promise<Ran> {
   const trace = join(home, `trace-${seq++}.jsonl`);
   writeFileSync(trace, "");
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--import", hook, bin, ...argv], {
       cwd,
-      env: { ...process.env, PAW_ROUTING_TRACE: trace },
+      env: { ...process.env, PAW_HOME: h, PAW_ROUTING_TRACE: trace },
       stdio: ["pipe", "ignore", "pipe"],
     });
     child.stdin.end();
     let err = "";
     child.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    const killer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    const killer = setTimeout(() => child.kill("SIGKILL"), RUN_MS);
     child.on("close", (status) => {
       clearTimeout(killer);
       const traces = readFileSync(trace, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Trace);
@@ -183,28 +204,51 @@ function runPaw(argv: string[], cwd: string): Promise<Ran> {
   });
 }
 const STUBBED = new Set(["ensure", "restartManager", "stop"]);
-function judge(label: string, space: string, expect: Expect, r: Ran): void {
+const RUN_MS = 90_000;
+/** The verb's own last words, minus bin/paw.ts's stamped `paw <cmd> failed` closer. */
+const lastWords = (err: string) =>
+  err
+    .trim()
+    .split("\n")
+    .filter((l) => !/^\[[^\]]+\] paw .* failed \(exit \d+\)$|DeprecationWarning|--trace-deprecation/.test(l))
+    .slice(-2)
+    .join(" | ")
+    .slice(0, 240);
+function judge(label: string, space: string, c: Case, expect: Expect, r: Ran): void {
   const wrong = r.traces.filter((t) => t.space !== space);
   const named = r.traces.filter((t) => t.space === space);
   const seen = r.traces.map((t) => `${t.what}:${String(t.space)}`).join(" ") || "nothing";
-  const why = `(saw ${seen}; exit ${r.status}${wrong.length || (expect !== "none" && !named.length) ? `; stderr: ${r.err.trim().split("\n").slice(-2).join(" | ").slice(0, 240)}` : ""})`;
+  const why = `(saw ${seen}; exit ${r.status}; ${lastWords(r.err) || "no stderr"})`;
+  if (r.status === null) return assert(false, `${label} finishes (killed after ${RUN_MS / 1000}s — a hang hides what it would have dialled) ${why}`);
   if (wrong.length) return assert(false, `${label} acts on ${space} only ${why}`);
   if (expect === "ensure") return assert(named.some((t) => STUBBED.has(t.what)), `${label} ensures ${space} ${why}`);
   if (expect === "ctl") return assert(named.length > 0, `${label} probes ${space} ${why}`);
-  assert(true, `${label} never names another space ${why}`);
+  const refuses = c.refuses?.(space);
+  const refused = r.status === 1 && !!refuses?.test(r.err);
+  assert(r.status === 0 || refused, `${label} names no other space and ${r.status === 0 ? "exits 0" : `exits with its own refusal${refuses ? ` (${refuses})` : " (none declared — add `refuses`)"}`} ${why}`);
 }
 
 console.log(`2. the real CLI under PAW_SPACE=${A}`);
 {
   // Control: nothing named → PAW_SPACE, so the hook demonstrably sees a fallback when there is one.
-  const ctl = await runPaw(["status"], home);
+  const ctl = await runPaw(["status"], home, fixtureHome());
   assert(ctl.traces.some((t) => t.what === "ensure" && t.space === A), `control: \`paw status\` with nothing named ensures PAW_SPACE (${A}) — the hook is live`);
+  // An empty --space (`--space "$S"`, S unset) is refused before anything resolves a space — it used to read
+  // as "not named", so the gate took PAW_SPACE while the verb kept `--space ''`.
+  for (const argv of [["who", "--space", ""], ["status", "--space="], ["stop", "alf", "--space", ""], ["cotal", "ps", "--space", ""], ["down", "--space", ""], ["dm", "alf", "hi", "--space"]]) {
+    const r = await runPaw(argv, home, fixtureHome());
+    assert(
+      r.status === 1 && r.traces.length === 0 && /--space needs a space name/.test(r.err),
+      `\`paw ${argv.map((a) => (a === "" ? '""' : a)).join(" ")}\` is refused before any space is touched (saw ${r.traces.map((t) => `${t.what}:${String(t.space)}`).join(" ") || "nothing"}; exit ${r.status}; ${lastWords(r.err)})`,
+    );
+  }
 
   const jobs: Array<() => Promise<void>> = [];
   for (const [verb, c] of Object.entries(CASES)) {
     for (const [space, expect] of [[B, c.expect], ...(c.remote ? [[R, c.remote]] : [])] as Array<[string, Expect]>) {
-      const argv = [verb, ...c.argv(space)];
-      jobs.push(async () => judge(`paw ${argv.join(" ")}`, space, expect, await runPaw(argv, c.cwd ? c.cwd(space) : home)));
+      const h = fixtureHome();
+      const argv = [verb, ...c.argv(space, h)];
+      jobs.push(async () => judge(`paw ${argv.join(" ")}`, space, c, expect, await runPaw(argv, c.cwd ? c.cwd(h, space) : h, h)));
     }
   }
   // A few at a time: each is a fresh node + the verb's module graph.
@@ -251,11 +295,14 @@ console.log("3. lint over src/ and bin/");
       }
       const obj = src.slice(m.index! + m[0].length - 1, end + 1);
       if (!/(^|[{,\s])space\s*[:,}]/.test(obj)) bad.push(`${rel}:${lineOf(m.index!)} ensure({…}) without space`);
+      // naming it as the DEFAULT is the incident in a new spelling: the caller's named space is dropped
+      const defaulted = obj.match(/(^|[{,\s])space\s*:\s*(resolveSpace|callerSpace|defaultSpaceFor)\s*\(/);
+      if (defaulted) bad.push(`${rel}:${lineOf(m.index!)} ensure({ space: ${defaulted[2]}(…) }) — pass the space the command acts on`);
     }
     for (const m of src.matchAll(/\b(pawServer|isRemoteSpace)\(\s*\)/g)) bad.push(`${rel}:${lineOf(m.index!)} ${m[1]}() without a space`);
     for (const m of src.matchAll(/\bensureSpaceFor\b|\bensureSpace\s*:/g)) bad.push(`${rel}:${lineOf(m.index!)} ${m[0]} (ensures PAW_SPACE for a local space)`);
   }
-  assert(bad.length === 0, `every ensure() names its space; no defaulted pawServer()/isRemoteSpace(); no ensureSpaceFor${bad.length ? `:\n      ${bad.join("\n      ")}` : ""}`);
+  assert(bad.length === 0, `every ensure() names its space, never as resolveSpace()/callerSpace()/defaultSpaceFor(); no defaulted pawServer()/isRemoteSpace(); no ensureSpaceFor${bad.length ? `:\n      ${bad.join("\n      ")}` : ""}`);
 }
 
 if (!process.env.PAW_SPACE_ROUTING_KEEP) {
