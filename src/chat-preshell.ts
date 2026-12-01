@@ -25,7 +25,7 @@ import { CLEAR_BELOW, renderBanner, paintedRows, type BannerState } from "./chat
 import { loading, LOADER, ok } from "./chat-boot.ts";
 import { DISABLE_BRACKETED_PASTE, ENABLE_BRACKETED_PASTE } from "./paste.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
-import { resolveSpace } from "./space.ts";
+import { defaultSpaceFor } from "./space.ts";
 import { checkChatTarget, pawHome, scanChatArgs, type TargetCheck } from "./chat-lookup.ts";
 
 /** What the first frame can say from argv alone. Pure; `check:chat`. */
@@ -111,7 +111,7 @@ function holdTerminal(): void {
 export function paintPreshell(argv: string[]): void {
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.PAW_CHAT_PRESHELL === "0") return;
   const lex = lexChatArgs(argv, process.cwd());
-  const space = lex.space ?? resolveSpace();
+  const space = lex.space ?? defaultSpaceFor("chat"); // the space chat itself will default to (bin/paw.ts)
   const remote = readRemoteMesh(space) !== undefined;
   // Files only, before any paint: is the name registered here? An unknown one gets an honest
   // "looking for" frame, never a live-looking prompt (src/chat-lookup.ts). A lookup that throws (a

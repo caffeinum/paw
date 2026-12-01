@@ -95,7 +95,7 @@ import { MAX_PEER_IDS, omittedInView, peerMsg, remoteNoPastIdsNote, readOwnConve
 import { backlogSize, earlierDivider, moreCount, moreInsertAt, NOW_DIVIDER, nothingEarlier, pickBacklog } from "./chat-backlog.ts";
 import { dedupeRoster } from "./commands/who.ts";
 import { isContinueKey, joinLines, LEAKED_TAIL, leaksTail, peelContinuation } from "./multiline.ts";
-import { ensure, ensureManagerOn, ensureSpaceFor, resolveSpace } from "./lifecycle.ts";
+import { ensure, ensureManagerOn, resolveSpace } from "./lifecycle.ts";
 import { chatAgentInfo } from "./agent-summary.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { HUMAN_PEER, humanPeer } from "./names.ts";
@@ -439,7 +439,7 @@ function requireExistingAgent(space: string, folder: string, typed: string): voi
 }
 
 function freshTarget(space: string, target: string): { folder: string; name: string; brief?: string; kind?: Kind } {
-  const addr = resolveAddress(target); // URL/web:/gh:/github:/repo@branch clones/creates; else a folder — throws clearly
+  const addr = resolveAddress(target, space); // URL/web:/gh:/github:/repo@branch clones/creates; else a folder — throws clearly
   const folder = addr.cwd;
   const existing = lookupFolderName(space, folder);
   if (existing) {
@@ -501,7 +501,7 @@ async function chat(argv: string[]): Promise<void> {
   const withManager = <T>(fn: (ctl: ManagerControl) => Promise<T>): Promise<T> =>
     withManagerControl(space, server, async (ctl) => {
       if (managerDeferred) {
-        await ensureManagerOn(ctl, ensureSpaceFor(space));
+        await ensureManagerOn(ctl);
         managerDeferred = false;
       }
       return fn(ctl);
@@ -575,7 +575,7 @@ async function chat(argv: string[]): Promise<void> {
         if (!nameFlag && HOST_RE.test(target) && !existsSync(target) && !registeredAgentFor(space, target)) {
           throw new Error(noAgentMessage(target, target, listAgents(space).map((a) => a.name)));
         }
-        const addr = resolveAddress(target);
+        const addr = resolveAddress(target, space);
         folder = addr.cwd;
         if (!nameFlag && agentFlag === undefined && !isExplicitRepoHandle(target)) requireExistingAgent(space, folder, target); // --agent / a repo handle is an explicit ask to create
         // --name pins a 2nd+ EXTRA instance at the resolved folder (its own persona), overriding the address's
@@ -4287,8 +4287,8 @@ async function chat(argv: string[]): Promise<void> {
       const r = await concurrentStartup<HumanInbox, { ep: CotalEndpoint; conn: ReturnType<typeof attachConn> }>({
         ensure: (meshUp) =>
           needManager
-            ? ensureManagerOn(startup, ensureSpaceFor(space), { onMeshUp: onMeshUp(meshUp) })
-            : ensure({ needMesh: true, space: ensureSpaceFor(space), onMeshUp: onMeshUp(meshUp) }).then(() => undefined),
+            ? ensureManagerOn(startup, { onMeshUp: onMeshUp(meshUp) })
+            : ensure({ needMesh: true, space, onMeshUp: onMeshUp(meshUp) }).then(() => undefined),
         prepareInbox: async () => {
           const p = await prepareHumanInbox(space, server, addressed.mode === "channel" ? [room] : []);
           inboxUid = p.uid;

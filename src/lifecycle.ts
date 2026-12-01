@@ -68,8 +68,10 @@ export interface EnsureOpts {
   needMesh?: boolean;
   /** Bring up (or adopt) the control-plane manager. `start`/`ps`/`attach`/`stop` need this. */
   needManager?: boolean;
-  /** Override the resolved space (defaults to resolveSpace()). */
-  space?: string;
+  /** The space to bring up. Required: every caller already knows the space it acts on (a parsed
+   *  `--space`, `<agent>#<space>`, a record), and a fallback to PAW_SPACE here once probed team2027's
+   *  hung manager for `paw attach yapless#paw` (2026-12-01). check:space-routing pins it. */
+  space: string;
   /** Restart a running manager whose runtime differs from the resolved one. Only `paw runtime <r>` (or
    *  an explicit PAW_RUNTIME) asks for this: a switch despawns every agent, so a status/dm/keeper ensure()
    *  that merely notices a mismatch must never do it on its own. */
@@ -2196,8 +2198,8 @@ export async function stopHub(space: string): Promise<void> {
  * underlying step surfaces the relevant log tail and throws non-zero — NO background respawn loop,
  * NO idle GC.
  */
-export async function ensure(opts: EnsureOpts = {}): Promise<{ space: string; server: string }> {
-  const space = opts.space ?? resolveSpace();
+export async function ensure(opts: EnsureOpts): Promise<{ space: string; server: string }> {
+  const space = opts.space;
   const server = pawServer(space);
   if (opts.needManager) resolveRuntime(space); // fail loud on a bad PAW_RUNTIME before booting; the cmux-surface gate is in ensureManagerUp (adopt needs no surface)
   // A REMOTE broker paw never starts, about to be dialled by the caller's own manager probe: that
@@ -2245,25 +2247,19 @@ export function reviveListPath(space: string): string {
  * on a loaded host is two of cotal's `! schema: compile took …` advisories. Same move `paw status`
  * makes with its ps read.
  *
- * `ensureSpace` is the space ensure() brings up — the bin/paw.ts gate always ensured the DEFAULT
- * space whatever `--space` a command got, and a command moved off that gate keeps doing so. The
- * probe is only shared when that is `ctl`'s own space on paw's server; otherwise ensure() probes as
- * it always did. A probe that didn't answer drops `ctl`'s rails: ensure() may then have started a
- * fresh manager, and a rail resolved against the one before would address a ghost.
+ * ensure() brings up `ctl`'s OWN space — never PAW_SPACE or the default: an `ensureSpaceFor` here once
+ * ensured the CURRENT space for a local `--space`, so `paw stop x#paw` under PAW_SPACE=team2027 probed
+ * team2027's manager (2026-12-01 sweep). The probe is shared only when `ctl` dials paw's server for that
+ * space; otherwise ensure() probes on its own rail. A probe that didn't answer drops `ctl`'s rails:
+ * ensure() may then have started a fresh manager, and a rail resolved against the one before would
+ * address a ghost.
  */
-export async function ensureManagerOn(ctl: ManagerControl, ensureSpace: string = ctl.space, opts: { onMeshUp?: () => void; quietForeignManager?: boolean } = {}): Promise<void> {
+export async function ensureManagerOn(ctl: ManagerControl, opts: { onMeshUp?: () => void; quietForeignManager?: boolean } = {}): Promise<void> {
   let answered = false;
   const managerProbe = async () => (answered = (await ctl.ps(2000, READY_PROBE_MS)).ok);
-  const shared = ensureSpace === ctl.space && ctl.server === pawServer(ensureSpace);
-  await ensure({ needMesh: true, needManager: true, space: ensureSpace, ...(shared ? { managerProbe } : {}), ...(opts.onMeshUp ? { onMeshUp: opts.onMeshUp } : {}), ...(opts.quietForeignManager ? { quietForeignManager: true } : {}) });
+  const shared = ctl.server === pawServer(ctl.space);
+  await ensure({ needMesh: true, needManager: true, space: ctl.space, ...(shared ? { managerProbe } : {}), ...(opts.onMeshUp ? { onMeshUp: opts.onMeshUp } : {}), ...(opts.quietForeignManager ? { quietForeignManager: true } : {}) });
   if (!answered) await ctl.close();
-}
-
-/** The space a command that acts on `space` must ensure. Historically the CURRENT space (PAW_SPACE or
- *  the default) whatever `--space` said — kept for local spaces; a REMOTE `space` needs its own broker
- *  and manager, so it is ensured itself. */
-export function ensureSpaceFor(space: string): string {
-  return isRemoteSpace(space) ? space : resolveSpace();
 }
 
 /** {@link ensureManagerOn} scoped like `withManagerControl`: one resolved handle for the whole command,
@@ -2271,11 +2267,11 @@ export function ensureSpaceFor(space: string): string {
 export async function withEnsuredManager<T>(
   space: string,
   fn: (ctl: ManagerControl, server: string) => Promise<T>,
-  opts: { ensureSpace?: string; quietForeignManager?: boolean } = {},
+  opts: { quietForeignManager?: boolean } = {},
 ): Promise<T> {
   const server = pawServer(space);
   return withManagerControl(space, server, async (ctl) => {
-    await ensureManagerOn(ctl, opts.ensureSpace ?? space, opts.quietForeignManager ? { quietForeignManager: true } : {});
+    await ensureManagerOn(ctl, opts.quietForeignManager ? { quietForeignManager: true } : {});
     return fn(ctl, server);
   });
 }
@@ -2289,8 +2285,8 @@ export async function withEnsuredManager<T>(
  * mailbox beacon. Fails loud if paw doesn't OWN the running manager — paw can only restart a daemon
  * it started (`paw down` won't help either; the operator must stop a foreign manager themselves).
  */
-export async function restartManager(opts: { space?: string; onDespawnTargets?: (rows: DespawnTarget[]) => void } = {}): Promise<void> {
-  const space = opts.space ?? resolveSpace();
+export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void }): Promise<void> {
+  const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
   await withLock(space, async () => {
@@ -2337,8 +2333,8 @@ export async function restartManager(opts: { space?: string; onDespawnTargets?: 
 /** Tear down ONLY the daemons paw started for this space (identified by paw's ownership markers).
  *  Never touches a mesh/manager paw merely adopted — those have no paw pid marker. Idempotent and
  *  serialized under the same lock as ensure(). */
-export async function stop(opts: { space?: string } = {}): Promise<void> {
-  const space = opts.space ?? resolveSpace();
+export async function stop(opts: { space: string }): Promise<void> {
+  const space = opts.space;
   await withLock(space, async () => {
     // Manager + mailbox first (both ride on the mesh), then the mesh under them. Manager + mailbox
     // are killed by COMMAND SIGNATURE (stopOwnedManager/stopMailbox) — the pid markers only track the

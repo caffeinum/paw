@@ -68,7 +68,7 @@ function pawDm(...args: string[]): Promise<{ code: number | null; out: string; e
 /** A mesh seat as paw sees a remote agent: present under a name, consuming its DM inbox. */
 const got: CotalMessage[] = [];
 async function seat(name: string): Promise<CotalEndpoint> {
-  const ep = new CotalEndpoint({ space, servers: pawServer(), channels: [], registerPresence: true, consume: true, watchPresence: true, card: { name, kind: "agent" } });
+  const ep = new CotalEndpoint({ space, servers: pawServer(space), channels: [], registerPresence: true, consume: true, watchPresence: true, card: { name, kind: "agent" } });
   ep.on("message", (m: CotalMessage) => {
     if (m.to) got.push(m);
   });

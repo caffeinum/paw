@@ -23,7 +23,7 @@ import {
   stopAgent,
   withRegistryLock,
 } from "./addressing.ts";
-import { ensureSpaceFor, finishDetachedHandoff, handoffEnvKey, handoffLogPath, pawHomeDir, spawnDetachedHandoff, wakeAgent, withEnsuredManager } from "./lifecycle.ts";
+import { finishDetachedHandoff, handoffEnvKey, handoffLogPath, pawHomeDir, spawnDetachedHandoff, wakeAgent, withEnsuredManager } from "./lifecycle.ts";
 import { clearRenamePending, markRenamePending, readRenameTrail, withRename, writeRenameTrail } from "./rename-trail.ts";
 import { dropSharedManagerControl } from "./control.ts";
 import { pawServer } from "./server.ts";
@@ -195,8 +195,8 @@ const realDeps: SelfRenameDeps = {
  */
 export function renameSelf(space: string, from: string, newName: string, d: SelfRenameDeps = realDeps): string {
   const to = assertRenamable(space, from, newName);
-  // PAW_SPACE pins the child to this space (realDeps.spawn): COTAL_* is stripped from it, and a bare
-  // resolveSpace() there (the manager/mailbox ensure) would otherwise land on the default space.
+  // `--space` names the child's space; PAW_SPACE (realDeps.spawn) pins it too — COTAL_* is stripped from
+  // the child, so anything in it that reads the current space reads this one, not the default.
   if (!d.spawn(space, ["rename", from, to, "--space", space], from))
     throw new Error(`paw: a rename of "${from}" is already in flight — progress: ${handoffLogPath(space, "rename", from)}`);
   d.markPending(space, from, to);
@@ -303,7 +303,6 @@ async function renameNow(spaceArg: string, target: string, newName: string, befo
       if (wasLive) await ensureAgentSpawned(ctl, { space, name: to, cwd: canonical });
       return { from, to, restarted: wasLive };
     },
-    { ensureSpace: ensureSpaceFor(space) },
   );
 
   const fleetPlist = renameInFleetJob(space, from, to);

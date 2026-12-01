@@ -108,7 +108,7 @@ try {
   // 1 ─ a real agent in 2027-skills learns a word
   mkdirSync(v1, { recursive: true });
   setFolderName(space, v1, name);
-  const ctl = new ManagerControl(space, pawServer());
+  const ctl = new ManagerControl(space, pawServer(space));
   const first = await ensureAgentSpawned(ctl, { space, name, cwd: v1 });
   await ctl.close();
   ok("1 agent spawned in 2027-skills", first.spawned);

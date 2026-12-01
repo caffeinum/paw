@@ -82,7 +82,7 @@ async function open(argv: string[]): Promise<void> {
   let brief: string | undefined;
   let kind: Kind | undefined;
   if (target !== undefined && isAddressHandle(target)) {
-    const addr = resolveAddress(target);
+    const addr = resolveAddress(target, space);
     folder = addr.cwd;
     refuseCreateWithoutTty(space, folder, nameFlag ?? addr.name, mayCreate);
     // --name attaches an EXTRA instance at this folder (its own persona); no --name keeps the

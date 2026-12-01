@@ -25,7 +25,7 @@ import {
 import { reapSandbox } from "../sandbox.ts";
 import { readSandbox } from "../session.ts";
 import { readForeground, unregisterForeground } from "../foreground.ts";
-import { ensureSpaceFor, resolveSpace, withEnsuredManager } from "../lifecycle.ts";
+import { resolveSpace, withEnsuredManager } from "../lifecycle.ts";
 import { sleepState } from "../sleep-state.ts";
 import { identityIn, mutableHereRefusal } from "../namespace.ts";
 
@@ -130,7 +130,7 @@ async function stop(argv: string[]): Promise<void> {
 
   const wasAsleep = sleepState(space, name) !== undefined; // read BEFORE stopAgent clears it
   // Ensured here, not by the bin/paw.ts gate: ensure()'s manager probe and the stop share one rail.
-  const stopped = await withEnsuredManager(space, (ctl) => stopAgent(ctl, name), { ensureSpace: ensureSpaceFor(space) });
+  const stopped = await withEnsuredManager(space, (ctl) => stopAgent(ctl, name));
   // A sandboxed agent's VM goes down a beat after its seat: "stopped" means no container is left (src/sandbox.ts).
   if (readSandbox(personaFilePath(space, name))) {
     const forced = await reapSandbox(space, name);

@@ -15,7 +15,7 @@ import { agentNamesForFolder, assertUnambiguousTarget, canonicalDir, elsewhereHi
 import { readForeground, unregisterForeground } from "./foreground.ts";
 import { parseGithubBranchRef, parseGithubHandle, repoDir } from "./github.ts";
 import { branchWorktreeDir } from "./repo-layout.ts";
-import { ensureSpaceFor, resolveSpace, withEnsuredManager } from "./lifecycle.ts";
+import { resolveSpace, withEnsuredManager } from "./lifecycle.ts";
 import { readResumeId, readSandbox } from "./session.ts";
 import { readSandboxHomeOwner, sandboxHomeDir, sandboxHomeOwnerFile } from "./sandbox.ts";
 import { parseWorktreeRef, resolveWorktreeFolder } from "./worktree.ts";
@@ -125,7 +125,7 @@ async function rm(argv: string[]): Promise<void> {
     unregisterForeground(space, name);
     stopped = true;
   } else {
-    stopped = await withEnsuredManager(space, (ctl) => stopAgent(ctl, name), { ensureSpace: ensureSpaceFor(space) }); // no-op if offline
+    stopped = await withEnsuredManager(space, (ctl) => stopAgent(ctl, name)); // no-op if offline
   }
   rmSync(persona, { force: true }); // the persona IS the registration — deleting it forgets the agent
 

@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { agentNamesForFolder, canonicalDir, humanEndpointAuth, listAgents, personaFilePath, psRowAlive, psRowRunning, terminalLost, type PsRow, wirePrincipal } from "./addressing.ts";
 import { withManagerControl, type ManagerControl } from "./control.ts";
 import { listForeground } from "./foreground.ts";
-import { ensure, ensureSpaceFor, formatHubLine, hubState, READY_PROBE_MS, readRuntimeMarker, resolveSpace, type HubState, type Runtime } from "./lifecycle.ts";
+import { ensure, formatHubLine, hubState, READY_PROBE_MS, readRuntimeMarker, resolveSpace, type HubState, type Runtime } from "./lifecycle.ts";
 import { seatRuntimeOf } from "./seat-runtime.ts";
 import { writeJson } from "./stdout.ts";
 import { liveSessionProcs, liveSessionProcsMany, nameForSession, readIndex as readSessionIndex, type LiveSessionProc } from "./named.ts";
@@ -1248,8 +1248,8 @@ async function status(argv: string[]): Promise<void> {
     // ONE control rail for both ensure()'s "is the manager up?" probe and the status read: the probe
     // IS the ps this command needs. (`bin/paw.ts` used to ensure() first and status then resolved the
     // service a second time — ~0.65s of Ajv compile and a round trip, twice.) ensure() still runs in
-    // full: mesh, hub, mailbox, and the manager started if the probe fails. Same space ensure() always
-    // used (the default one), so the probe is only shared when that is the space being read.
+    // full: mesh, hub, mailbox, and the manager started if the probe fails — in the space being read,
+    // never PAW_SPACE's (a local `--space` once ensured the current space's manager instead, 2026-12-01).
     let ps: Map<string, PsRow> | undefined;
     let hubAtProbe: Promise<HubState> | undefined;
     const managerProbe = async () => {
@@ -1260,8 +1260,7 @@ async function status(argv: string[]): Promise<void> {
       ps = await readManagerPs(ctl, { timeoutMs: 2000, resolveMs: READY_PROBE_MS });
       return true;
     };
-    const ensureSpace = ensureSpaceFor(space);
-    await ensure({ needMesh: true, needManager: true, space: ensureSpace, ...(space === ensureSpace ? { managerProbe } : {}) });
+    await ensure({ needMesh: true, needManager: true, space, managerProbe });
     // A failed probe means ensure() went on to start a manager — read the hub (its manager env) afresh.
     const hub = ps && hubAtProbe ? hubAtProbe : hubState(space);
     hub.catch(() => {});

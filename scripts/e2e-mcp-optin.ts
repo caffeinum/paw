@@ -104,7 +104,7 @@ const listed = (server: string, agent: string) =>
       return name === agent || cwd.includes(`pawmcp-${agent}-`);
     });
 
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 const rowOf = async (name: string) => (await collectStatus(space, ctl)).rows.find((r) => r.name === name);
 try {
   await ensure({ needMesh: true, needManager: true, space });
@@ -148,7 +148,7 @@ try {
   for (const n of ["alice", "bob"]) await ctl.despawn(n).catch(() => {});
   await ctl.close();
   await stop({ space }).catch((e) => console.error("stop:", (e as Error).message));
-  await purgeTestSpace(space, pawServer()).catch((e) => {
+  await purgeTestSpace(space, pawServer(space)).catch((e) => {
     console.error("purge:", (e as Error).message);
     fails++;
   });

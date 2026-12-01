@@ -110,7 +110,7 @@ try {
   await ensure({ needMesh: true, needManager: true, space });
 
   // A fake agent: present on the mesh as `kit`, answers every DM.
-  kit = new CotalEndpoint({ space, servers: pawServer(), consume: true, registerPresence: true, watchPresence: true, card: { name: "kit", kind: "endpoint", id: "kitfake" } });
+  kit = new CotalEndpoint({ space, servers: pawServer(space), consume: true, registerPresence: true, watchPresence: true, card: { name: "kit", kind: "endpoint", id: "kitfake" } });
   kit.on("error", () => {});
   let replies = 0;
   kit.on("message", (m: CotalMessage, d: { ack(): void }) => {

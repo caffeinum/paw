@@ -71,8 +71,8 @@ untouched: a space with no record resolves exactly as before.
   launch sets it, so seats dialled `tls://` with `tls: false`. pawConnector (claude) only — kit /
   hermes / acp seats on a remote space get neither knob yet. The hub passes `COTAL_*` through.
 - **CLI**: `pawServer(space)` is threaded through every command. The bin gate and the self-ensuring
-  commands (status, chat, stop, rm) ensure `ensureSpaceFor(space)` = the `--space` when it is remote,
-  else the current space as before.
+  commands (status, chat, stop, rm, rename, teleport) ensure the space the command names, local or remote —
+  never PAW_SPACE's (`ensureSpaceFor` removed 2026-12-01, [addressing.md](addressing.md#the-named-space-is-the-space-2026-12-01)).
 - **One space per agent**: `assertOneSpace` (ensureAgentSpawned, adopt) refuses a session another
   space's persona pins, when either side is remote.
 

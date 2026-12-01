@@ -75,7 +75,7 @@ const shims = () => ps().filter((p) => p.cmd.includes("cotal-shim") && p.cmd.inc
 const hubNodes = () => ps().filter((p) => hubProcs(space).includes(p.pid) && !p.cmd.startsWith("/bin/sh"));
 
 const names = ["h1", "h2", "h3"];
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 let prober: CotalEndpoint | undefined;
 const inbox: Array<{ from: string; text: string }> = [];
 const waitText = async (text: string, from?: string, ms = 180_000) => {
@@ -109,7 +109,7 @@ try {
   for (const n of names) await ensureAgentSpawned(ctl, { space, name: n, cwd: dirs.get(n)! });
   ok("three agents spawned", true);
 
-  prober = new CotalEndpoint({ space, servers: pawServer(), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
+  prober = new CotalEndpoint({ space, servers: pawServer(space), channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
   prober.on("error", () => {});
   prober.on("message", (m: { from?: { name?: string }; parts?: Array<{ kind: string; text?: string }> }, d: { ack(): void }) => {
     inbox.push({ from: m.from?.name ?? "?", text: (m.parts ?? []).map((p) => p.text ?? "").join(" ") });

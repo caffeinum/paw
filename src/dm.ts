@@ -151,7 +151,7 @@ async function resolveTarget(
   // its name; a plain folder path too. An explicit handle's errors surface (fail loud); a plain string
   // that isn't a path/host falls through to agent-name resolution below.
   if (isAddressHandle(target)) {
-    const addr = resolveAddress(target);
+    const addr = resolveAddress(target, space);
     // --name registers a SAME-directory EXTRA at the handle's resolved dir (clone/worktree), mirroring
     // chat/open; without it the handle resolves to the folder's default (label-hinted, else basename).
     const name = nameFlag

@@ -120,7 +120,7 @@ async function liveCheck(space: string): Promise<void> {
     console.log(down.out.trim().replace(/^/gm, "  · "));
     const { purgeTestSpace } = await import("../src/prune.ts");
     const { pawServer } = await import("../src/server.ts");
-    await purgeTestSpace(space, pawServer()).catch((e) => console.error(`  ! purge ${space}: ${(e as Error).message}`));
+    await purgeTestSpace(space, pawServer(space)).catch((e) => console.error(`  ! purge ${space}: ${(e as Error).message}`));
   }
   const left = windows();
   if (left.length) spawnSync("tmux", ["kill-session", "-t", `=${session}`]);

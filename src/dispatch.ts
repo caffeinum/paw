@@ -126,14 +126,19 @@ export function remoteCotalArgv(argv: string[], server: string): { argv: string[
   return { argv: end === -1 ? out : [...out, ...x.slice(end)], droppedCreds };
 }
 
-/** The operator's explicit `--space <s>` / `--space=<s>` (before any `--` terminator), else undefined. */
+/** The operator's explicit `--space <s>` / `--space=<s>` (before any `--` terminator), else undefined.
+ *  A `--space` with no name (`--space ""`, `--space=`, `--space "$S"` with S unset, a trailing `--space`)
+ *  fails loud: read as "not named", the gate fell back to PAW_SPACE while the verb kept `--space ''`, so
+ *  the two acted on different spaces (2026-12-01 sweep). */
 export function explicitSpace(args: string[]): string | undefined {
   const argv = expandEqFlags(args);
   const end = argv.indexOf("--");
   const mine = end === -1 ? argv : argv.slice(0, end);
   const i = mine.indexOf("--space");
-  const v = i >= 0 ? mine[i + 1] : undefined;
-  return v && !v.startsWith("-") ? v : undefined;
+  if (i < 0) return undefined;
+  const v = mine[i + 1];
+  if (!v || v.startsWith("-")) throw new Error(`paw: --space needs a space name${v === "" ? ` (got an empty one — an unset variable?)` : ""}`);
+  return v;
 }
 
 /** The operator's explicit `--server <url>` / `--server=<url>` (before any `--` terminator), else undefined.
@@ -169,7 +174,9 @@ export function withServer(args: string[], server: string): string[] {
 export function downSpace(args: string[], fallback: () => string): string {
   const argv = expandEqFlags(args);
   if (argv.length === 0) return fallback();
-  if (argv.length === 2 && argv[0] === "--space" && argv[1] && !argv[1].startsWith("-")) return argv[1];
+  if (argv[0] === "--space" && (argv.length === 1 || !argv[1] || argv[1].startsWith("-")))
+    throw new Error(`paw down: --space needs a space name${argv[1] === "" ? " (got an empty one — an unset variable?)" : ""}`);
+  if (argv.length === 2 && argv[0] === "--space") return argv[1];
   throw new Error(`paw down: unexpected arguments ${JSON.stringify(args)} — usage: paw down [--space <s>]`);
 }
 

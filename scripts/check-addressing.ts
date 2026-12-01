@@ -484,28 +484,28 @@ rmSync(process.env.PAW_HOME!, { recursive: true, force: true });
   process.chdir(empty);
   try {
     const want = branchWorktreeDir(clone, "widget", "feat/x");
-    const byAt = resolveAddress("acme/widget@feat/x");
+    const byAt = resolveAddress("acme/widget@feat/x", space);
     assert(byAt.kind === "worktree" && byAt.cwd === realpathSync(want), `#88 acme/widget@feat/x → the standard worktree ${want}`);
     assert(git(byAt.cwd, "rev-parse", "--abbrev-ref", "HEAD") === "feat/x", "#88 the worktree has feat/x checked out");
     for (const t of ["https://github.com/acme/widget/tree/feat/x", "gh:acme/widget@feat/x", "github:acme/widget@feat/x"]) {
-      assert(resolveAddress(t).cwd === byAt.cwd, `#88 ${t} → the same worktree (reused)`);
+      assert(resolveAddress(t, space).cwd === byAt.cwd, `#88 ${t} → the same worktree (reused)`);
     }
     assert(isAddressHandle("acme/widget@feat/x"), "#88 acme/widget@feat/x is an address handle (open/chat/dm route it)");
     assert(resolveExistingFolderArg("acme/widget@feat/x") === byAt.cwd, "#88 adopt/rename/sessions find the worktree paw made, without cloning");
 
-    const late = resolveAddress("acme/widget@late/branch");
+    const late = resolveAddress("acme/widget@late/branch", space);
     assert(late.cwd === realpathSync(branchWorktreeDir(clone, "widget", "late/branch")), "#88 a branch pushed after the clone is fetched, then gets its worktree");
-    const viaUrl = resolveAddress("https://github.com/acme/widget/tree/late/branch");
+    const viaUrl = resolveAddress("https://github.com/acme/widget/tree/late/branch", space);
     assert(viaUrl.cwd === late.cwd, "#88 @ first, then the URL: still one worktree");
-    const main = resolveAddress("acme/widget@main");
-    assert(main.cwd === realpathSync(clone) && resolveAddress("https://github.com/acme/widget/tree/main").cwd === main.cwd, "#88 the clone's own checked-out branch (main) resolves to the clone, never a second checkout");
+    const main = resolveAddress("acme/widget@main", space);
+    assert(main.cwd === realpathSync(clone) && resolveAddress("https://github.com/acme/widget/tree/main", space).cwd === main.cwd, "#88 the clone's own checked-out branch (main) resolves to the clone, never a second checkout");
     assert(main.kind === "repo" && resolveExistingFolderArg("acme/widget@main") === main.cwd, "#88 …as the repo agent's folder, for non-minting verbs too");
 
-    const missing = msgOf(() => resolveAddress("acme/widget@nope"));
+    const missing = msgOf(() => resolveAddress("acme/widget@nope", space));
     assert(missing.includes('no branch "nope" on origin') && !existsSync(branchWorktreeDir(clone, "widget", "nope")), "#88 a branch missing on origin fails loud naming it, no worktree made");
-    assert(msgOf(() => resolveAddress("acme/widget@local-only")).includes('no branch "local-only" on origin'), "#88 a branch only in the local clone is refused too");
+    assert(msgOf(() => resolveAddress("acme/widget@local-only", space)).includes('no branch "local-only" on origin'), "#88 a branch only in the local clone is refused too");
     assert(msgOf(() => resolveExistingFolderArg("acme/widget@late/x")).includes("paw open acme/widget@late/x"), "#88 non-minting verbs name the open that makes the worktree");
-    const notGit = msgOf(() => resolveAddress("nosuchfolder@main"));
+    const notGit = msgOf(() => resolveAddress("nosuchfolder@main", space));
     assert(notGit.includes("<owner>/<repo>@<branch>") && notGit.includes("/tree/<branch>"), "#88 <folder>@<branch> on a non-repo names the GitHub forms that work");
   } finally {
     process.chdir(cwd0);
@@ -513,8 +513,8 @@ rmSync(process.env.PAW_HOME!, { recursive: true, force: true });
 
   process.chdir(local);
   try {
-    assert(resolveAddress("acme/widget@side").cwd === realpathSync(localWt), "#88 local acme/widget@side → that local repo's existing worktree");
-    assert(msgOf(() => resolveAddress("acme/widget@feat/x")).includes(`no branch "feat/x" in`), "#88 a local folder wins: acme/widget@feat/x here never touches the paw clone");
+    assert(resolveAddress("acme/widget@side", space).cwd === realpathSync(localWt), "#88 local acme/widget@side → that local repo's existing worktree");
+    assert(msgOf(() => resolveAddress("acme/widget@feat/x", space)).includes(`no branch "feat/x" in`), "#88 a local folder wins: acme/widget@feat/x here never touches the paw clone");
   } finally {
     process.chdir(cwd0);
   }
@@ -572,5 +572,17 @@ function mkdir(parent: string, name: string): string {
   mkdirSync(twin, { recursive: true });
   epf(sp, sfn(sp, twin, "getslash-co-2").name);
   if (registeredAgentFor(sp, "getslash.co")?.folder !== site) throw new Error("registeredAgentFor: the sanitized-name match beats a basename twin");
-  console.log("  ok  registeredAgentFor: a dotted word finds the agent by folder name / sanitized name; ambiguity fails loud; unknown stays undefined");
+  // resolveAddress looks the dotted word up in the NAMED space, never PAW_SPACE's (2026-12-01 sweep): under
+  // PAW_SPACE=<another space> with no such agent, `paw chat getslash.co --space dotted` is still the agent.
+  const { resolveAddress } = await import("../src/address.ts");
+  const savedSpace = process.env.PAW_SPACE;
+  process.env.PAW_SPACE = "dotted-elsewhere";
+  const cwd0 = process.cwd();
+  process.chdir(base); // no local `getslash.co` folder here, so the registry decides
+  const named = resolveAddress("getslash.co", sp);
+  process.chdir(cwd0);
+  if (savedSpace === undefined) delete process.env.PAW_SPACE;
+  else process.env.PAW_SPACE = savedSpace;
+  if (named.cwd !== site || named.kind !== "folder") throw new Error(`resolveAddress: a dotted word must resolve in the named space, not PAW_SPACE (got ${JSON.stringify(named)})`);
+  console.log("  ok  registeredAgentFor: a dotted word finds the agent by folder name / sanitized name; ambiguity fails loud; unknown stays undefined; resolveAddress reads the named space");
 }

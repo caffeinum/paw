@@ -81,7 +81,7 @@ const paw = (...args: string[]) =>
     p.on("close", (code) => r({ out, err, code }));
   });
 const show = (r: { out: string; err: string }) => `${r.out}${r.err}`.replace(/^paw: PAW_RELEASE=dev.*\n/gm, "").trim().replace(/^/gm, "    ");
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 const live = async () => {
   const ps = await ctl.ps();
   return ps.ok ? ((ps.data as Array<{ name: string }>) ?? []).map((r) => r.name) : [];
@@ -160,7 +160,7 @@ try {
   }
   const named = () => execFileSync("ps", ["-axww", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).includes(`--space ${space}`);
   await until(() => !named() || undefined, 30_000);
-  await purgeTestSpace(space, pawServer()).catch((e) => {
+  await purgeTestSpace(space, pawServer(space)).catch((e) => {
     fails++;
     console.error("✗ purge:", (e as Error).message);
   });

@@ -18,8 +18,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { registry, type Command, type CompletionItem } from "@cotal-ai/core";
 import { listAgents } from "../addressing.ts";
-import { resolveSpace } from "../lifecycle.ts";
-import { expandShortForm } from "../dispatch.ts";
+import { expandEqFlags, expandShortForm } from "../dispatch.ts";
+import { defaultSpaceFor } from "../space.ts";
 
 /** Verbs bin/paw.ts handles inline in its own dispatch (cotal/down/help) — NOT registry Commands
  *  (unlike `claude`, which self-registers in src/claude.ts and so is already in commandSurface()
@@ -50,8 +50,17 @@ const AGENT_TARGET_COMMANDS = new Set([
   "status",
 ]);
 
-function agentNameItems(): CompletionItem[] {
-  return listAgents(resolveSpace()).map(({ name }) => ({ value: name }));
+/** The space a half-typed line acts on: its own `--space` (never the word under the cursor), else the verb's
+ *  default — the names offered are that space's, not PAW_SPACE's (2026-12-01 sweep). */
+export function completionSpace(verb: string, words: string[]): string {
+  const typed = expandEqFlags(words.slice(0, -1));
+  const at = typed.lastIndexOf("--space");
+  const named = at >= 0 ? typed[at + 1] : undefined;
+  return named !== undefined && !named.startsWith("-") ? named : defaultSpaceFor(verb);
+}
+
+function agentNameItems(space: string): CompletionItem[] {
+  return listAgents(space).map(({ name }) => ({ value: name }));
 }
 
 /** The full top-level surface completion should offer: registered commands (skipping hidden/`__`
@@ -92,11 +101,11 @@ function complete(argv: string[]): void {
   if (cmdName === "status") {
     // status also filters by STATE (src/status.ts STATE_WORDS) — offer those alongside the names.
     const states = ["live", "busy", "idle", "offline", "starting", "waiting"].map((value) => ({ value, description: "status filter" }));
-    emit([...states, ...agentNameItems()], "nofiles");
+    emit([...states, ...agentNameItems(completionSpace(cmdName, argv))], "nofiles");
     return;
   }
   if (AGENT_TARGET_COMMANDS.has(cmdName)) {
-    emit(agentNameItems(), "nofiles");
+    emit(agentNameItems(completionSpace(cmdName, argv)), "nofiles");
     return;
   }
   // No completion opinion for this command's arguments (flags, free text, …) — offer nothing

@@ -1,5 +1,5 @@
 /**
- * Full-URL agent addressing for paw. `resolveAddress(target)` is the richer entry point every
+ * Full-URL agent addressing for paw. `resolveAddress(target, space)` is the richer entry point every
  * folder-addressed command routes through: it turns a folder path, an agent handle, or a full URL into
  * a `{ cwd, kind, brief?, name? }` — where `cwd` is still the canonical on-disk key that the WHOLE
  * folder→name registry (folderToName, ensureAgentSpawned, status/log/rm) already keys off, so nothing
@@ -17,7 +17,6 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonicalDir, registeredAgentFor, type Kind } from "./addressing.ts";
-import { resolveSpace } from "./lifecycle.ts";
 import { listBranches, parseGithubBranchRef, parseGithubHandle, repoDir, resolveGithubTarget } from "./github.ts";
 import { branchWorktreeDir } from "./repo-layout.ts";
 import { canonicalizeWebUrl, HOST_RE, routeUrl, type UrlPlan } from "./url.ts";
@@ -47,10 +46,12 @@ function pawHome(): string {
  *   4. gh:<rest> / github:<rest> → github handle (`#branch` checks out in the shared clone)
  *   5. <folder>@<branch>     → an existing worktree of that LOCAL repo
  *   6. bare host (has a dot, not a local path) → an agent you already have by that name/folder
- *      name (registeredAgentFor), else website
+ *      name in `space` (registeredAgentFor), else website
  *   7. else                  → a plain folder (default ".")
  */
-export function resolveAddress(target: string | undefined): ResolvedAddress {
+/** `space` is the command's own space (its `--space` / `#space`): a bare-host word is looked up among THAT
+ *  space's agents, never PAW_SPACE's (2026-12-01 sweep). */
+export function resolveAddress(target: string | undefined, space: string): ResolvedAddress {
   if (target === undefined) return { cwd: canonicalDir("."), kind: "folder" };
   if (/^https?:\/\//.test(target)) return executeUrlPlan(routeUrl(target));
   if (target.startsWith("web:")) {
@@ -69,7 +70,7 @@ export function resolveAddress(target: string | undefined): ResolvedAddress {
     // A dotted word you already have an agent for is THAT agent, not a website to scaffold — see
     // registeredAgentFor (`getslash.co` minted `getslash-co-a1d2ac` beside the real `getslash-co`).
     // `web:getslash.co` still forces the website route.
-    const known = registeredAgentFor(resolveSpace(), target);
+    const known = registeredAgentFor(space, target);
     if (known) return { cwd: known.folder, kind: "folder" };
     return executeUrlPlan(routeUrl("https://" + target));
   }
@@ -82,8 +83,8 @@ function isWorktreeRef(target: string): boolean {
 }
 
 /** `.cwd` shim: the folder a cwd-only caller (chat/open/dm) points at. Keeps the old signature. */
-export function resolveFolderArg(target: string | undefined): string {
-  return resolveAddress(target).cwd;
+export function resolveFolderArg(target: string | undefined, space: string): string {
+  return resolveAddress(target, space).cwd;
 }
 
 /**

@@ -87,7 +87,7 @@ const pawErr = (...args: string[]) =>
   });
 const inboxHas = (token: string) => paw("inbox", "--json").out.includes(token);
 const psNames = async () => {
-  const ctl = new ManagerControl(space, pawServer());
+  const ctl = new ManagerControl(space, pawServer(space));
   try {
     const ps = await ctl.ps();
     return ((ps.data as Array<{ name: string }>) ?? []).map((r) => r.name);
@@ -113,7 +113,7 @@ try {
   // 1 ─ one real agent under the manager
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pawsolo-")));
   setFolderName(space, dir, name);
-  const ctl = new ManagerControl(space, pawServer());
+  const ctl = new ManagerControl(space, pawServer(space));
   const first = await ensureAgentSpawned(ctl, { space, name, cwd: dir });
   await ctl.close();
   ok("1 agent spawned under the manager", first.spawned);

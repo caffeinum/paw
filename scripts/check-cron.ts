@@ -181,14 +181,17 @@ console.log("--run: output → message");
 console.log("--run: execution");
 {
   const dir = mkdtempSync(join(tmpdir(), "paw-cron-run-"));
-  const r1 = await runCommand('pwd; echo "$PAW_CRON_JOB"; echo err >&2', dir, 10_000, { id: "jid", agent: "a", prompt: "", createdAt: 0, createdBy: "x" });
+  const r1 = await runCommand('pwd; echo "$PAW_CRON_JOB"; echo err >&2', dir, 10_000, SPACE, { id: "jid", agent: "a", prompt: "", createdAt: 0, createdBy: "x" });
   assert(r1.code === 0 && r1.stdout.split("\n")[0] === realpathSync(dir) && r1.stdout.includes("jid") && r1.stderr.trim() === "err", "runs in the agent folder via /bin/sh, env carries the job id, stderr captured");
-  const r2 = await runCommand("exit 3", dir, 10_000);
+  const elsewhere = `${SPACE}-job`;
+  const rs = await runCommand('echo "$PAW_SPACE"', dir, 10_000, elsewhere);
+  assert(rs.stdout.trim() === elsewhere, "PAW_SPACE in --run = the job's space, not the keeper's PAW_SPACE (a bare `paw …` acts where the job lives)");
+  const r2 = await runCommand("exit 3", dir, 10_000, SPACE);
   assert(r2.code === 3 && !r2.timedOut, "exit code captured");
   const t0 = Date.now();
-  const r3 = await runCommand("sleep 30 & sleep 30", dir, 500);
+  const r3 = await runCommand("sleep 30 & sleep 30", dir, 500, SPACE);
   assert(r3.timedOut && Date.now() - t0 < 5_000, "timeout kills the whole process group promptly");
-  const r4 = await runCommand("command -v sh >/dev/null && echo ok", dir, 10_000);
+  const r4 = await runCommand("command -v sh >/dev/null && echo ok", dir, 10_000, SPACE);
   assert(r4.stdout.trim() === "ok", "PATH is set (daemonEnv)");
   rmSync(dir, { recursive: true, force: true });
 }

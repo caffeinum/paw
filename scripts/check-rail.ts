@@ -82,7 +82,7 @@ const failures: string[] = [];
 if (process.argv[2] === "--probe") {
   const space = process.env.PAW_SPACE!;
   const t0 = Date.now();
-  const reply = await withManagerControl(space, pawServer(), (ctl) => ctl.ps(PROBE_DEADLINE_MS));
+  const reply = await withManagerControl(space, pawServer(space), (ctl) => ctl.ps(PROBE_DEADLINE_MS));
   const rows = Array.isArray(reply.data) ? (reply.data as Array<{ name?: string }>) : [];
   process.stdout.write(
     JSON.stringify({ ok: reply.ok, error: reply.error, ms: Date.now() - t0, names: rows.map((r) => r.name) }) + "\n",
@@ -117,7 +117,7 @@ function probe(): { ok: boolean; error?: string; ms: number; names: string[] } {
 }
 
 try {
-  console.log(`space=${space} server=${pawServer()} runtime=${process.env.PAW_RUNTIME}`);
+  console.log(`space=${space} server=${pawServer(space)} runtime=${process.env.PAW_RUNTIME}`);
 
   // 1. Bring up mesh + MANAGER. `ensure` gates on a control call of its own (`managerAnswers`), so a
   //    dead rail can also fail here — that is fine and it is the same bug; the probe below is what
@@ -149,7 +149,7 @@ try {
   // 5. A REFUSAL must come back as a refusal, promptly — not as silence. This is the half of the rail
   //    that the old one got wrong in the most expensive way: `requestControl` against a subject nobody
   //    served sat until its timeout, so "nobody is there" was indistinguishable from "still thinking".
-  await withManagerControl(space, pawServer(), async (ctl) => {
+  await withManagerControl(space, pawServer(space), async (ctl) => {
     const t = Date.now();
     const r = await ctl.inspect("no-such-agent-here");
     const ms = Date.now() - t;
@@ -169,10 +169,10 @@ try {
   // 5b. The NARROWED resolve (`paw status` resolves only `ps`): the same answer as the full surface, and
   //     a command outside it fails loud as not-found rather than being sent unvalidated.
   {
-    const full = await withManagerControl(space, pawServer(), (ctl) => ctl.ps(PROBE_DEADLINE_MS));
-    const narrow = await withManagerControl(space, pawServer(), (ctl) => ctl.ps(PROBE_DEADLINE_MS), { only: ["ps"] });
+    const full = await withManagerControl(space, pawServer(space), (ctl) => ctl.ps(PROBE_DEADLINE_MS));
+    const narrow = await withManagerControl(space, pawServer(space), (ctl) => ctl.ps(PROBE_DEADLINE_MS), { only: ["ps"] });
     ok("ps over a ps-only resolve answers like the full one", narrow.ok && full.ok && JSON.stringify(narrow.data) === JSON.stringify(full.data), `ok=${narrow.ok} (${narrow.error ?? "same rows"})`);
-    const outside = await withManagerControl(space, pawServer(), (ctl) => ctl.inspect("no-such-agent-here"), { only: ["ps"] });
+    const outside = await withManagerControl(space, pawServer(space), (ctl) => ctl.inspect("no-such-agent-here"), { only: ["ps"] });
     ok("a command outside a narrowed resolve fails loud", !outside.ok && /not in .*visible surface|not-found/.test(outside.error ?? ""), outside.error ?? "no error");
   }
 
@@ -186,7 +186,7 @@ try {
     const name = setFolderName(space, agentFolder, "railagent").name;
     console.log(`spawning a real agent "${name}" in ${agentFolder} (up to ${SPAWN_READY_MS / 1000}s)…`);
     const t = Date.now();
-    const ctl = new ManagerControl(space, pawServer());
+    const ctl = new ManagerControl(space, pawServer(space));
     try {
       // A 0.3s plain budget makes a real cold claude a SLOW JOINER (#96): its pid must be found by this
       // launch's uid and its boot waited out on the first-spawn budget, never called gone.
@@ -225,7 +225,7 @@ try {
       const { readResumeId, transcriptPath } = await import("../src/session.ts");
       const { readFileSync } = await import("node:fs");
       const marker = `paw-rail-input-${process.pid}`;
-      const r = await withManagerControl(space, pawServer(), (c) => c.input(name, `${marker}: reply with just ok`), { only: ["inspect", "input"] });
+      const r = await withManagerControl(space, pawServer(space), (c) => c.input(name, `${marker}: reply with just ok`), { only: ["inspect", "input"] });
       ok("input over the rail is written into a pty seat", r.ok && typeof (r.data as { bytes?: unknown })?.bytes === "number", r.ok ? `receipt ${JSON.stringify(r.data)}` : `failed: ${r.error}`);
       const pin = readResumeId(personaFilePath(space, name));
       let landed = false;
@@ -236,7 +236,7 @@ try {
       ok("the typed line is SUBMITTED as a user turn on its own call", landed, landed ? "in the transcript" : `no user turn with ${marker} in 30s (pin ${pin ?? "none"})`);
     }
 
-    await withManagerControl(space, pawServer(), async (c2) => {
+    await withManagerControl(space, pawServer(space), async (c2) => {
       const d = await c2.despawn(name);
       ok("despawn over the rail stops a real agent", d.ok, d.ok ? "stopped" : `failed: ${d.error}`);
     });
@@ -252,7 +252,7 @@ try {
   // And the MESH REGISTRY entry. A test that leaves one behind is a landmine: cotal's `up` preflight
   // matches the FIRST entry holding a port, so a stale probe space eventually makes the REAL mesh
   // refuse to start, weeks later, in an unrelated command. (check:loop learned this the hard way.)
-  await purgeTestSpace(space, pawServer()).catch((e) => {
+  await purgeTestSpace(space, pawServer(space)).catch((e) => {
     console.error("teardown purge:", (e as Error).message);
     process.exitCode = 1;
   });

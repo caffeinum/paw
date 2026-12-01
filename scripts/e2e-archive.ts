@@ -92,7 +92,7 @@ const paw = (...args: string[]) =>
   });
 const show = (r: { out: string; err: string }) => `${r.out}${r.err}`.replace(/^paw: PAW_RELEASE=dev.*\n/gm, "").trim().replace(/^/gm, "    ");
 const inbox = async () => (await paw("inbox", "--json", "--history", "--limit", "200")).out;
-const ctl = new ManagerControl(space, pawServer());
+const ctl = new ManagerControl(space, pawServer(space));
 const row = async (name: string) => (await collectStatus(space, ctl)).rows.find((r) => r.name === name);
 const psHas = async (name: string) => {
   const ps = await ctl.ps();
@@ -294,7 +294,7 @@ try {
   // purgeTestSpace refuses while any process still names the space — the stopped seats take a moment to exit.
   const named = () => execFileSync("ps", ["-axww", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).includes(`--space ${space}`);
   await until(() => !named() || undefined, 30_000);
-  await purgeTestSpace(space, pawServer()).catch((e) => {
+  await purgeTestSpace(space, pawServer(space)).catch((e) => {
     fails++;
     console.error("✗ purge:", (e as Error).message);
   });

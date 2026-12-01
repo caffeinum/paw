@@ -66,9 +66,10 @@ import { purgeTestSpace } from "../src/prune.ts";
 import { pawServer } from "../src/server.ts";
 
 const home = process.env.PAW_HOME?.trim();
-const space = process.env.PAW_SPACE?.trim();
-if (!home || home === join(homedir(), ".paw") || !space || space === "paw" || space === "team2027" || process.env.PAW_RELEASE !== "dev")
+const spaceEnv = process.env.PAW_SPACE?.trim();
+if (!home || home === join(homedir(), ".paw") || !spaceEnv || spaceEnv === "paw" || spaceEnv === "team2027" || process.env.PAW_RELEASE !== "dev")
   throw new Error("check:chat-draft starts a mesh manager and sends messages — run it ONLY as PAW_HOME=$(mktemp -d) PAW_SPACE=test-$$ PAW_RELEASE=dev node scripts/check-chat-draft.ts");
+const space: string = spaceEnv;
 try {
   execFileSync("tmux", ["-V"], { stdio: "ignore" });
 } catch {

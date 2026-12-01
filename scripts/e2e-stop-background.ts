@@ -47,7 +47,7 @@ let observer: CotalEndpoint | undefined;
 let server: string | undefined;
 try {
   await ensure({ needMesh: true, space });
-  server = pawServer();
+  server = pawServer(space);
   observer = new CotalEndpoint({ space, servers: server, card: { name: "stopbg-observer", kind: "endpoint", id: `observer${process.pid}` }, registerPresence: false, consume: false, watchPresence: true });
   await observer.start();
 
