@@ -396,6 +396,54 @@ console.log("mailbox");
   expectRow(dc.checkMailbox(ctx(), "test-mb"), "mailbox", "ok", "not running (nothing needs it)", "none", "another home's manager alone needs no mailbox from this home");
 }
 
+// ── launcher ───────────────────────────────────────────────────────────────────────────────────────
+console.log("launcher");
+{
+  wipe();
+  const bin = join(HOME, ".local", "bin");
+  const launcher = join(bin, "paw");
+  const repo = join(HOME, "Code", "caffeinum", "paw");
+  const installSh = `sh ${join(rel.REPO_ROOT, "scripts", "install-launcher.sh")}`;
+  rmSync(launcher, { force: true });
+  expectRow(dc.checkLauncher(ctx()), "launcher", "ok", "no ~/.local/bin/paw — paw is launched some other way", "none", "no launcher installed");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(launcher, '#!/bin/sh\nPAW_REPO="$HOME/Github/paw"\nif [ -x "$HOME/.bun/bin/bun" ]; then exec "$HOME/.bun/bin/bun" "$PAW_REPO/bin/paw.ts" "$@"; fi\n');
+  const hw = expectRow(dc.checkLauncher(ctx()), "launcher", "warn", "~/.local/bin/paw is hand-written and lets bun auto-install — with node_modules gone it runs whatever bun's cache holds (2026-12-01)", "command", "the 2026-12-01 hand-written launcher");
+  assert(hw?.command === installSh, "…names the installer of the checkout this paw runs from", hw?.command);
+  writeFileSync(launcher, '#!/bin/sh\nexec node /opt/paw/bin/paw.mjs "$@"\n');
+  expectRow(dc.checkLauncher(ctx()), "launcher", "warn", "~/.local/bin/paw is hand-written — it never falls back to the release when the checkout's node_modules breaks", "command", "a hand-written node launcher");
+
+  mkdirSync(join(repo, "bin"), { recursive: true });
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  mkdirSync(join(repo, "node_modules", ".pnpm"), { recursive: true });
+  writeFileSync(join(repo, "bin", "paw.ts"), "");
+  writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  writeFileSync(join(repo, "node_modules", ".modules.yaml"), "");
+  writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), "lockfileVersion: '9.0'\n");
+  const template = readFileSync(join(rel.REPO_ROOT, "scripts", "paw-launcher.sh"), "utf8");
+  writeFileSync(join(repo, "scripts", "paw-launcher.sh"), template);
+  const installed = (await import("../src/launcher.ts")).renderLauncher(template, repo);
+  writeFileSync(launcher, installed);
+  let rows = dc.checkLauncher(ctx());
+  expectRow(rows, "launcher", "ok", "~/.local/bin/paw → ~/Code/caffeinum/paw (bun --no-install; the release when node_modules breaks)", "none", "the installed launcher, current");
+  expectRow(rows, "launcher.deps", "ok", "~/Code/caffeinum/paw's node_modules matches pnpm-lock.yaml", "none", "a healthy checkout tree");
+  writeFileSync(join(repo, "scripts", "paw-launcher.sh"), template + "# newer\n");
+  const stale = expectRow(dc.checkLauncher(ctx()), "launcher", "warn", "~/.local/bin/paw is older than ~/Code/caffeinum/paw/scripts/paw-launcher.sh", "command", "a template newer than the installed copy");
+  assert(stale?.command === "sh ~/Code/caffeinum/paw/scripts/install-launcher.sh", "…names the baked checkout's installer", stale?.command);
+  writeFileSync(join(repo, "scripts", "paw-launcher.sh"), template);
+  writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# bumped\n");
+  rows = dc.checkLauncher(ctx());
+  const drift = expectRow(rows, "launcher.deps", "warn", "~/Code/caffeinum/paw's node_modules doesn't match pnpm-lock.yaml — paw falls back to the current release, so checkout edits aren't live", "command", "lockfile drift");
+  assert(drift?.command === "cd ~/Code/caffeinum/paw && pnpm install --frozen-lockfile", "…names the frozen install", drift?.command);
+  rmSync(join(repo, "node_modules"), { recursive: true });
+  rows = dc.checkLauncher(ctx(), join(rel.releasesDir(), "r9"));
+  expectRow(rows, "launcher.deps", "warn", "~/Code/caffeinum/paw's node_modules is missing — this paw runs from release r9, so checkout edits aren't live", "command", "missing node_modules, doctor itself on the release");
+  rmSync(join(repo, "bin", "paw.ts"));
+  expectRow(dc.checkLauncher(ctx()), "launcher", "fail", "~/.local/bin/paw runs ~/Code/caffeinum/paw, which is not a paw checkout — every paw command fails", "command", "a launcher pointing at a moved checkout");
+  rmSync(join(HOME, "Code"), { recursive: true });
+  rmSync(launcher);
+}
+
 // ── release ────────────────────────────────────────────────────────────────────────────────────────
 console.log("release");
 {

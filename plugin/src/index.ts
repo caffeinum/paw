@@ -139,9 +139,12 @@ export function pawExec(root: string): { exec: string; args: string[] } {
     return { exec: explicit, args: [] };
   }
 
+  // --no-install: with the checkout's node_modules gone, bun would otherwise fetch whatever its
+  // global cache holds instead of the lockfile's versions (2026-12-01) — a loud "Cannot find module"
+  // is the honest answer.
   const bunHome = join(process.env.HOME ?? "", ".bun", "bin", "bun");
-  if (existsSync(bunHome)) return { exec: bunHome, args: [entry] };
-  if (basename(process.execPath).startsWith("bun")) return { exec: process.execPath, args: [entry] };
+  if (existsSync(bunHome)) return { exec: bunHome, args: ["--no-install", entry] };
+  if (basename(process.execPath).startsWith("bun")) return { exec: process.execPath, args: ["--no-install", entry] };
 
   const launcher = join(root, "bin", "paw.mjs");
   if (!existsSync(launcher)) throw new Error(`paw: ${launcher} is missing — ${root} is not a complete paw checkout.`);

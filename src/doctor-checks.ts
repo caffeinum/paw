@@ -41,7 +41,8 @@ import { pidAlive } from "./lock.ts";
 import { classify, localNameFor, localSpaces, readPersonaFact } from "./namespace.ts";
 import { spacesInArgv } from "./prune.ts";
 import { PS_ENV } from "./ps-env.ts";
-import { currentRelease, daemonRoot, listReleases, releasePath, releasesDir, releasesInUse } from "./release.ts";
+import { LAUNCHER_TEMPLATE, bakedRepo, renderLauncher, treeProblem } from "./launcher.ts";
+import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, releasePath, releasesDir, releasesInUse } from "./release.ts";
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
@@ -625,6 +626,48 @@ export function checkRelease(ctx: DoctorCtx): Row[] {
   return [{ id: "release", status: "ok", fact: `current ${cur.id} (${ageText(ctx.now - cur.createdAt)})` }];
 }
 
+/**
+ * The global launcher (~/.local/bin/paw) and the checkout it runs. A hand-written one lets bun
+ * auto-install from its cache when node_modules goes missing (2026-12-01: every command died on the
+ * wrong nkeys); an installed one (scripts/install-launcher.sh) falls back to the release instead, and
+ * `launcher.deps` says when it is doing so — its note prints once per command and is easy to miss.
+ * `code` is where this process's code runs from (REPO_ROOT; injectable for the check).
+ */
+export function checkLauncher(ctx: DoctorCtx, code = REPO_ROOT): Row[] {
+  const tilde = tildeOf(ctx.home);
+  const path = join(ctx.home, ".local", "bin", "paw");
+  const running = releaseOfCode(code);
+  const install = (repo: string | undefined) => `sh ${repo ? tilde(join(repo, "scripts", "install-launcher.sh")) : "<your paw checkout>/scripts/install-launcher.sh"}`;
+  if (!existsSync(path)) return [{ id: "launcher", status: "ok", fact: `no ${tilde(path)} — paw is launched some other way` }];
+  const text = readFileSync(path, "utf8");
+  const repo = bakedRepo(text);
+  if (repo === undefined) {
+    const autoInstalls = /\bbun\b/.test(text) && !text.includes("--no-install");
+    return [{
+      id: "launcher",
+      status: "warn",
+      fact: autoInstalls
+        ? `${tilde(path)} is hand-written and lets bun auto-install — with node_modules gone it runs whatever bun's cache holds (2026-12-01)`
+        : `${tilde(path)} is hand-written — it never falls back to the release when the checkout's node_modules breaks`,
+      command: install(running === undefined ? code : undefined),
+    }];
+  }
+  if (!existsSync(join(repo, "bin", "paw.ts"))) {
+    return [{ id: "launcher", status: "fail", fact: `${tilde(path)} runs ${tilde(repo)}, which is not a paw checkout — every paw command fails`, command: install(running === undefined ? code : undefined) }];
+  }
+  const template = join(repo, LAUNCHER_TEMPLATE);
+  const rows: Row[] = [];
+  if (!existsSync(template)) rows.push({ id: "launcher", status: "warn", fact: `${tilde(template)} is gone (a branch from before it?) — can't tell whether ${tilde(path)} is current` });
+  else if (renderLauncher(readFileSync(template, "utf8"), repo) !== text) rows.push({ id: "launcher", status: "warn", fact: `${tilde(path)} is older than ${tilde(template)}`, command: install(repo) });
+  else rows.push({ id: "launcher", status: "ok", fact: `${tilde(path)} → ${tilde(repo)} (bun --no-install; the release when node_modules breaks)` });
+  const problem = treeProblem(repo);
+  if (problem) {
+    const now = running !== undefined ? `this paw runs from release ${running}` : "paw falls back to the current release";
+    rows.push({ id: "launcher.deps", status: "warn", fact: `${tilde(repo)}'s ${problem} — ${now}, so checkout edits aren't live`, command: `cd ${tilde(repo)} && pnpm install --frozen-lockfile` });
+  } else rows.push({ id: "launcher.deps", status: "ok", fact: `${tilde(repo)}'s node_modules matches pnpm-lock.yaml` });
+  return rows;
+}
+
 /** Torn snapshots: `.staging-<id>-<pid>` dirs whose writer is gone (a live one is a snapshot in progress). */
 export function checkReleaseStaging(ctx: DoctorCtx): Row[] {
   const dir = releasesDir();
@@ -1029,6 +1072,7 @@ export async function machineChecks(ctx: DoctorCtx): Promise<Row[]> {
     ["release.staging", checkReleaseStaging],
     ["release.count", checkReleaseCount],
     ["release.in-use", checkReleaseInUse],
+    ["launcher", (c) => checkLauncher(c)],
     ["launchd.fleet", checkLaunchdFleet],
     ["launchd.web", checkLaunchdWeb],
     ["launchd.global", checkLaunchdGlobal],

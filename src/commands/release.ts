@@ -23,12 +23,14 @@ import { registry, type Command } from "@cotal-ai/core";
 import {
   REPO_ROOT,
   activateRelease,
+  assertRunsFromCheckout,
   cleanStaging,
   createRelease,
   currentRelease,
   listReleases,
   pruneReleases,
   releaseId,
+  releaseOfCode,
   releasesInUse,
   releasesDir,
 } from "../release.ts";
@@ -80,6 +82,11 @@ function show(): void {
       console.log(`  ${c.bold(r.id)}  ${new Date(r.createdAt).toLocaleString()}${mark}`);
     }
   }
+  const running = releaseOfCode();
+  if (running !== undefined) {
+    console.log(c.dim(`this paw runs from release ${running}, not the checkout — \`pnpm install --frozen-lockfile\` there, then \`paw release --list\` again`));
+    return;
+  }
   const pending = releaseId(REPO_ROOT);
   console.log(
     pending === cur?.id
@@ -105,6 +112,7 @@ const release: Command = {
     }
     if (args.list) return show();
 
+    assertRunsFromCheckout("`paw release`");
     const before = currentRelease()?.id;
     const rel = createRelease({ force: args.force });
     console.log(`${c.green("✓")} release ${c.bold(rel.id)}  ${c.dim(rel.path)}`);

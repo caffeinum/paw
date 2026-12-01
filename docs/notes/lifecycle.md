@@ -189,7 +189,9 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   every `viaTsx` caller: mesh, manager, mailbox, `paw web`'s node re-exec, the detached restart/adopt
   children, and the `paw cotal` passthrough (which must speak the manager's cotal version). The
   short-lived foreground CLI still runs straight from the checkout: it exits in a second, can't drift out
-  from under anything, and keeping it there keeps the dev loop fast. `PAW_RELEASE=dev` puts the daemons
+  from under anything, and keeping it there keeps the dev loop fast — unless the checkout's node_modules is
+  missing or off its lockfile, when the global launcher runs the CLI from the current release with one note
+  (2026-12-01, [cli.md#the-global-launcher](cli.md#the-global-launcher)). `PAW_RELEASE=dev` puts the daemons
   back on the checkout, printing a loud line every time (it IS the pre-incident behaviour);
   `PAW_RELEASE=<id>` pins/rolls back. **`paw release --prune N` never deletes the CURRENT release** however
   old it is — that's what the live daemons are running, and deleting it would be the outage from the other
@@ -652,8 +654,8 @@ hub.log was already stamped by the hub itself. Readers that match line STARTS go
   `@lydell/node-pty`'s native ioctl fails (`ioctl(2) failed`) → pty stubs stuck `starting…`, no agents
   (2026-06-26: bricked all 5 agents). FIXED by `cotalViaTsx` (src/lifecycle.ts): paw now spawns the
   mesh/manager/beacon via the repo's tsx-bin directly, so they're node+tsx regardless of the CLI
-  runtime. To switch the CLI to bun: change the launcher's last line to
-  `exec bun "/Users/aleks/Github/paw/bin/paw.ts" "$@"`. Verify after: `paw ps`, then confirm the
+  runtime. The launcher is generated from the repo (`sh scripts/install-launcher.sh`, [cli.md#the-global-launcher](cli.md#the-global-launcher)):
+  bun when present, ALWAYS with `--no-install`, the release when the checkout's tree is broken. Verify after: `paw ps`, then confirm the
   manager process is `node …/tsx/…` (NOT bun) and a `paw chat --fresh <folder>` boots a real claude (RSS > 100MB).
 - `pnpm typecheck`, `pnpm check:launch`.
 - **History vs github (2026-09-10):** github visibility is the whole repo, not per-branch. Full history lives on local `private-main` (**no upstream**, never pushed). `main` is an orphan snapshot of that tree and is what `origin` has; future commits on `main` are the public git log. `remote.origin.push` is `main:main` only. `scripts/githooks/pre-push` refuses `private-main`. `scripts/push-public-snapshot.sh` is leftover from a second remote and should not be used to rewrite origin. Visibility flip of `caffeinum/paw` is the operator's.

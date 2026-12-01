@@ -46,7 +46,7 @@ import { join } from "node:path";
 import { psRowAlive, type PsRow } from "../addressing.ts";
 import { withManagerControl } from "../control.ts";
 import { nodeBin, resolveSpace, toolDirs } from "../lifecycle.ts";
-import { REPO_ROOT } from "../release.ts";
+import { REPO_ROOT, assertRunsFromCheckout } from "../release.ts";
 import { pawServer } from "../server.ts";
 import { FLEET_LABEL, fleetJobBoots, GLOBAL_INTERVAL_S, GLOBAL_LABEL, jobState, launchctl, launchdDomain, plistPath, readJobPlist, renameInFleetArgs, WEB_LABEL } from "../launchd-plist.ts";
 
@@ -183,6 +183,7 @@ function pawHome(): string {
 /** The CLI invocation every job shares: absolute node + the checkout's bin/paw.ts (node strips the
  *  types itself — no tsx). */
 function pawCli(name: string): string[] {
+  assertRunsFromCheckout("`paw launchd install`");
   return [stableNodeBin(name), join(REPO_ROOT, "bin", "paw.ts")];
 }
 
