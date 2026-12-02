@@ -1,0 +1,9 @@
+**/node_modules
+.git
+.claude
+.skills
+chaos/out
+raycast
+website
+agents-host/bin
+**/.DS_Store

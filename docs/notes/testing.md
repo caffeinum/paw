@@ -118,3 +118,56 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   fake office; a real-office section when `PAW_OFFICE_TEST_URL` + `PAW_OFFICE_TEST_ADMIN_KEY` are set.
   `scripts/e2e-office.ts` (same env) — isolated stack + stub agents through the mailbox's bridge into a real
   local agent-office; see [office.md#tests](office.md#tests).
+
+## chaos suite (chaos/)
+
+A weekly, seeded chaos run of paw **as shipped** (no change to `src/` or `bin/`) in docker: one `paw-host`
+container (CLI, manager, mailbox, keeper loop, stub agents, workload driver, process sampler), a pinned
+`nats:2.14.7` broker (JetStream on a volume) behind a pinned `toxiproxy`, and an **independent observer**
+(`@cotal-ai/core@0.110.0` from npm, dialing nats directly so toxiproxy faults never blind it). Ten behaviours
+(B1 dm once-or-honest-no … B10 cron once + the tick ends), each a user-visible guarantee with a liveness
+pair; `vacuous` (the pair not met) is a FAIL, `not run` (filtered, or the window too short) is never a pass.
+
+- **The agent is a fake `claude`** (`chaos/stub/claude.mjs`, first on PATH as `/usr/local/chaos/bin/claude`):
+  the manager resolves `claude` on PATH, so paw's connector, cotal's launch spec, the pty confirm gate and the
+  real cotal MCP server all run unmodified around it. Its startup strings are extracted from the pinned
+  connector dist at image build (the build fails if they can't be). An unknown flag exits 97 + a
+  `stub.contract` event: reported as **stub out of date**, not a paw regression. Revisit on every cotal bump.
+- **Oracles read only the event log** (`chaos/out/events/*.jsonl`): CLI argv/exit/stdout/stderr (incl.
+  `--json`), observer messages + roster, stub receipts (`stub.recv`, written per delivery, never deduped), the
+  process table (`ps` + `/proc/<pid>/environ` every 2s), and the pty screen of `paw chat` (user glyphs only:
+  `✕ not sent`, `◌ sending`, reply text). Never paw's state files or logs. The one sanctioned coupling is the
+  loose argv regex in `chaos/workload/proc.mjs` (`role()`), which names manager/mailbox/stub/CLI processes.
+- **A distinct message** = a receipt without cotal's redelivery (`(redelivered, delivery N…)`) or repeat
+  (`…may be a repeat.)`) marker: hook-delivered items carry no `message_id`, so that marker is the black-box
+  line between "the same message again" (counted, failed only above 2% or >2×) and "a second message" (hard
+  fail: paw's one-msg-id dedup broke).
+
+Run locally (OrbStack/docker; `--profile local` keeps the stack under ~2.2 GB):
+
+```sh
+pnpm chaos -- --seed 123 --minutes 20 --profile local          # the whole suite (~32 min wall)
+pnpm chaos -- --seed 42 --minutes 14 --only B1,B2,B4,B6 --profile local   # a subset (~21 min wall)
+node chaos/run.mjs --check-only                                 # re-judge chaos/out without re-running
+```
+
+Every run prints its seed first and writes `chaos/out/` (gitignored): `plan.json` + `seed`, `events/`,
+`verdicts.json`, `report.md`, `logs/<service>.log`, `paw-logs.tgz` (humans only). The stack is always torn down
+(`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) unless `--keep`.
+
+- **Replay a seed:** `node chaos/run.mjs --seed <N> --duration <D> [--only …] --profile <p>` regenerates a
+  byte-identical plan (`plan.mjs`, xoshiro128**: every step, fault window, stub knob and nonce is drawn up
+  front; nothing random at runtime). `node chaos/run.mjs --plan out/plan.json` re-executes a saved plan exactly.
+  Wall-clock interleavings still vary: `--rerun-on-fail` re-executes the same plan once and labels each failed
+  behaviour `reproduced` or `not reproduced (flaky)`.
+- **Durations:** B8 (hang watch: 10 calm misses over ≥10 min) and B10 (keeper pause + one-shot retry) need a
+  chaos window ≥18m; shorter runs report them `not run`. B7's 6-minute recovery bound keeps restarts (B5) and
+  the chats' faults (B3) out of a short run that includes B7 — use `--only` for short runs of those.
+- **Add a behaviour:** add its id to `BEHAVIOURS` in `chaos/plan.mjs`, schedule its stimulus/faults in
+  `makePlan` (respect the `Timeline` exclusion tags: `net`, `restart`, `chat`), give the stub a knob only if the
+  stimulus needs one (keyed by `space/name` in `plan.stubs`), and write `chaos/oracles/bN.mjs`: a pure function
+  of the indexed event stream returning `verdict(id, key, {violations, liveness, livenessOk})`. Register it in
+  `chaos/check.mjs`. Assert only user vocabulary; prove it goes red by breaking the stub or observer, never src.
+- **CI:** `.github/workflows/chaos.yml` — Sunday 04:00 UTC + `workflow_dispatch` (inputs `seed`, `minutes`);
+  never on push/PR. Artifacts (`chaos/out/`) kept 30 days. A failed SCHEDULED run opens or comments on ONE open
+  issue labelled `chaos` (the operator closes it).

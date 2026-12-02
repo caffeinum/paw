@@ -1,0 +1,99 @@
+# The chaos suite (chaos/): paw as shipped, in docker, under seeded faults; oracles read only what a user or a
+# peer can observe. Weekly + on demand — never on push or pull_request. A scheduled failure opens (or comments
+# on) ONE issue labelled `chaos`; closing it is the operator's call. Dispatch runs never touch issues.
+name: chaos
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "u32 seed (empty = random; printed first and stored in the artifact)"
+        required: false
+        default: ""
+        type: string
+      minutes:
+        description: "chaos window in minutes (B8/B10 need 18+; settle adds up to 8)"
+        required: false
+        default: "20"
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: chaos
+  cancel-in-progress: false
+
+jobs:
+  chaos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the paw image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: chaos/Dockerfile.paw
+          tags: paw-chaos-paw:local
+          load: true
+          cache-from: type=gha,scope=chaos-paw
+          cache-to: type=gha,mode=max,scope=chaos-paw
+
+      - name: Build the observer image
+        uses: docker/build-push-action@v6
+        with:
+          context: chaos
+          file: chaos/Dockerfile.observer
+          tags: paw-chaos-observer:local
+          load: true
+          cache-from: type=gha,scope=chaos-observer
+          cache-to: type=gha,mode=max,scope=chaos-observer
+
+      - name: Run the chaos suite
+        env:
+          SEED: ${{ inputs.seed }}
+          MINUTES: ${{ inputs.minutes || '20' }}
+          CHAOS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node chaos/run.mjs --no-build --seed "$SEED" --minutes "$MINUTES" --rerun-on-fail
+
+      - name: Tear down
+        if: always()
+        run: |
+          for p in $(docker compose ls -a --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s||"[]"))if(p.Name.startsWith("chaos-"))console.log(p.Name)})'); do
+            docker compose -p "$p" -f chaos/compose.yml down -v --remove-orphans -t 3 || true
+          done
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-${{ github.run_id }}
+          path: chaos/out/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Open or update the chaos issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test -s chaos/out/report.md || echo "the chaos run failed before writing a report — see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > chaos/out/report.md
+          gh label create chaos --color B60205 --description "weekly chaos run failing" --force
+          n=$(gh issue list --label chaos --state open --limit 1 --json number -q '.[0].number')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body-file chaos/out/report.md
+          else
+            gh issue create --title "chaos: weekly run failing" --label chaos --body-file chaos/out/report.md
+          fi

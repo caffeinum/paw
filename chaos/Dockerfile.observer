@@ -1,0 +1,10 @@
+# The independent observer: @cotal-ai/core@0.110.0 from npm (locked), nothing from the paw repo but the
+# event-log writer. Build context: chaos/.
+FROM node:22.20.0-bookworm-slim
+WORKDIR /obs
+COPY observer/package.json observer/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY observer/observer.mjs ./
+COPY lib ./lib
+ENV COTAL_TELEMETRY_DISABLED=1
+CMD ["node", "observer.mjs"]

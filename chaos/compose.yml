@@ -1,0 +1,53 @@
+# The chaos stack. Brought up by chaos/run.mjs under a unique project name (`docker compose -p chaos-<run>`),
+# always torn down with `down -v --remove-orphans`. Every image is pinned; every service has a memory limit.
+# The mesh network is internal (no egress); toxiproxy alone also sits on `admin` so its API can be published
+# to the runner's loopback.
+services:
+  nats:
+    image: nats:2.14.7-alpine
+    command: ["-js", "-sd", "/data", "-p", "4222", "-m", "8222"]
+    volumes:
+      - natsdata:/data
+    mem_limit: ${CHAOS_NATS_MEM:-1g}
+    networks: [mesh]
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-config=/dev/null"]
+    ports:
+      - "127.0.0.1::8474"
+    mem_limit: 128m
+    networks: [mesh, admin]
+
+  paw-host:
+    image: ${CHAOS_PAW_IMAGE:-paw-chaos-paw:local}
+    build:
+      context: ..
+      dockerfile: chaos/Dockerfile.paw
+    cap_add: [NET_ADMIN]
+    mem_limit: ${CHAOS_PAW_MEM:-3g}
+    cpus: ${CHAOS_PAW_CPUS:-2.5}
+    hostname: paw-host
+    volumes:
+      - ${CHAOS_OUT:-./out}:/chaos/out
+      - ${CHAOS_OUT:-./out}/events:/chaos/events
+    networks: [mesh]
+
+  observer:
+    image: ${CHAOS_OBSERVER_IMAGE:-paw-chaos-observer:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.observer
+    mem_limit: 256m
+    volumes:
+      - ${CHAOS_OUT:-./out}:/chaos/out
+      - ${CHAOS_OUT:-./out}/events:/chaos/events
+    networks: [mesh]
+
+networks:
+  mesh:
+    internal: true
+  admin: {}
+
+volumes:
+  natsdata: {}
