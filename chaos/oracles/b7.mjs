@@ -21,13 +21,16 @@ export function b7(ix) {
     firstAck[c] = acked[0]?.t;
     if (!acked.length || acked[0].t > healed + BOUND) v.push({ rule: "1-canary-silent", msg: `${c} did not answer an observer probe within 6 min of the link coming back${acked.length ? ` (first answer after ${Math.round((acked[0].t - healed) / 1000)}s)` : ""}`, refs: [ref(drop)] });
   }
-  // (2) the next `paw dm c1` exits 0 and is received once within 6 min
-  const next = ix.clis.filter((c) => c.lane === "b7" && c.argv[0] === "dm" && c.start >= healed && c.end !== null).sort((a, b) => a.start - b.start)[0];
-  if (!next) v.push({ rule: "2-no-dm", msg: "no `paw dm c1` ran after the link came back", refs: [] });
+  // (2) the CLI works again on its own: the first `paw dm c1` started once c1 answers the observer again exits 0
+  // and is received once, all within 6 min of the link coming back. (A dm started before c1 is back on the mesh
+  // may honestly fail — B1 judges its wording; B7 judges recovery.)
+  const backAt = firstAck.c1;
+  const next = ix.clis.filter((c) => c.lane === "b7" && c.argv[0] === "dm" && backAt !== undefined && c.start >= backAt && c.end !== null).sort((a, b) => a.start - b.start)[0];
+  if (!next) v.push({ rule: "2-no-dm", msg: `no \`paw dm c1\` ran after c1 was back on the mesh${backAt === undefined ? " (it never answered)" : ""}`, refs: [] });
   else {
     const r = receipts(ix, next.nonce, (x) => x.space === "beta" && x.name === "c1");
-    if (next.exit !== 0) v.push({ rule: "2-dm-failed", msg: `the first \`paw dm c1\` after the link came back exited ${next.exit ?? next.signal}: ${JSON.stringify(next.stderr.trim().slice(-300))}`, refs: [ref(next)] });
-    else if (!r.all.length || r.all[0].t > healed + BOUND) v.push({ rule: "2-dm-not-received", msg: `the first \`paw dm c1\` after the link came back was not received within 6 min`, refs: [ref(next)] });
+    if (next.exit !== 0) v.push({ rule: "2-dm-failed", msg: `the first \`paw dm c1\` after c1 was back exited ${next.exit ?? next.signal}: ${JSON.stringify(next.stderr.trim().slice(-300))}`, refs: [ref(next)] });
+    else if (!r.all.length || r.all[0].t > healed + BOUND) v.push({ rule: "2-dm-not-received", msg: `the first \`paw dm c1\` after c1 was back was not received within 6 min of the link coming back`, refs: [ref(next)] });
     else if (r.first.length > 1) v.push({ rule: "2-dm-twice", msg: `it was received as ${r.first.length} messages`, refs: r.first.map(ref) });
   }
   // (3) nothing restarted: c1, c2, beta's manager and mailbox keep pid + start across the window

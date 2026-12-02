@@ -16,7 +16,7 @@ export function b10(ix) {
   for (const r of one.filter((r) => r.fromName !== "cron")) v.push({ rule: "1-sender", msg: `a cron fire reached ${r.name} as from "${r.fromName}", not "cron"`, refs: [ref(r)] });
   // (2) recurring: at most one catch-up after the pause; never two fires in one minute (outside a broker outage)
   const rec = ix.recv.filter((r) => r.space === "beta" && r.name === cron.recurring.agent && (r.text ?? "").includes(`CRON-R ${cron.recurring.tag}`) && fromCron(r)).sort((a, b) => a.t - b.t);
-  const outage = ix.faults.filter((f) => ["nats-down", "proxy-disable"].includes(f.fault) || (f.fault === "toxic" && f.params?.type === "timeout"));
+  const outage = ix.faults.filter((f) => ["nats-down", "proxy-disable", "iptables-drop", "stub-stop"].includes(f.fault) || (f.fault === "toxic" && f.params?.type === "timeout"));
   const nearOutage = (t) => outage.some((f) => t >= f.begin && t <= f.end + 3 * MIN);
   const byMinute = new Map();
   for (const r of rec) (byMinute.get(Math.floor(r.t / MIN)) ?? byMinute.set(Math.floor(r.t / MIN), []).get(Math.floor(r.t / MIN))).push(r);

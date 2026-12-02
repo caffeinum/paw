@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One command for the whole chaos run:
-//   node chaos/run.mjs [--seed N] [--duration 20m | --minutes 5] [--only B1,B4] [--profile ci|local]
+//   node chaos/run.mjs [--seed N] [--duration 30m | --minutes 5] [--only B1,B4] [--profile ci|local]
 //                      [--plan out/plan.json] [--out <dir>] [--no-build] [--keep] [--rerun-on-fail]
 // Seeds a plan (or re-executes a saved one), brings the compose stack up under a unique project name, sets up
 // the fleet, runs the workload + faults, collects the event log and artifacts, runs the oracles, prints a
@@ -40,7 +40,7 @@ if (flag("--plan")) {
 } else {
   const seedArg = flag("--seed");
   const seed = seedArg === undefined || seedArg === "" ? randomBytes(4).readUInt32BE(0) : Number(seedArg);
-  const dur = flag("--minutes") ? parseDuration(`${flag("--minutes")}m`) : parseDuration(flag("--duration") || "20m");
+  const dur = flag("--minutes") ? parseDuration(`${flag("--minutes")}m`) : parseDuration(flag("--duration") || "30m");
   const only = (flag("--only") ?? "")
     .split(",")
     .map((s) => s.trim())

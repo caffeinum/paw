@@ -4,7 +4,7 @@
 FROM node:22.20.0-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates git iptables iproute2 procps tini psmisc \
+      ca-certificates git iptables iproute2 procps tini psmisc ripgrep \
  && rm -rf /var/lib/apt/lists/*
 
 # pnpm from the packageManager pin, installed without running any package scripts.

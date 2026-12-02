@@ -64,7 +64,11 @@ function sampleRoster() {
 setInterval(sampleRoster, 2000);
 sampleRoster();
 
-const currentId = (space, name) => eps[space]?.getRoster().find((p) => p.card.name === name && p.card.kind === "agent")?.card.id;
+// the live instance: a restarted agent's old presence can linger on the roster as offline next to the new one
+const currentId = (space, name) => {
+  const mine = (eps[space]?.getRoster() ?? []).filter((p) => p.card.name === name && p.card.kind === "agent");
+  return (mine.filter((p) => p.status !== "offline").at(-1) ?? mine.at(-1))?.card.id;
+};
 const lastKnownId = (space, name) => seen[space]?.[name]?.at(-1);
 
 async function send(step, toId, via) {

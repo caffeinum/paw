@@ -146,8 +146,8 @@ pair; `vacuous` (the pair not met) is a FAIL, `not run` (filtered, or the window
 Run locally (OrbStack/docker; `--profile local` keeps the stack under ~2.2 GB):
 
 ```sh
-pnpm chaos -- --seed 123 --minutes 20 --profile local          # the whole suite (~32 min wall)
-pnpm chaos -- --seed 42 --minutes 14 --only B1,B2,B4,B6 --profile local   # a subset (~21 min wall)
+pnpm chaos -- --seed 123 --profile local                        # the whole suite (30m window, ~45 min wall)
+pnpm chaos -- --seed 42 --minutes 7 --only B4 --profile local   # one behaviour (~15 min wall)
 node chaos/run.mjs --check-only                                 # re-judge chaos/out without re-running
 ```
 
@@ -160,9 +160,18 @@ Every run prints its seed first and writes `chaos/out/` (gitignored): `plan.json
   front; nothing random at runtime). `node chaos/run.mjs --plan out/plan.json` re-executes a saved plan exactly.
   Wall-clock interleavings still vary: `--rerun-on-fail` re-executes the same plan once and labels each failed
   behaviour `reproduced` or `not reproduced (flaky)`.
-- **Durations:** B8 (hang watch: 10 calm misses over ≥10 min) and B10 (keeper pause + one-shot retry) need a
-  chaos window ≥18m; shorter runs report them `not run`. B7's 6-minute recovery bound keeps restarts (B5) and
+- **Durations:** the default window is **30m**, not the 20m first drafted: with B7's network-quiet window
+  (to 570s), the B10 broker outage (820-895s), both B5 restarts and B4's protected wake rounds exclusive, 20m (and
+  25m) left the B1 fault lane no room for every fault class (B1 then reads vacuous). B8 (hang watch: 10 calm misses over ≥10 min) and B10 (keeper
+  pause + one-shot retry) need a chaos window ≥18m; shorter runs report them `not run`. B7's 6-minute recovery bound keeps restarts (B5) and
   the chats' faults (B3) out of a short run that includes B7 — use `--only` for short runs of those.
+- **toxiproxy and SIGSTOP never overlap.** toxiproxy 2.12 adds/removes a toxic (or disables the proxy) only
+  after interrupting every link of the proxy, and the link of a SIGSTOPped client never drains, so one stopped
+  mailbox wedged the API for the rest of a run (a timeout toxic stuck in place, every later fault a 503). The
+  plan keeps every toxiproxy fault out of SIGSTOP windows (`toxi`/`sigstop` Timeline tags, +20s drain), alpha (the
+  space B8 freezes) dials nats directly, and B5's "mesh-mute" seats lose their MCP child to SIGKILL instead of
+  SIGSTOP (the claude process keeps running, off the mesh — the #71/#104 shape). A fault the harness can't
+  apply is a `fault.error` and fails the run as a harness error, never a paw verdict.
 - **Add a behaviour:** add its id to `BEHAVIOURS` in `chaos/plan.mjs`, schedule its stimulus/faults in
   `makePlan` (respect the `Timeline` exclusion tags: `net`, `restart`, `chat`), give the stub a knob only if the
   stimulus needs one (keyed by `space/name` in `plan.stubs`), and write `chaos/oracles/bN.mjs`: a pure function

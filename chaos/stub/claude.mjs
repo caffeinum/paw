@@ -427,7 +427,10 @@ async function runTurn(why) {
     if (ctx) await handleBlock(ctx, "hook");
     for (let i = 0; i < 20; i++) {
       const r = await callTool("cotal_inbox", {});
-      if (r.error || /^Inbox empty/.test(r.text) || /^No pull-only/.test(r.text)) break;
+      if (r.error || /^Inbox empty/.test(r.text) || /^No pull-only/.test(r.text)) {
+        if (r.error) log(`cotal_inbox error: ${r.text.slice(0, 300)}`);
+        break;
+      }
       const n = await handleBlock(r.text, "inbox");
       if (!n) break;
     }
@@ -451,6 +454,7 @@ async function runTurn(why) {
 
 async function handleBlock(text, via) {
   const items = parseItems(text);
+  log(`${via} block (${items.length} item(s)): ${JSON.stringify(text.slice(0, 600))}`);
   for (const it of items) {
     const nonce = nonceOf(it.text);
     emit("stub.recv", { space: SPACE, name: NAME, pid: process.pid, session, boot, via, mkind: it.kind, channel: it.channel, fromName: it.from, fromId: it.fromId, msgId: it.msgId, historical: it.historical, redelivery: it.redelivery, repeat: it.repeat, text: it.text.slice(0, 2000), nonce });
@@ -494,10 +498,12 @@ function armKnobs() {
     const at = start + knobs.meshMuteAt;
     if (Date.now() < at)
       setTimeout(() => {
+        // its MCP child dies (not SIGSTOP: a stopped client never drains its toxiproxy link, which blocks
+        // toxiproxy's API for every later fault); the claude process keeps running, off the mesh
         if (mcp && mcp.exitCode === null) {
           emit("stub.mute", { space: SPACE, name: NAME, pid: process.pid, mcpPid: mcp.pid, boot });
           mcpMuted = true;
-          process.kill(mcp.pid, "SIGSTOP");
+          process.kill(mcp.pid, "SIGKILL");
         }
       }, at - Date.now());
   }

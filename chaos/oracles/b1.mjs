@@ -3,7 +3,9 @@
 import { receipts, ref, verdict, within } from "./lib.mjs";
 
 const PHRASES = /mesh unreachable|stayed offline|NOT sent|present or known/;
-const LANES = new Set(["b1", "b5", "b7", "burst"]);
+// B1's own stimulus: the dm stream (+ forced dms in each fault window) and the B6 bursts' dms. The B5 bounce
+// dms and B7's dms to c1 are judged by B5 / B7, against their own guarantees.
+const LANES = new Set(["b1", "burst"]);
 const CLASSES = ["nats-down", "reset-bursts", "proxy-disable", "toxic-latency", "mailbox-kill"];
 
 export function b1(ix) {
@@ -45,10 +47,14 @@ export function b1(ix) {
     if (r.all.length > 2) v.push({ rule: "5-delivered-thrice", msg: `${c.nonce} was delivered ${r.all.length} times`, refs: r.all.map(ref) });
   }
   if (delivered && redeliveries / delivered > 0.02) v.push({ rule: "5-redelivery-rate", msg: `${redeliveries} same-message redeliveries over ${delivered} deliveries (> 2%)`, refs: [] });
+  // a never-seen name fails at once — when the mesh can answer; with the broker unreachable paw can't tell an
+  // unknown name from an absent one, and waiting out its budget then saying `mesh unreachable` is the honest no
   for (const c of unknown) {
     if (c.exit === 0) v.push({ rule: "4-unknown-succeeded", msg: `a dm to the never-seen name ${c.target?.[1]} exited 0`, refs: [ref(c)] });
-    else if (c.ms >= 5000) v.push({ rule: "4-unknown-slow", msg: `a dm to the never-seen name ${c.target?.[1]} took ${(c.ms / 1000).toFixed(1)}s (want < 5s)`, refs: [ref(c)] });
+    else if (!PHRASES.test(c.stderr)) v.push({ rule: "4-unknown-no-reason", msg: `a dm to the never-seen name ${c.target?.[1]} exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
+    else if (!/mesh unreachable/.test(c.stderr) && c.ms >= 5000) v.push({ rule: "4-unknown-slow", msg: `a dm to the never-seen name ${c.target?.[1]} took ${(c.ms / 1000).toFixed(1)}s (want < 5s)`, refs: [ref(c)] });
   }
+  const unknownAnswered = unknown.filter((c) => c.exit !== 0 && /present or known/.test(c.stderr)).length;
 
   // liveness
   const okDelivered = (c) => c.exit === 0 && receipts(ix, c.nonce, fromYou).all.length > 0;
@@ -58,8 +64,8 @@ export function b1(ix) {
   const waitedThroughRestart = known.some((c) => okDelivered(c) && faultsAt(c.start).some((f) => f.fault === "nats-down" && c.end > f.end) && receipts(ix, c.nonce, fromYou).first.length === 1);
   const gaveUpRefused = known.some((c) => c.exit !== 0 && /mesh unreachable/.test(c.stderr) && faultsAt(c.start).some((f) => f.fault === "proxy-disable"));
   const inFlightDuringFault = known.filter((c) => ix.faults.some((f) => c.start <= f.end && (c.end ?? c.start) >= f.begin)).length;
-  const liveness = { ...Object.fromEntries(CLASSES.map((k) => [`delivered-during-${k}`, perClass[k]])), waitedThroughBrokerRestart: waitedThroughRestart, gaveUpMeshUnreachable: gaveUpRefused, unknownNameRan: unknown.length > 0, inFlightDuringFaults: inFlightDuringFault, dms: known.length, delivered, redeliveries };
-  const livenessOk = CLASSES.every((k) => perClass[k]) && waitedThroughRestart && gaveUpRefused && unknown.length > 0 && inFlightDuringFault >= 20;
+  const liveness = { ...Object.fromEntries(CLASSES.map((k) => [`delivered-during-${k}`, perClass[k]])), waitedThroughBrokerRestart: waitedThroughRestart, gaveUpMeshUnreachable: gaveUpRefused, unknownNameRan: unknownAnswered, inFlightDuringFaults: inFlightDuringFault, dms: known.length, delivered, redeliveries };
+  const livenessOk = CLASSES.every((k) => perClass[k]) && waitedThroughRestart && gaveUpRefused && unknownAnswered > 0 && inFlightDuringFault >= 20;
   ev.push(...known.slice(0, 5).map(ref));
   return verdict("B1-dm-delivered-once-or-honest-no", "B1", { violations: v, liveness, livenessOk, evidence: ev });
 }

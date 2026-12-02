@@ -32,7 +32,7 @@ export function loadEvents(out) {
     lines.forEach((l, i) => {
       if (!l.trim()) return;
       try {
-        events.push({ ...JSON.parse(l), file: f, line: i + 1 });
+        events.push({ ...JSON.parse(l), _file: f, _line: i + 1 });
       } catch {
         // a writer SIGKILLed mid-line leaves one torn tail line; anything else is a broken log
         if (i < lines.length - 2) bad.push(`${f}:${i + 1}`);
@@ -40,7 +40,7 @@ export function loadEvents(out) {
     });
   }
   if (bad.length) throw new Error(`chaos check: unparseable event lines ${bad.slice(0, 5).join(", ")}`);
-  events.sort((a, b) => a.t - b.t || (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
+  events.sort((a, b) => a.t - b.t || (a._file < b._file ? -1 : a._file > b._file ? 1 : a._line - b._line));
   return events;
 }
 

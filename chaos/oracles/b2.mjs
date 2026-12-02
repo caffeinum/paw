@@ -64,7 +64,14 @@ export function b2(ix) {
     const ka = unreadOf(a).map((m) => `${m.from}|${m.ts}`).sort().join(",");
     const kb = unreadOf(b).map((m) => `${m.from}|${m.ts}`).sort().join(",");
     if (unreadOf(a).length) unreadSeen++;
-    if (!sentBetween(a.start, b.end) && ka !== kb && !ix.clis.some((c) => c.argv?.[0] === "inbox" && !c.argv.includes("--json") && c.start < b.end && (c.end ?? c.start) > a.start))
+    // a plain `paw inbox` or a `paw chat` (it shares the unread cursor) between the two may move it
+    const chatOpen = Object.values(ix.chat).some((evs) => {
+      const s0 = evs.find((e) => e.kind === "chat.start")?.t;
+      const s1 = evs.find((e) => e.kind === "chat.end")?.t ?? ix.endAt;
+      return s0 !== undefined && s0 < b.end && s1 > a.start;
+    });
+    const marker = ix.clis.some((c) => ((c.argv?.[0] === "inbox" && !c.argv.includes("--json")) || c.argv?.[0] === "chat") && c.start < b.end && (c.end ?? c.start) > a.start);
+    if (!sentBetween(a.start, b.end) && ka !== kb && !chatOpen && !marker)
       v.push({ rule: "2-json-moved-cursor", msg: `two back-to-back \`paw inbox --json\` (${p}) disagreed with no reply sent between them`, refs: [ref(a), ref(b)] });
   }
   const groups = new Map();

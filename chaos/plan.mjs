@@ -188,10 +188,11 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   }
 
   // ── B9: verbs naming beta while PAW_SPACE=alpha is frozen ──────────────────────────────────────────────
+  let b9End = 0;
   if (freeze && want("B9")) {
     status.B9 = "run";
     const t0 = freeze.from + 20 * S;
-    const span = Math.min(freeze.until - t0 - 20 * S, 6 * M);
+    const span = Math.min(freeze.until - t0 - 20 * S, 4 * M); // done before B5's first restart (~615s)
     const verbs = [
       () => ({ argv: ["dm", "twin#beta", `${nonce()} echo`], nonceFromArgv: 2, intent: "dm", target: ["beta", "twin"], space: "beta" }),
       () => ({ argv: ["restart", "twin", "--space", "beta"], intent: "restart", target: ["beta", "twin"], space: "beta", action: { intent: "restart", space: "beta", agent: "twin" } }),
@@ -204,7 +205,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     ];
     const n = 2;
     for (let round = 0; round < n; round++)
-      verbs.forEach((v, i) => step({ at: t0 + Math.floor((span / n) * round) + i * 12 * S + R.int(0, 4) * S, kind: "cli", lane: "b9", behaviour: "B9", timeoutMs: 150 * S, ...v() }));
+      verbs.forEach((v, i) => {
+        const s = step({ at: t0 + Math.floor((span / n) * round) + i * 12 * S + R.int(0, 4) * S, kind: "cli", lane: "b9", behaviour: "B9", timeoutMs: 150 * S, ...v() });
+        b9End = Math.max(b9End, s.at + 90 * S);
+      });
   } else if (!status.B9) notRun("B9", "filtered out");
 
   // ── beta chaos window ─────────────────────────────────────────────────────────────────────────────────
@@ -218,13 +222,16 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       { name: "r1", len: 3 * M, variant: "transient" },
       { name: "r2", len: 5 * M, variant: "failure" },
     ];
-    // the full run puts both restarts at the end of the beta window, leaving the lanes room before them
-    const anchors = full ? [D - 320 * S + R.int(0, 20) * S, D - 70 * S + R.int(0, 20) * S] : [chaosFrom + 20 * S, chaosFrom + 20 * S + 4 * M + 30 * S];
+    // the full run: r1 at the first slot past B7's quiet window and B9's beta verbs, clear of the B10 broker
+    // outage; r2 at the end of the beta window, running into the settle phase — the lanes get the middle
+    const anchors = full ? [Math.max(chaosFrom, b9End) + 45 * S + R.int(0, 10) * S, D - 40 * S + R.int(0, 10) * S] : [chaosFrom + 20 * S, chaosFrom + 20 * S + 4 * M + 30 * S];
     want2.forEach((r, i) => {
-      const at = anchors[i];
+      let at = anchors[i];
+      while (full && at + r.len <= D + settleBase && !(tl.clear(at - 40 * S, at + r.len, "restart") && tl.clear(at - 40 * S, at + r.len, "net"))) at += 5 * S;
       if (at + r.len > (full ? D + settleBase : chaosTo + settleBase) || !tl.clear(at - 40 * S, at + r.len, "restart")) return;
       restarts.push({ ...r, at });
       tl.add(r.name, at - 40 * S, at + r.len, ["chat", "restart", "net", "fault"]);
+      tl.add(`${r.name}-toxi`, at - 2 * S, at + (r.variant === "transient" ? 45 : 155) * S, ["toxi"]);
     });
     if (restarts.length < 2) {
       notRun("B5", "the chaos window can't fit both restart variants (transient + held failure)");
@@ -239,7 +246,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     obs({ at: r.at - 35 * S, op: "mark-id", space: "beta", target: "s1", label: `${r.name}-s1`, behaviour: "B5" });
     obs({ at: r.at - 34 * S, op: "probe", space: "beta", target: "s1", nonce: nonce(), behaviour: "B5", restart: r.name, phase: "before" });
     for (const a of running) obs({ at: r.at - 30 * S + running.indexOf(a) * 500, op: "probe", space: "beta", target: a, nonce: nonce(), text: null, recall: true, behaviour: "B5", restart: r.name, phase: "before" });
-    if (r.name === "r1") for (const m of muted) (stubs[`beta/${m}`] ??= {}).meshMuteAt = r.at - 20 * S; // presence lapses while the process runs
+    if (r.name === "r1") for (const m of muted) (stubs[`beta/${m}`] ??= {}).meshMuteAt = r.at - 20 * S; // its MCP child dies: presence lapses while the process runs
     const restartStep = step({ at: r.at, kind: "cli", lane: "b5", behaviour: "B5", argv: ["restart", "--full", "--space", "beta"], intent: "restart", space: "beta", action: { intent: "restart", space: "beta", agent: "*" }, timeoutMs: 6 * M, restart: r.name });
     if (r.variant === "transient") {
       hostFault({ at: r.at + 1 * S, fault: "toxic", toxic: { type: "latency", attributes: { latency: 5000, jitter: 0 } }, durationMs: 40 * S, behaviour: "B5" });
@@ -292,45 +299,54 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       ];
       let ft = c.at + 30 * S;
       for (const f of R.shuffle(faults)) {
-        if (tl.clear(ft, ft + f.durationMs, "net")) {
+        if (tl.clear(ft, ft + f.durationMs, "net") && tl.clear(ft - 2 * S, ft + f.durationMs + 5 * S, "sigstop")) {
           hostFault({ at: ft, ...f, behaviour: "B3" });
           tl.add(`chatfault-${ft}`, ft, ft + f.durationMs, ["fault"]);
+          tl.add(`chatfault-toxi-${ft}`, ft - 2 * S, ft + f.durationMs + 5 * S, ["toxi"]);
         }
         ft += f.durationMs + 20 * S;
       }
     });
   } else notRun("B3", "filtered out");
 
-  // B1/B2/B4/B6 fault lane: one of every class first (placed before B4, which schedules around it), then
-  // seeded repeats after B4, skipping exclusive windows
+  // B1/B2/B6 fault lane: one of every class, then seeded repeats, placed (first fit) after B4's rounds,
+  // skipping exclusive windows
   const lane = [];
-  let laneT = chaosFrom + 15 * S;
+  const laneFrom = chaosFrom + 15 * S;
+  // first fit: each fault takes the earliest slot clear of exclusive windows and of the other lane faults
+  // (a gap between them), so one long fault can't push every later class off the end of the window
   const placeLane = (queue) => {
     for (const c of queue) {
       const len = c.len();
-      let at = laneT;
+      const gap = (full ? R.int(15, 30) : R.int(10, 20)) * S;
+      let at = laneFrom;
       // network faults keep out of exclusive windows (restarts, chats, B7, protected wakes)
-      while (at + len < chaosTo && !tl.clear(at, at + len + 10 * S, "net")) at += 10 * S;
+      // toxiproxy 2.12 blocks its API (adding/removing a toxic, disabling the proxy) until every link of the
+      // proxy drains, and a SIGSTOPped client never drains: a toxiproxy fault and a SIGSTOP never overlap
+      const apart = () => (c.net && c.fault !== "nats-down" ? tl.clear(at - 2 * S, at + len + 5 * S, "sigstop") : c.sigstop ? tl.clear(at - 2 * S, at + len + 20 * S, "toxi") : true);
+      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart())) at += 5 * S;
       if (at + len >= chaosTo) continue;
       lane.push({ ...c, at, len });
       tl.add(`lane-${c.fault}-${at}`, at, at + len, c.net ? ["lane", "fault"] : ["lane"]);
-      laneT = at + len + (full ? R.int(25, 45) : R.int(10, 20)) * S;
+      if (c.net && c.fault !== "nats-down") tl.add(`lane-toxi-${at}`, at - 2 * S, at + len + 5 * S, ["toxi"]);
+      if (c.sigstop) tl.add(`lane-sigstop-${at}`, at - 2 * S, at + len + 20 * S, ["sigstop"]);
     }
   };
   let laneRepeats = [];
-  if (want("B1") || want("B2") || want("B4") || want("B6")) {
+  let laneFirst = [];
+  if (want("B1") || want("B2") || want("B6")) {
     const classes = R.shuffle([
       { fault: "nats-down", len: () => R.int(8, 16) * S, net: true }, // short: a dm's 20s wait outlasts it
       { fault: "reset-bursts", len: () => 20 * S, net: true, everyMs: 4 * S },
       { fault: "proxy-disable", len: () => 45 * S, net: true },
       { fault: "toxic-latency", len: () => 120 * S, net: true },
       { fault: "mailbox-kill", len: () => 15 * S },
-      { fault: "mailbox-stop", len: () => 30 * S },
+      { fault: "mailbox-stop", len: () => 30 * S, sigstop: true },
     ]);
     // B2's dead-mailbox window hangs off the first mailbox kill: it goes first, so a short run still has one
     classes.sort((a, b) => (b.fault === "mailbox-kill") - (a.fault === "mailbox-kill"));
-    laneRepeats = R.shuffle([...classes.map((c) => (c.fault === "nats-down" ? { ...c, len: () => R.int(10, 45) * S } : c)), { fault: "partition", len: () => R.int(30, 90) * S, net: true }, { fault: "stub-stop", len: () => 90 * S }, { fault: "toxic-latency4", len: () => 40 * S, net: true }]);
-    placeLane(classes);
+    laneRepeats = R.shuffle([...classes.map((c) => (c.fault === "nats-down" ? { ...c, len: () => R.int(10, 45) * S } : c)), { fault: "partition", len: () => R.int(30, 90) * S, net: true }, { fault: "stub-stop", len: () => 90 * S, sigstop: true }, { fault: "toxic-latency4", len: () => 40 * S, net: true }]);
+    laneFirst = classes;
   }
 
   // B4: wake rounds (stop / crash / sleep → DMs within 0-30s + observer by name). The four failing boot variants
@@ -357,11 +373,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const clearOfRestarts = (t, hold) => !restarts.some((r) => t + hold > r.at - 40 * S && t - 10 * S < r.at + r.len);
     const freeAt = Object.fromEntries(pool.map((a) => [a, 0]));
     const rounds = [];
-    let t = full && b7 ? b7.dropUntil + 40 * S : chaosFrom + 40 * S;
+    // after B7's DROP every beta seat (not just the canaries) is reconnecting for ~1-2 min: wakes start once it settled
+    let t = full && b7 ? b7.dropUntil + 150 * S : chaosFrom + 40 * S;
     for (let k = 0; k < trials.length && t < chaosTo - 90 * S; ) {
       const tr = trials[k];
       const a = pool.find((x) => freeAt[x] <= t);
-      const ok = a && clearOfRestarts(t, holdOf(tr)) && tl.clear(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || tl.clear(t, t + 60 * S, "net"));
+      const ok = a && clearOfRestarts(t, holdOf(tr)) && tl.clear(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || tl.clear(t, t + 60 * S, "net")) && (tr.fault !== "latency" || tl.clear(t - 1 * S, t + 46 * S, "sigstop"));
       if (!ok) {
         t += 10 * S;
         continue;
@@ -372,6 +389,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       if (tr.fault === "nats-restart") hostFault({ at: t + 6 * S, fault: "nats-down", downMs: 10 * S, behaviour: "B4" });
       if (tr.fault === "latency") hostFault({ at: t + 1 * S, fault: "toxic", toxic: { type: "latency", attributes: { latency: 2500, jitter: 500 } }, durationMs: 40 * S, behaviour: "B4" });
       if (tr.fault) tl.add(`b4f-${k}`, t, t + 60 * S, ["net", "fault"]);
+      if (tr.fault === "latency") tl.add(`b4f-toxi-${k}`, t - 1 * S, t + 46 * S, ["toxi"]);
       k++;
       t += R.int(38, 45) * S;
     }
@@ -397,7 +415,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     setup.wakeRounds = rounds;
   } else notRun("B4", "filtered out");
 
-  // the lane's repeats fill what B4 left
+  // the lane (first fit) takes what B4's protected rounds left: one of every class, then the repeats
+  placeLane(laneFirst);
   placeLane(laneRepeats);
   for (const f of lane) {
     if (f.fault === "nats-down") hostFault({ at: f.at, fault: "nats-down", downMs: f.len, behaviour: "B1" });

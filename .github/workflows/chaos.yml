@@ -14,9 +14,9 @@ on:
         default: ""
         type: string
       minutes:
-        description: "chaos window in minutes (B8/B10 need 18+; settle adds up to 8)"
+        description: "chaos window in minutes (30 fits every lane; B8/B10 need 18+; settle adds up to 8)"
         required: false
-        default: "20"
+        default: "30"
         type: string
 
 permissions:
@@ -30,7 +30,8 @@ concurrency:
 jobs:
   chaos:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # build (~8) + one run (30 + setup + settle ≈ 41) + the same-plan rerun a failure triggers (≈ 41)
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
 
@@ -63,7 +64,7 @@ jobs:
       - name: Run the chaos suite
         env:
           SEED: ${{ inputs.seed }}
-          MINUTES: ${{ inputs.minutes || '20' }}
+          MINUTES: ${{ inputs.minutes || '30' }}
           CHAOS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: node chaos/run.mjs --no-build --seed "$SEED" --minutes "$MINUTES" --rerun-on-fail
 
