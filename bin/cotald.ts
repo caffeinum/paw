@@ -74,11 +74,16 @@ async function supervise(argv: string[]): Promise<void> {
   const seatCap = parseSeatCapFlag("--seat-cap", flag("--seat-cap"));
   if (!(await isReachable(server))) throw new Error(`cotald: can't reach NATS at ${server} — run \`cotal up\` first`);
   // Before the manager loads any persona, THIS space only: cotal 0.192 refuses a `cwd:` agent file
-  // (src/persona-cwd-gate.ts). A file paw can't move, or a space an older daemon still reads, is logged
-  // and refused per agent (readCwd, unlessRefused in scans) — the manager itself still serves the rest.
-  const pass = migratePersonaCwd(pawHome(), { only: space });
-  reportPersonaCwd(pass, (line) => console.error(line));
-  if (pass.held.length) console.error(heldMessage(pass.held));
+  // (src/persona-cwd-gate.ts). A file paw can't move, a space an older daemon still reads, or a pass that
+  // can't read the process table is logged, and each agent left on `cwd:` is refused alone (readCwd,
+  // unlessRefused in scans) — never the manager. ensureManagerUp already replaced the space's own old mailbox.
+  try {
+    const pass = migratePersonaCwd(pawHome(), { only: space });
+    reportPersonaCwd(pass, (line) => console.error(line));
+    if (pass.held.length) console.error(heldMessage(pass.held));
+  } catch (e) {
+    console.error(`cotald: the \`cwd:\` → \`pawCwd:\` pass failed — agents still on \`cwd:\` stay refused: ${(e as Error).message}`);
+  }
 
   const mgr = new Manager({ space, servers: server, runtime, installedExtensions: false, ...(seatCap !== undefined ? { seatCap } : {}) });
   await mgr.start();

@@ -50,6 +50,8 @@ import { ACP_AGENT } from "./acp-agent.ts";
 import { resolveAcpHost } from "./acp-host.ts";
 import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime, unlessRefused } from "./session.ts";
 import { PERSONA_CWD_KEY, personaLockPath } from "./persona-cwd.ts";
+import { assertNotHeld } from "./persona-cwd-gate.ts";
+import { pawHome } from "./chat-lookup.ts";
 import { assertSandboxable, assertSandboxHostReady, sandboxSpawnFields } from "./sandbox.ts";
 import { assertSandboxKitReady } from "./sandbox-kit.ts";
 import { defaultTmuxEnv, managerLogPath, readRuntimeMarker } from "./lifecycle.ts";
@@ -230,6 +232,7 @@ export function agentNamesForFolder(space: string, canonical: string): string[] 
  *  A missing persona is created with an EMPTY body — a registered-but-unborn agent; `ensurePersonaFile`
  *  gives it a pin and a body at its first spawn. */
 export function setPersonaKeys(space: string, name: string, keys: Record<string, string | undefined>): void {
+  if (keys[PERSONA_CWD_KEY] !== undefined) assertNotHeld(pawHome(), space);
   // Under the space's persona lock: the `cwd:` → `pawCwd:` pass (src/persona-cwd.ts) rewrites in place too.
   withFileLock(personaLockPath(spaceDir(space)), () => writePersonaKeys(space, name, keys));
 }

@@ -3,9 +3,9 @@
  * daemon that reads that space's personas runs code from before pawCwd. Such a daemon (a manager, a
  * mailbox, `paw web`) reads only `cwd:`, so a migrated persona is an orphan to it — revive skips the
  * agent, a handoff answers "has no folder", addressing hands the name out again — and its registration
- * paths write a fresh `cwd:` line back. So a space with one is HELD: left as it is, and every paw verb
- * that acts on THAT space but the ones that end the mix (release, restart, doctor, help) and the daemons
- * (mailbox, web, global) refuses, naming the daemons.
+ * paths write a fresh `cwd:` line back. So a space with one is HELD: left as it is, and paw refuses to
+ * write a `pawCwd:` there (a new folder registration, a move, a relocate, a teleport), naming the daemons.
+ * Reads and messages go on; readCwd refuses each legacy agent on its own.
  *
  * A daemon's code root is the path before its `bin/cotald.ts supervise` / `bin/paw.ts mailbox|web`;
  * it predates pawCwd when that root has no src/persona-cwd.ts (a release gone from disk counts too), or
@@ -153,16 +153,32 @@ export function migratePersonaCwd(pawHome: string, opts: { only?: string; listin
   return pass;
 }
 
+/** `space`'s hold now: its personas left on `cwd:` and every legacy daemon that reads them; undefined = not held. */
+export function holdOn(pawHome: string, space: string, listing: () => string = processListing, probe: ProcessProbe = PS_PROBE): HeldSpace | undefined {
+  const dir = spaceDirs(pawHome).get(space);
+  const files = dir ? legacyCwdFiles(dir) : [];
+  if (!files.length) return undefined;
+  const blockers = blockersOf(space, legacyCwdDaemons(listing(), pawHome, probe));
+  return blockers.length ? { space, files, blockers } : undefined;
+}
+
 /**
  * What would still hold `space` after a restart replaces its own manager and mailbox: the legacy `paw web`
  * daemons that read it, when the space has personas left to migrate. Empty = the restart can migrate.
  */
 export function restartHolders(pawHome: string, space: string, listing: () => string = processListing, probe: ProcessProbe = PS_PROBE): HeldSpace | undefined {
-  const dir = spaceDirs(pawHome).get(space);
-  const files = dir ? legacyCwdFiles(dir) : [];
-  if (!files.length) return undefined;
-  const blockers = blockersOf(space, legacyCwdDaemons(listing(), pawHome, probe)).filter((d) => d.kind === "web");
-  return blockers.length ? { space, files, blockers } : undefined;
+  const held = holdOn(pawHome, space, listing, probe);
+  const blockers = held?.blockers.filter((d) => d.kind === "web") ?? [];
+  return held && blockers.length ? { ...held, blockers } : undefined;
+}
+
+/** A write of `pawCwd:` into a held space: the legacy daemons there would see that agent as folderless. */
+export class HeldSpaceError extends Error {}
+
+/** Refuse to register a folder (`pawCwd:`) in a held space. Reads, messages and other persona keys go on. */
+export function assertNotHeld(pawHome: string, space: string): void {
+  const held = holdOn(pawHome, space);
+  if (held) throw new HeldSpaceError(`paw: won't register a folder in space ${space} yet\n${heldMessage([held])}`);
 }
 
 /** How to end one legacy daemon. */

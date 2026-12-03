@@ -226,8 +226,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   flat scalar stays in `AgentDef.meta`). paw rewrites a space's legacy `cwd:` (live, archived, replaced-by-teleport, moved-to-*)
   only once no daemon from before pawCwd (manager/mailbox/`paw web` whose root lacks src/persona-cwd.ts, or that started before the file appeared — a checkout's
   `paw web` across a pull) reads it: `paw restart`
-  between stopping and starting manager+mailbox, cotald `supervise` (own space), bin/paw.ts (every space; a held one makes a verb
-  acting on THAT space exit 1 naming the pids + fix — never release/restart/doctor/help or the mailbox/web/global daemons). Only
+  between stopping and starting manager+mailbox, cotald `supervise` (own space), bin/paw.ts (every space), and a fresh manager start beside
+  the space's own old mailbox (the only holder → stopped, migrated first). A held space refuses only `pawCwd:` writes
+  (`setPersonaKeys` → `assertNotHeld`; `move`/`relocate`/`teleport` exit 1 while any space is held); reads and messages run.
+  supervise's pass never throws (logged); the keeper runs cron/github/other spaces whatever global does (held → logged). Only
   daemons of this PAW_HOME hold (`--home`, else env via `ps -E`; unreadable throws). Key name only, idempotent, under `spaces/<s>/personas.lock`
   (also held by `setPersonaKeys`). An ambiguous file is named every run + doctor `personas.cwd`, blocks nothing else; `readCwd`
   throws `LegacyCwdError` for that agent and roster scans skip it loudly (`unlessRefused`, once per process). NO reverse rewrite. `check:persona-cwd`; check-doctor A1 `DECLARED_RESTART`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)

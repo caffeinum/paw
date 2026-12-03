@@ -39,11 +39,16 @@ now `pawCwd:`; 0.110 tolerates it (meta sweep), so the rename ships before the b
     ones. Refused before anything stops if an old `paw web` (with this `--space` or none) would still read it — a restart
     doesn't replace it.
   - `cotald supervise` and bin/paw.ts (every verb, and the mailbox/web daemons it starts): supervise only its own space;
-    the CLI every space nobody old reads. A held space makes a verb that acts on IT (its `--space`/`#space`, else the
-    default) exit 1, naming each old pid and the command that ends it (`paw release && paw restart --full --space <s>`,
-    or the web job's kickstart); `release`/`restart`/`doctor`/`help` and the daemons `mailbox`/`web`/`global` always run
-    (a restart's new beacon must come up while another space is still held). So pulling main under a live fleet
-    rewrites nothing; `paw release && paw restart` per space does it.
+    the CLI every space nobody old reads. supervise logs a pass that fails (ps unreadable, an unreadable daemon
+    environment) and serves on; readCwd refuses each agent left on `cwd:`. A held space refuses only writes of
+    `pawCwd:`: `setPersonaKeys` (every folder registration) throws `HeldSpaceError` naming each old pid and the command
+    that ends it (`paw release && paw restart --full --space <s>`, or the web job's kickstart), and `move`/`relocate`/
+    `teleport`, which write whole persona files, exit 1 while any space is held. Reads, `dm`, `status`, `chat` and the
+    rest run, so the fleet's own `paw` calls keep working between `paw release` and `paw restart`. The keeper treats
+    a held `global` as logged and still runs cron, the GitHub relay and the other spaces' sweeps. So pulling main under
+    a live fleet rewrites nothing; `paw release && paw restart` per space does it.
+  - A fresh manager start (a crash, then any ensure) beside the space's own mailbox from before pawCwd, when that
+    mailbox is the only holder: ensureManagerUp stops it, migrates the space, then ensure() starts the current mailbox.
   - Only a daemon of THIS PAW_HOME holds: its `--home`, else `PAW_HOME` from its environment (`ps -E`; none = `~/.paw`),
     so a throwaway test home's old manager never holds the live one; an environment that can't be read throws.
   - Only the key name changes (value, CRLF, other lines, body byte-for-byte; mode kept; atomic rename); idempotent;

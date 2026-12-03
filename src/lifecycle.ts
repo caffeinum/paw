@@ -101,7 +101,7 @@ import { resolveSpace } from "./space.ts";
 import { PS_ENV } from "./ps-env.ts";
 import { mailboxOwnerHome, managerOwnerHome, sameHome } from "./daemon-home.ts";
 export { mailboxOwnerHome, managerOwnerHome, sameHome };
-import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "./persona-cwd-gate.ts";
+import { heldMessage, holdOn, migratePersonaCwd, reportPersonaCwd } from "./persona-cwd-gate.ts";
 import { resolveSeatCap, seatCapArgs, seatCapOfCommands, seatCapText, MAX_SEATS_ENV } from "./seat-cap.ts";
 export { resolveSpace };
 
@@ -1907,6 +1907,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
 
   if (previous === undefined) {
     // A fresh start (nothing to roll back to): a broker stall is retried, anything else fails loud now.
+    await replaceLegacyMailbox(space);
     const logPath = managerLogPath(space);
     const r = await startWithRetry({
       attempt: async () => {
@@ -2274,6 +2275,24 @@ function migrateBeforeStart(space: string): void {
     if (pass.held.length) console.error(heldMessage(pass.held));
   } catch (e) {
     console.error(`paw: the restart's \`cwd:\` → \`pawCwd:\` pass failed — ${(e as Error).message}`);
+  }
+}
+
+/**
+ * A fresh manager start (a crash, then any ensure) beside the space's own mailbox from before pawCwd: that
+ * mailbox alone would hold the space, the new supervise would skip the pass and readCwd would refuse every
+ * agent, leaving the space empty. So when it is the only holder, it is stopped (ensure() starts the current
+ * one right after) and the personas move first, as in a restart. A `paw web` or another holder is left alone.
+ */
+async function replaceLegacyMailbox(space: string): Promise<void> {
+  try {
+    const held = holdOn(pawHomeDir(), space);
+    if (!held || !held.blockers.every((d) => d.kind === "mailbox" && d.space === space)) return;
+    console.error(`paw: space ${space}'s mailbox (pid ${held.blockers.map((d) => d.pid).join(", ")}) predates \`pawCwd:\` — replacing it before the manager starts`);
+    await stopMailbox(space);
+    migrateBeforeStart(space);
+  } catch (e) {
+    console.error(`paw: couldn't replace space ${space}'s mailbox from before \`pawCwd:\` — ${(e as Error).message}`);
   }
 }
 
