@@ -44,7 +44,7 @@ const tui = {
   confirmBefore: [{ prompt: "❯ No, exit\nYes, I trust this folder", key: "Down" as const }],
   confirmReady: ["? for shortcuts"],
   confirmBlockers: [{ prompt: "Choose the text style", reason: "first-run setup" }],
-  control: { path: "/c", token: "t" },
+  control: { path: "/c", token: "t", version: 1 },
 };
 const hl = headlessLaunch(tui, "/d/a");
 ok("command is /bin/sh -c HEADLESS_SH", hl.command === "/bin/sh" && hl.args[0] === "-c" && hl.args[1] === HEADLESS_SH);

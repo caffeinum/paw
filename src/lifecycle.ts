@@ -1042,6 +1042,8 @@ async function ensureRemoteMesh(space: string, server: string): Promise<void> {
       `paw: the mesh ${space} at ${server} rejected our credentials — the signer under ${rec.root} is not this mesh's account signer (re-run \`cotal auth signer --out …\` — \`cotal mint --signer\` before cotal 0.100 — on the box and copy it again)`,
     );
   if (r.reason === "stale-auth") throw new Error(`paw: the mesh ${space} at ${server} read our credentials as expired — check this machine's clock`);
+  if (r.reason === "tls-unsupported")
+    throw new Error(`paw: the mesh ${space} at ${server} answered without TLS — a remote space is dialed with TLS required; point \`paw mesh add ${space} --force …\` at the broker's TLS listener`);
   const trace = await diagnoseConnect(server);
   const v = connectVerdict(r.reason, trace);
   const { host, port } = serverHostPort(server);

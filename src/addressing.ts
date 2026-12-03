@@ -27,7 +27,7 @@ import {
   type Identity,
 } from "@cotal-ai/core";
 // auth-path helpers moved to @cotal-ai/workspace in cotal v0.8 (#120).
-import { authDir, loadSpaceAuth } from "@cotal-ai/workspace";
+import { authDir, isTrustedProject, loadSpaceAuth } from "@cotal-ai/workspace";
 import { pawCotalRoot } from "./cotal-root.ts";
 import { confineAndTrustCwd, confineCwdOnly, isFolderTrusted, pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { readForeground } from "./foreground.ts";
@@ -256,7 +256,7 @@ function writePersonaKeys(space: string, name: string, keys: Record<string, stri
  *  left out of an absent selection and added for an agent its `mcpOptIn:` names. */
 function claudeShareSelection(space: string, name: string, config: string): string[] | undefined {
   const root = pawCotalRoot(space);
-  const connector = loadCotalConfig(root).connectors?.claude;
+  const connector = loadCotalConfig(root, isTrustedProject).connectors?.claude;
   return shareSelection({
     declared: Object.keys(connector?.mcpServers ?? {}),
     optIn: readOptIn(connector, `cotal config (${spaceConfigPath(root)} over the operator file) connectors.claude.`),

@@ -195,8 +195,8 @@ assert(readShareTools(join(process.env.PAW_HOME!, "gone.md")) === undefined, "a 
   mkdirSync(join(process.env.XDG_CONFIG_HOME, "cotal"), { recursive: true });
   writeFileSync(join(process.env.XDG_CONFIG_HOME, "cotal", "config.json"), JSON.stringify(marked));
   const root = join(process.env.PAW_HOME!, "root");
-  assert(JSON.stringify(readOptIn(loadCotalConfig(root).connectors?.claude, "merged")) === '["secret"]', "the mark survives cotal's merge of operator + space config (what the spawn site reads)");
-  assert(Object.keys(connectorServers(loadCotalConfig(root), "claude", undefined)).includes("secret"), "…and cotal itself still shares it with an ABSENT selection — which is why paw must always send a list");
+  assert(JSON.stringify(readOptIn(loadCotalConfig(root, () => false).connectors?.claude, "merged")) === '["secret"]', "the mark survives cotal's merge of operator + space config (what the spawn site reads)");
+  assert(Object.keys(connectorServers(loadCotalConfig(root, () => false), "claude", undefined)).includes("secret"), "…and cotal itself still shares it with an ABSENT selection — which is why paw must always send a list");
   delete process.env.XDG_CONFIG_HOME;
   assert(throws(() => readOptIn({ [OPT_IN_KEY]: "secret" }, "x")), "a malformed mark (a string, not a list) fails loud — reading it as none would share it with everyone");
   assert(throws(() => readOptIn({ [OPT_IN_KEY]: [""] }, "x")), "an empty name in the mark fails loud");
