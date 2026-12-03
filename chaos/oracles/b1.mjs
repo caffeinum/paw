@@ -1,8 +1,9 @@
-// B1 — a `paw dm` that exits 0 reaches its agent exactly once; one that exits non-zero says why in the user's
-// words and is never delivered afterwards; an unknown name fails at once.
-import { receipts, ref, verdict, within } from "./lib.mjs";
+// B1 — a `paw dm` that exits 0 reaches its agent exactly once (lib.notOnce: one message, at most one marked
+// re-delivery, and fewer than 2% re-deliveries over the run); one that exits non-zero says why in the user's words
+// (vocab.mjs) and is never delivered afterwards; an unknown name fails at once.
+import { notOnce, receipts, ref, verdict, within } from "./lib.mjs";
+import { refusalReason, unknownNameRefusal } from "./vocab.mjs";
 
-const PHRASES = /mesh unreachable|stayed offline|NOT sent|present or known|isn't answering/;
 // B1's own stimulus: the dm stream (+ forced dms in each fault window) and the B6 bursts' dms. The B5 bounce
 // dms and B7's dms to c1 are judged by B5 / B7, against their own guarantees.
 const LANES = new Set(["b1", "b1cut", "burst"]);
@@ -20,53 +21,55 @@ export function b1(ix) {
   let delivered = 0;
   let redeliveries = 0;
 
-  // (2) no nonce ever under two distinct messages — over EVERY dm from "you", any lane
+  // (2) no nonce ever under two distinct messages (or past the bounded re-delivery) — over EVERY dm from "you", any lane
   const seenNonces = new Set(ix.recv.filter((r) => r.nonce && fromYou(r)).map((r) => r.nonce));
   for (const n of seenNonces) {
     const r = receipts(ix, n, fromYou);
-    if (r.first.length > 1) v.push({ rule: "2-two-messages", msg: `nonce ${n} was received as ${r.first.length} distinct messages (paw's one-msg-id dedup broke)`, refs: r.first.map(ref) });
+    const bad = notOnce(r);
+    if (bad) v.push({ rule: "2-not-once", msg: `nonce ${n} was received as ${bad}`, refs: r.live.map(ref) });
   }
 
   for (const c of known) {
     const r = receipts(ix, c.nonce, fromYou);
     if (c.exit === 0) {
-      if (r.first.length === 0 && r.all.length === 0) v.push({ rule: "1-lost", msg: `\`paw ${c.argv.join(" ")}\` exited 0 but ${c.nonce} never reached ${c.target?.join("/")}`, refs: [ref(c)] });
+      if (r.live.length === 0) v.push({ rule: "1-lost", msg: `\`paw ${c.argv.join(" ")}\` exited 0 but ${c.nonce} never reached ${c.target?.join("/")}`, refs: [ref(c)] });
       else {
         delivered++;
-        const deadline = Math.max(c.end, ix.lastFaultEnd) + 120_000;
-        if (r.all[0].t > deadline) v.push({ rule: "1-late", msg: `${c.nonce} arrived ${Math.round((r.all[0].t - c.end) / 1000)}s after the dm, past 120s after the last fault cleared`, refs: [ref(c), ref(r.all[0])] });
+        // late = more than 120s after the dm ended AND after every fault that overlapped the dm cleared
+        const overlapping = ix.faults.filter((f) => f.begin <= c.end && f.end >= c.start);
+        const deadline = Math.max(c.end, ...overlapping.map((f) => f.end)) + 120_000;
+        if (r.all[0].t > deadline) v.push({ rule: "1-late", msg: `${c.nonce} arrived ${Math.round((r.all[0].t - c.end) / 1000)}s after the dm, past 120s after the faults it overlapped cleared`, refs: [ref(c), ref(r.all[0])] });
         const wrong = r.all.filter((x) => c.target && (x.space !== c.target[0] || x.name !== c.target[1]));
         if (wrong.length) v.push({ rule: "1-wrong-agent", msg: `${c.nonce} for ${c.target.join("/")} reached ${wrong.map((x) => `${x.space}/${x.name}`).join(",")}`, refs: wrong.map(ref) });
       }
     } else {
-      if (!PHRASES.test(c.stderr)) v.push({ rule: "3-no-reason", msg: `\`paw ${c.argv.join(" ")}\` exited ${c.exit ?? c.signal} without saying why in the user's words: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
+      if (!refusalReason(c.stderr, c.target?.[1])) v.push({ rule: "3-no-reason", msg: `\`paw ${c.argv.join(" ")}\` exited ${c.exit ?? c.signal} without saying why in the user's words: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
       if (r.all.length) v.push({ rule: "3-said-failed-but-delivered", msg: `\`paw dm\` said ${c.nonce} failed (exit ${c.exit}) but ${r.all[0].space}/${r.all[0].name} received it`, refs: [ref(c), ...r.all.map(ref)] });
       if (c.waitFor === 25 && !c.killed && (c.ms < 25_000 || c.ms > 40_000)) v.push({ rule: "4-budget", msg: `a --wait-for 25 dm gave up after ${(c.ms / 1000).toFixed(1)}s (want 25-40s)`, refs: [ref(c)] });
     }
     redeliveries += r.again.length;
-    if (r.all.length > 2) v.push({ rule: "5-delivered-thrice", msg: `${c.nonce} was delivered ${r.all.length} times`, refs: r.all.map(ref) });
   }
   if (delivered && redeliveries / delivered > 0.02) v.push({ rule: "5-redelivery-rate", msg: `${redeliveries} same-message redeliveries over ${delivered} deliveries (> 2%)`, refs: [] });
   // a never-seen name fails at once — when the mesh can answer; with the broker unreachable paw can't tell an
   // unknown name from an absent one, and waiting out its budget then saying `mesh unreachable` is the honest no
   for (const c of unknown) {
     if (c.exit === 0) v.push({ rule: "4-unknown-succeeded", msg: `a dm to the never-seen name ${c.target?.[1]} exited 0`, refs: [ref(c)] });
-    else if (!PHRASES.test(c.stderr)) v.push({ rule: "4-unknown-no-reason", msg: `a dm to the never-seen name ${c.target?.[1]} exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
+    else if (!refusalReason(c.stderr, c.target?.[1])) v.push({ rule: "4-unknown-no-reason", msg: `a dm to the never-seen name ${c.target?.[1]} exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
     else if (!/mesh unreachable/.test(c.stderr) && c.ms >= 5000) v.push({ rule: "4-unknown-slow", msg: `a dm to the never-seen name ${c.target?.[1]} took ${(c.ms / 1000).toFixed(1)}s (want < 5s)`, refs: [ref(c)] });
   }
-  const unknownAnswered = unknown.filter((c) => c.exit !== 0 && /present or known/.test(c.stderr)).length;
+  const unknownAnswered = unknown.filter((c) => c.exit !== 0 && unknownNameRefusal(c.stderr, c.target?.[1])).length;
 
   // liveness
   const okDelivered = (c) => c.exit === 0 && receipts(ix, c.nonce, fromYou).all.length > 0;
   const perClass = {};
   for (const cls of CLASSES) perClass[cls] = known.some((c) => okDelivered(c) && faultsAt(c.start).some((f) => classOf(f) === cls));
   // a dm started while the broker was down, still running when it came back, then delivered exactly once
-  const waitedThroughRestart = known.some((c) => okDelivered(c) && faultsAt(c.start).some((f) => f.fault === "nats-down" && c.end > f.end) && receipts(ix, c.nonce, fromYou).first.length === 1);
+  const waitedThroughRestart = known.some((c) => okDelivered(c) && faultsAt(c.start).some((f) => f.fault === "nats-down" && c.end > f.end) && !notOnce(receipts(ix, c.nonce, fromYou)));
   // the dm's own link died under it (its publish black-holed, then the socket reset): the dm was still running when
   // the link came back, exited 0 and its agent got it exactly once
   const cuts = ix.faults.filter((f) => f.fault === "link-cut" && f.end !== null);
   const linkCrossed = known.filter((c) => c.forced === "link-cut" && cuts.some((f) => f.params.dmStep === c.step && c.start < f.begin && c.end > f.end));
-  const linkDelivered = linkCrossed.filter((c) => okDelivered(c) && receipts(ix, c.nonce, fromYou).first.length === 1).length;
+  const linkDelivered = linkCrossed.filter((c) => okDelivered(c) && !notOnce(receipts(ix, c.nonce, fromYou))).length;
   const gaveUpRefused = known.some((c) => c.exit !== 0 && /mesh unreachable/.test(c.stderr) && faultsAt(c.start).some((f) => f.fault === "proxy-disable"));
   const inFlightDuringFault = known.filter((c) => ix.faults.some((f) => c.start <= f.end && (c.end ?? c.start) >= f.begin)).length;
   const liveness = { ...Object.fromEntries(CLASSES.map((k) => [`delivered-during-${k}`, perClass[k]])), linkCutCrossedAndDelivered: linkDelivered, linkCutCrossed: linkCrossed.length, waitedThroughBrokerRestart: waitedThroughRestart, gaveUpMeshUnreachable: gaveUpRefused, unknownNameRan: unknownAnswered, inFlightDuringFaults: inFlightDuringFault, dms: known.length, delivered, redeliveries };

@@ -146,6 +146,13 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     for (let t = dropAt + 10 * S; t < b7.dropUntil; t += 10 * S) step({ at: t, kind: "ss", behaviour: "B7" });
     for (let t = Math.max(10 * S, dropAt - 60 * S); t < b7.recoverBy; t += 10 * S) for (const c of canaries) obs({ at: t, op: "probe", space: "beta", target: c, nonce: nonce(), behaviour: "B7" });
     for (let t = Math.max(15 * S, dropAt - 60 * S); t < b7.recoverBy; t += 30 * S) step({ at: t, kind: "cli", lane: "b7", behaviour: "B7", argv: ["dm", "c1", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "c1"] });
+    // every other agent works again too (not only the canaries whose old flows stay dead), and a reply sent after
+    // the heal reaches `paw inbox` (the mailbox / "you" side of the path)
+    const others = beta.filter((n) => ["s1", "s2", "s3", "s4", "s5", "s6", "twin", "solo"].includes(n));
+    for (let t = b7.dropUntil + 30 * S; t < b7.recoverBy; t += 30 * S) others.forEach((a, k) => obs({ at: t + k * 500, op: "probe", space: "beta", target: a, nonce: nonce(), behaviour: "B7", afterHeal: true }));
+    const lr = nonce();
+    step({ at: b7.dropUntil + 90 * S, kind: "cli", lane: "b7", behaviour: "B7", argv: ["dm", "s2", `${lr} echo after 5`, "--space", "beta"], nonce: lr, intent: "dm", target: ["beta", "s2"], lateReply: true, healReply: true, timeoutMs: 2 * M });
+    step({ at: b7.recoverBy - 20 * S, kind: "cli", lane: "probe", behaviour: "B7", argv: ["inbox", "--space", "beta", "--json", "--history", "--limit", "500"], intent: "read", healRead: true });
   } else notRun("B7", "filtered out");
 
   // ── alpha freeze: B8 (hang report) + B9 (named space) ──────────────────────────────────────────────────
@@ -203,7 +210,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       () => ({ argv: ["dm", "twin#beta", `${nonce()} echo`], nonceFromArgv: 2, intent: "dm", target: ["beta", "twin"], space: "beta" }),
       () => ({ argv: ["restart", "twin", "--space", "beta"], intent: "restart", target: ["beta", "twin"], space: "beta", action: { intent: "restart", space: "beta", agent: "twin" } }),
       () => ({ argv: ["stop", "solo#beta"], intent: "stop", target: ["beta", "solo"], space: "beta", action: { intent: "stop", space: "beta", agent: "solo" } }),
-      () => ({ argv: ["start", "--space", "beta"], intent: "start", space: "beta", action: { intent: "wake", space: "beta", agent: "*" } }),
+      () => ({ argv: ["start", "--space", "beta"], intent: "start", space: "beta", action: { intent: "start", space: "beta", agent: "*" } }),
       () => ({ argv: ["status", "--space", "beta", "--json"], intent: "read", space: "beta" }),
       () => ({ argv: ["dm", "twin", `${nonce()} echo`, "--wait-for", "20"], nonceFromArgv: 2, intent: "dm", target: ["alpha", "twin"], space: "alpha" }),
       () => ({ argv: ["status"], env: { PAW_SPACE: "" }, intent: "empty-space", space: "" }),
@@ -477,6 +484,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
         step({ at: t + 2 * S + wait + (triple ? 0 : j * 3 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, variant, method, triple, timeoutMs: 5 * M });
       obs({ at: t + 2 * S + Math.floor(wait / 2), op: "dm-name", space: "beta", target: a, nonce: nonce(), behaviour: "B4", round: i, whileDown: true });
       step({ at: t + 25 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i });
+      if (variant === "exit1" || variant === "blocker") step({ at: t + 120 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i, deadRead: true });
       if (variant === "normal") obs({ at: t + 50 * S + wait, op: "probe", space: "beta", target: a, nonce: nonce(), recall: true, behaviour: "B4", round: i, phase: "after" });
       if (variant === "never-join" || variant === "blocker") step({ at: t + 130 * S, kind: "cli", lane: "b4", behaviour: "B4", argv: ["stop", a, "--space", "beta"], intent: "stop", target: ["beta", a], action: { intent: "stop", space: "beta", agent: a }, round: i, cleanup: true });
       if (variant !== "normal") step({ at: t + 140 * S, kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M });
@@ -502,9 +510,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   for (const f of lane) {
     if (f.fault === "nats-down") hostFault({ at: f.at, fault: "nats-down", downMs: f.len, behaviour: "B1" });
     else if (f.fault === "reset-bursts") hostFault({ at: f.at, fault: "reset-bursts", everyMs: f.everyMs, durationMs: f.len, behaviour: "B1" });
-    else if (f.fault === "proxy-disable" || f.fault === "partition") hostFault({ at: f.at, fault: "proxy-disable", durationMs: f.len, behaviour: f.fault === "partition" ? "B6" : "B1" });
+    else if (f.fault === "proxy-disable" || f.fault === "partition") hostFault({ at: f.at, fault: "proxy-disable", durationMs: f.len, behaviour: f.fault === "partition" ? "noise" : "B1" });
     else if (f.fault === "toxic-latency") hostFault({ at: f.at, fault: "toxic", toxic: { type: "latency", attributes: { latency: 1500, jitter: 1000 } }, durationMs: f.len, behaviour: "B1" });
-    else if (f.fault === "toxic-latency4") hostFault({ at: f.at, fault: "toxic", toxic: { type: "latency", attributes: { latency: 4000, jitter: 0 } }, durationMs: f.len, behaviour: "B6" });
+    else if (f.fault === "toxic-latency4") hostFault({ at: f.at, fault: "toxic", toxic: { type: "latency", attributes: { latency: 4000, jitter: 0 } }, durationMs: f.len, behaviour: "noise" });
     else if (f.fault === "mailbox-kill") step({ at: f.at, kind: "signal", sig: "SIGKILL", target: { proc: "mailbox", space: "beta" }, behaviour: "B2", fault: { fid: `mbk-${f.at}`, fault: "mailbox-kill", target: "beta mailbox", until: f.at + f.len }, action: { intent: "kill-mailbox", space: "beta", agent: "mailbox" } });
     else if (f.fault === "mailbox-stop") {
       step({ at: f.at, kind: "signal", sig: "SIGSTOP", target: { proc: "mailbox", space: "beta" }, behaviour: "B2", fault: { fid: `mbs-${f.at}`, fault: "mailbox-stop", target: "beta mailbox", until: f.at + f.len } });
@@ -574,8 +582,13 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
   }
 
-  // B2: inbox reads; the second home
+  // B2: inbox reads; the second home; a reply in flight across a broker outage (a dm whose answer comes 10s after
+  // it lands, sent 8s before the broker goes down: the reply is sent while it is down)
   if (status.B2 === "run") {
+    for (const f of host.filter((h) => h.fault === "nats-down" && h.behaviour === "B1")) {
+      const n = nonce();
+      step({ at: f.at - 8 * S, kind: "cli", lane: "b1", behaviour: "B2", argv: ["dm", "s1", `${n} echo after 10`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
+    }
     for (let t = chaosFrom + 10 * S; t < chaosTo + 60 * S; t += 20 * S) {
       step({ at: t, kind: "cli", lane: "probe", behaviour: "B2", argv: ["inbox", "--space", "beta", "--json"], intent: "read", pair: `p${t}`, pairIdx: 0 });
       step({ at: t + 1, kind: "cli", lane: "probe", behaviour: "B2", argv: ["inbox", "--space", "beta", "--json"], intent: "read", pair: `p${t}`, pairIdx: 1, after: `p${t}` });
@@ -605,12 +618,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       if (restarts.some((r) => t > r.at - 40 * S && t < r.at + r.len)) continue;
       const cmds = [
         { argv: ["dm", "s7", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "s7"], action: { intent: "wake", space: "beta", agent: "s7" } },
-        { argv: ["start", "--space", "beta"], intent: "start", action: { intent: "wake", space: "beta", agent: "*" }, killAfterMs: 2 * S },
-        { argv: ["restart", "--space", "beta"], intent: "restart-smart", action: { intent: "restart", space: "beta", agent: "*" } },
-        { argv: ["restart", "--space", "beta"], intent: "restart-smart", action: { intent: "restart", space: "beta", agent: "*" } },
+        { argv: ["start", "--space", "beta"], intent: "start", action: { intent: "start", space: "beta", agent: "*" }, killAfterMs: 2 * S },
+        { argv: ["restart", "--space", "beta"], intent: "restart-smart", action: { intent: "restart-smart", space: "beta", agent: "*" } },
+        { argv: ["restart", "--space", "beta"], intent: "restart-smart", action: { intent: "restart-smart", space: "beta", agent: "*" } },
         { argv: ["status", "--space", "beta", "--json"], intent: "read" },
         { argv: ["chat", "@s2", "--space", "beta"], stdin: `${nonce()} echo\n`, intent: "chat-pipe", target: ["beta", "s2"], timeoutMs: 60 * S },
-        { argv: ["start", "--space", "beta"], intent: "start", action: { intent: "wake", space: "beta", agent: "*" } },
+        { argv: ["start", "--space", "beta"], intent: "start", action: { intent: "start", space: "beta", agent: "*" } },
         { argv: ["dm", "s1", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "s1"] },
         { argv: ["status", "--space", "beta", "--json"], intent: "read" },
         { argv: ["dm", "s2", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "s2"] },

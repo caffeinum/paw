@@ -1,6 +1,6 @@
 // B10 — a `paw cron` wake-up reaches its agent as one DM from "cron" per due fire; missed fires collapse into
 // one; a one-shot due during a broker outage is still delivered once afterwards; a keeper tick always ends.
-import { incarnations, ref, verdict } from "./lib.mjs";
+import { incarnations, REDELIVERY_BOUND, ref, verdict } from "./lib.mjs";
 
 const MIN = 60_000;
 
@@ -9,10 +9,13 @@ export function b10(ix) {
   const cron = ix.plan.setup.cron;
   const pause = ix.faults.find((f) => f.fault === "keeper-pause");
   const fromCron = (r) => r.fromName === "cron" && !r.redelivery && !r.repeat && !r.historical;
-  // (1) the one-shot: exactly one message, from "cron"
+  // (1) the one-shot: exactly one message, from "cron" — and at most REDELIVERY_BOUND marked re-deliveries of it
+  // (lib.notOnce; the one-shot's text has no nonce, so it is counted here by its tag)
   const one = ix.recv.filter((r) => r.space === "beta" && r.name === cron.oneShot.agent && (r.text ?? "").includes(`CRON-1 ${cron.oneShot.tag}`));
   const oneFirst = one.filter(fromCron);
+  const oneLive = one.filter((r) => !r.historical);
   if (oneFirst.length !== 1) v.push({ rule: "1-one-shot", msg: `the one-shot CRON-1 reached ${cron.oneShot.agent} as ${oneFirst.length} message(s) from "cron" (want exactly 1)`, refs: one.map(ref) });
+  else if (oneLive.length > 1 + REDELIVERY_BOUND) v.push({ rule: "1-one-shot", msg: `the one-shot CRON-1 reached ${cron.oneShot.agent} ${oneLive.length} times (want 1, at most ${REDELIVERY_BOUND} marked re-delivery)`, refs: oneLive.map(ref) });
   for (const r of one.filter((r) => r.fromName !== "cron")) v.push({ rule: "1-sender", msg: `a cron fire reached ${r.name} as from "${r.fromName}", not "cron"`, refs: [ref(r)] });
   // (2) recurring: at most one catch-up after the pause; never two fires in one minute (outside a broker outage)
   const rec = ix.recv.filter((r) => r.space === "beta" && r.name === cron.recurring.agent && (r.text ?? "").includes(`CRON-R ${cron.recurring.tag}`) && fromCron(r)).sort((a, b) => a.t - b.t);

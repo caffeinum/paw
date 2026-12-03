@@ -1,8 +1,8 @@
 // B5 — `paw restart --full` brings back exactly the agents that were running (same names, same conversation),
 // including one whose process ran but had dropped off the mesh; stopped/asleep agents stay down; DMs sent
-// during the bounce (by name or to an old id) arrive once; a failed restart names who it left down and the
+// during the bounce (by name or to an old id) arrive once (lib.notOnce); a failed restart names who it left down and the
 // next restart brings them back.
-import { managerTrees, planObs, receipts, ref, sampleAt, statusRows, verdict } from "./lib.mjs";
+import { managerTrees, notOnce, planObs, receipts, ref, sampleAt, statusRows, verdict } from "./lib.mjs";
 
 const BOUND = 3 * 60_000;
 
@@ -86,8 +86,8 @@ export function b5(ix) {
     // DMs during the bounce: exactly once by the current incarnation
     for (const d of ix.clis.filter((d) => d.lane === "b5" && d.argv[0] === "dm" && d.start >= c.start && d.start <= c.end && d.end !== null && d.exit === 0)) {
       const r = receipts(ix, d.nonce, (x) => x.space === "beta" && x.name === d.target[1]);
-      if (r.all.length === 0) v.push({ rule: "3-bounce-dm-lost", msg: `a dm to ${d.target[1]} sent during restart ${name} exited 0 but never arrived`, refs: [ref(d)] });
-      else if (r.first.length > 1) v.push({ rule: "3-bounce-dm-twice", msg: `a dm to ${d.target[1]} during restart ${name} arrived as ${r.first.length} messages`, refs: r.first.map(ref) });
+      if (r.live.length === 0) v.push({ rule: "3-bounce-dm-lost", msg: `a dm to ${d.target[1]} sent during restart ${name} exited 0 but never arrived`, refs: [ref(d)] });
+      else if (notOnce(r)) v.push({ rule: "3-bounce-dm-twice", msg: `a dm to ${d.target[1]} during restart ${name} arrived as ${notOnce(r)}`, refs: r.live.map(ref) });
     }
   }
 
@@ -95,11 +95,11 @@ export function b5(ix) {
   for (const s of ix.obsSend.filter((s) => s.op === "dm-marked" && s.ok)) {
     const mark = ix.obsMark.find((m) => m.label === planObs(ix, s.step)?.label);
     const r = receipts(ix, s.nonce, (x) => x.space === "beta" && x.name === "s1");
-    if (r.all.length === 0) {
+    if (r.live.length === 0) {
       v.push({ rule: "3-old-id-lost", msg: `the observer's DM ${s.nonce} to s1's previous id never reached s1`, refs: [ref(s)] });
       continue;
     }
-    if (r.first.length > 1) v.push({ rule: "3-old-id-twice", msg: `the old-id DM ${s.nonce} reached s1 as ${r.first.length} messages`, refs: r.first.map(ref) });
+    if (notOnce(r)) v.push({ rule: "3-old-id-twice", msg: `the old-id DM ${s.nonce} reached s1 as ${notOnce(r)}`, refs: r.live.map(ref) });
     if (r.all[0].fromName !== "observer") v.push({ rule: "3-old-id-sender", msg: `the old-id DM reached s1 as from "${r.all[0].fromName}", not "observer"`, refs: [ref(r.all[0])] });
     const acks = ix.obsMsg.filter((m) => m.space === "beta" && (m.text ?? "").startsWith(`ACK ${s.nonce}`));
     const ackIds = new Set(acks.map((m) => m.id));

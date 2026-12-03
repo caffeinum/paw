@@ -469,8 +469,9 @@ async function handleBlock(text, via) {
 
 async function reply(to, text, nonce) {
   if (knobs.deaf) return;
+  const calledAt = Date.now();
   const r = await callTool("cotal_dm", { to, text });
-  emit("stub.send", { space: SPACE, name: NAME, pid: process.pid, session, boot, to, text, nonce, ok: !r.error, result: r.text.slice(0, 300) });
+  emit("stub.send", { space: SPACE, name: NAME, pid: process.pid, session, boot, to, text, nonce, ok: !r.error, calledAt, result: r.text.slice(0, 300) });
   assistantSay(text);
 }
 

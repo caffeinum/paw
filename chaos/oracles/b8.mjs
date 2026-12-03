@@ -1,6 +1,6 @@
 // B8 — a frozen manager (alive, silent) is reported to the humans on the mesh exactly once by "keeper",
 // naming `paw restart --full --space <s>`; `paw status --problems` shows it; nothing restarts or signals it;
-// recovery is said once.
+// recovery is said exactly once.
 import { incarnations, managerTrees, parseJson, ref, sampleAt, verdict } from "./lib.mjs";
 
 const SPACE = "alpha";
@@ -23,9 +23,14 @@ export function b8(ix) {
   }
   const inboxDuring = [...inboxReports.values()].filter(({ m }) => m.ts <= fz.end);
   if (inboxDuring.length !== 1) v.push({ rule: "1-inbox-reports", msg: `\`paw inbox --space ${SPACE} --json\` showed ${inboxDuring.length} hang report(s) from keeper during the freeze (want exactly 1)`, refs: inboxDuring.map(({ c }) => ref(c)) });
-  // (2) after SIGCONT at most one more keeper DM (the recovery), never a second hang report
-  if (after.length > 1) v.push({ rule: "2-after", msg: `${after.length} keeper DMs after the manager recovered (want ≤ 1, the recovery)`, refs: after.map(ref) });
-  if (after.some((m) => (m.text ?? "").includes(FIX) && !/recover|back|answer/i.test(m.text))) v.push({ rule: "2-second-report", msg: "a second hang report for the same episode arrived after SIGCONT", refs: after.map(ref) });
+  // (2) after SIGCONT: never the alert again (any keeper DM naming the fix is a second report, whatever else it
+  // says — the recovery line names no command), and the recovery said exactly once, within 4 min of SIGCONT
+  const again = after.filter((m) => (m.text ?? "").includes(FIX));
+  if (again.length) v.push({ rule: "2-second-report", msg: `${again.length} more hang report(s) naming \`${FIX}\` after the manager recovered`, refs: again.map(ref) });
+  const recovery = after.filter((m) => !(m.text ?? "").includes(FIX));
+  const RECOVERY_BY = 4 * 60_000;
+  if (recovery.length > 1) v.push({ rule: "2-recovery-twice", msg: `${recovery.length} keeper recovery DMs after SIGCONT (want exactly 1)`, refs: recovery.map(ref) });
+  if (during.length && ix.endAt >= fz.end + RECOVERY_BY && !recovery.some((m) => m.t <= fz.end + RECOVERY_BY)) v.push({ rule: "2-no-recovery", msg: `the keeper reported the hang but never said the manager recovered within ${RECOVERY_BY / 60_000} min of SIGCONT`, refs: during.map(ref) });
   // (3) problems: a manager-hung row after the alert; every sample during the freeze returns within 30s
   const alertAt = during[0]?.t;
   const probs = ix.clis.filter((c) => c.argv[0] === "status" && c.argv.includes("--problems") && c.argv.includes(SPACE));
@@ -49,6 +54,6 @@ export function b8(ix) {
   // liveness: the freeze bit (an alpha dm did not succeed normally) and the report arrived
   const alphaDm = ix.clis.filter((c) => c.argv[0] === "dm" && c.target?.[0] === SPACE && c.start >= fz.begin && c.start <= fz.end && c.end !== null);
   const bit = alphaDm.some((c) => c.exit !== 0 || c.ms > 10_000);
-  const liveness = { hangReports: during.length, inboxReports: inboxDuring.length, recoveryDms: after.length, alphaDmHitFreeze: bit, problemsSamples: probs.length };
+  const liveness = { hangReports: during.length, inboxReports: inboxDuring.length, recoveryDms: recovery.length, alphaDmHitFreeze: bit, problemsSamples: probs.length };
   return verdict("B8-hung-manager-reported-never-touched", "B8", { violations: v, liveness, livenessOk: bit && during.length >= 1 });
 }

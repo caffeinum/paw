@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // One command for the whole chaos run:
 //   node chaos/run.mjs [--seed N] [--duration 30m | --minutes 5] [--only B1,B4] [--profile ci|local]
-//                      [--plan out/plan.json] [--out <dir>] [--no-build] [--keep] [--rerun-on-fail]
+//                      [--plan out/plan.json [--force-code]] [--out <dir>] [--no-build] [--keep] [--rerun-on-fail]
 // Seeds a plan (or re-executes a saved one), brings the compose stack up under a unique project name, sets up
 // the fleet, runs the workload + faults, collects the event log and artifacts, runs the oracles, prints a
 // PASS/FAIL table and exits non-zero on any fail or vacuous verdict. Always tears the stack down
 // (`docker compose down -v --remove-orphans`) unless --keep.
+// A plan replays the PLAN, not the code: plan.json records what ran it (`provenance`: git sha, dirty flag, cotal
+// version, image ids), and `--plan` refuses to re-execute it against other code unless --force-code.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,7 +25,7 @@ const flag = (name) => {
   return v;
 };
 const has = (name) => args.includes(name);
-const known = new Set(["--seed", "--duration", "--minutes", "--only", "--profile", "--plan", "--out", "--no-build", "--keep", "--rerun-on-fail", "--check-only"]);
+const known = new Set(["--seed", "--duration", "--minutes", "--only", "--profile", "--plan", "--out", "--no-build", "--keep", "--rerun-on-fail", "--check-only", "--force-code"]);
 for (const a of args) if (a.startsWith("--") && !known.has(a)) throw new Error(`chaos: unknown flag ${a}`);
 
 const OUT = resolve(flag("--out") ?? join(HERE, "out"));
@@ -53,7 +55,8 @@ console.log(`chaos: replay with \`node chaos/run.mjs --seed ${plan.seed} --durat
 
 const exec = await execute(plan, OUT);
 let code = exec.ok ? 0 : 1;
-if (!exec.ok && has("--rerun-on-fail") && exec.failed.length) {
+if (!exec.ok && has("--rerun-on-fail") && exec.harness) console.log(`\nchaos: not re-executing — the failure is the harness's (${exec.harness}), not a behaviour's`);
+if (!exec.ok && has("--rerun-on-fail") && exec.failed.length && !exec.harness) {
   console.log(`\nchaos: re-executing the same plan once to label ${exec.failed.join(", ")} reproduced or flaky`);
   const again = await execute(plan, join(OUT, "rerun"));
   const labels = Object.fromEntries(exec.failed.map((b) => [b, again.failed.includes(b) ? "reproduced" : "not reproduced (flaky)"]));
@@ -100,6 +103,18 @@ async function execute(plan, out) {
       const b = spawnSync("docker", ["compose", "-p", project, "-f", join(HERE, "compose.yml"), "build"], { env, stdio: "inherit" });
       if (b.status !== 0) throw new Error("docker compose build failed");
     }
+    const prov = provenance(env);
+    const was = plan.provenance;
+    if (was && !out.endsWith("rerun")) {
+      const code = ["git", "dirty", "cotal"].filter((k) => was[k] !== prov[k]);
+      const images = ["pawImage", "observerImage"].filter((k) => was[k] !== prov[k]);
+      if (code.length && !has("--force-code"))
+        throw new Error(`chaos: this plan ran against other code (${code.map((k) => `${k} ${was[k]} → ${prov[k]}`).join(", ")}); a replay would judge different code. Check out ${was.git} (or pass --force-code to run it anyway)`);
+      if (code.length) console.log(`chaos: ⚠ --force-code: replaying against other code (${code.join(", ")})`);
+      if (images.length) console.log(`chaos: ⚠ the images differ from the run that made this plan (${images.join(", ")}): same code, other build — compare logs before reading anything into a difference`);
+    }
+    plan.provenance = { ...prov, ...(was && was.git !== prov.git ? { replayedFrom: was } : {}) };
+    writeFileSync(join(out, "plan.json"), JSON.stringify(plan, null, 2) + "\n");
     orch("phase", { name: "up", project });
     log(`compose up (${project})`);
     compose("up", "-d", "nats", "toxiproxy", "paw-host", "observer");
@@ -208,7 +223,17 @@ async function execute(plan, out) {
   const r = check(out, { runUrl: process.env.CHAOS_RUN_URL });
   ok = r.ok;
   failed = r.failed;
-  return { ok, failed };
+  return { ok, failed, harness: r.verdicts.harnessError };
+}
+
+/** What code a run judged: the commit, whether the tree had uncommitted changes, the pinned cotal, the image ids. */
+function provenance(env) {
+  const git = (...a) => spawnSync("git", a, { cwd: HERE, encoding: "utf8" });
+  const sha = git("rev-parse", "HEAD").stdout.trim() || null;
+  const dirty = git("status", "--porcelain", "--untracked-files=no").stdout.trim().length > 0;
+  const pkg = JSON.parse(readFileSync(join(HERE, "..", "package.json"), "utf8"));
+  const image = (ref) => spawnSync("docker", ["image", "inspect", "-f", "{{.Id}}", ref], { env, encoding: "utf8" }).stdout.trim() || null;
+  return { git: sha, dirty, cotal: pkg.dependencies?.["@cotal-ai/core"] ?? null, pawImage: image(env.CHAOS_PAW_IMAGE), observerImage: image(env.CHAOS_OBSERVER_IMAGE) };
 }
 
 function collect(compose, paw, out, env) {

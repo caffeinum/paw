@@ -1,31 +1,52 @@
-// B6 — only an explicit operator verb (restart / stop / sleep) or a wake of a non-running agent may end or
-// replace a live agent's process; never two managers per space, never two instances of one agent name.
-// Read from the PROCESS TABLE only (ps + /proc/<pid>/environ every 2s), attributed by the workload's own
-// action log — never inferred from paw's output.
-import { incarnations, longestRun, managerTrees, ref, sampleAt, statusRows, stubKey, verdict } from "./lib.mjs";
+// B6 — only an explicit operator verb that promises it may end or replace a live agent's process; never two
+// managers per space, never two instances of one agent name. Read from the PROCESS TABLE only (ps +
+// /proc/<pid>/environ every 2s), attributed by the workload's own action log — never inferred from paw's output.
+//
+// What each verb promises (the authorisation is exactly that, no wider):
+//   `restart --full` · `restart <agent>` · `stop` · `sleep` · an injected SIGKILL   → may END a live incarnation
+//   `restart` (smart)  → keeps the manager and every agent ("agents keep running"), UNLESS it says it is restarting
+//     the manager (and why: "restarting the manager — <why>") — then it is a full restart and may end them. It is
+//     held to what it printed: a smart restart that announced nothing of the kind authorises no end
+//   `start` (cold start of what isn't running)  → may only START one
+//   a wake (`paw dm` to an agent with no process, the observer's DM to a sleeper, a keeper tick) → may only START
+//     one; the copy it started may then fail on its own (an exit-1 boot) — that copy's end is the wake's, nothing else
+import { incarnations, longestRun, managerTrees, ref, sampleAt, statusRows, stubKey, stubPidsAt, verdict } from "./lib.mjs";
 
 const GRACE = 30_000;
 const DUP = 15_000;
-const AUTH = new Set(["restart", "stop", "sleep", "wake", "kill-stub"]);
+const ENDS = new Set(["restart", "stop", "sleep", "kill-stub"]);
+const STARTS = new Set(["wake", "start", "restart-smart"]);
+// a smart restart's own announcement that it bounces the manager (src/commands/runtime.ts prints it before acting)
+const SAID_BOUNCE = /restarting the manager/;
 
 export function b6(ix) {
   const v = [];
   const stubs = incarnations(ix, stubKey);
-  // what may legitimately end an incarnation of space/name at time t
-  const actions = ix.actions.filter((a) => AUTH.has(a.intent));
-  // the observer's DMs to a sleeper wake it through the mailbox's sleep host: a peer's DM is a wake
-  const obsWakes = ix.obsSend.filter((s) => s.op === "dm-name").map((s) => ({ intent: "wake", space: s.space, agent: s.target, begin: s.t, end: s.t }));
-  const injected = ix.events.filter((e) => e.kind === "signal" && (e.sig === "SIGKILL" || e.sig === "SIGTERM") && e.target?.proc === "stub").map((e) => ({ intent: "kill-stub", space: e.target.space, agent: e.target.name, begin: e.t, end: e.t }));
-  const authorised = (space, name, from, to) =>
-    [...actions, ...obsWakes, ...injected].some((a) => (a.space === space || a.space === "*") && (a.agent === name || a.agent === "*") && a.begin <= to && a.end + GRACE >= from);
+  const matches = (a, space, name) => (a.space === space || a.space === "*") && (a.agent === name || a.agent === "*");
+  const saidBounce = (a) => SAID_BOUNCE.test(`${ix.byCid.get(a.aid)?.stdout ?? ""}${ix.byCid.get(a.aid)?.stderr ?? ""}`);
+  const enders = [
+    ...ix.actions.filter((a) => ENDS.has(a.intent) || (a.intent === "restart-smart" && saidBounce(a))),
+    ...ix.events.filter((e) => e.kind === "signal" && (e.sig === "SIGKILL" || e.sig === "SIGTERM") && e.target?.proc === "stub").map((e) => ({ intent: "kill-stub", space: e.target.space, agent: e.target.name, begin: e.t, end: e.t })),
+  ];
+  // the observer's DM by name is a wake only when its target had no process when it was sent
+  const obsWakes = ix.obsSend
+    .filter((s) => s.op === "dm-name" && stubPidsAt(ix, s.t, s.space, s.target).length === 0)
+    .map((s) => ({ intent: "wake", space: s.space, agent: s.target, begin: s.t, end: s.t + GRACE }));
+  const starters = [...ix.actions.filter((a) => STARTS.has(a.intent)), ...obsWakes];
+  const why = (i) => {
+    const [space, name] = i.who.split("/");
+    const ender = enders.find((a) => matches(a, space, name) && a.begin <= i.goneBy && a.end + GRACE >= i.last);
+    if (ender) return ender;
+    // a copy a wake/start itself began (born after it began) that ended soon after it: the woken copy failed
+    return starters.find((a) => matches(a, space, name) && i.first >= a.begin - 2_000 && i.first <= a.end + GRACE && i.last <= a.end + GRACE);
+  };
 
   // (1) an incarnation that ENDED (or was replaced) did so inside an authorised window
   for (const i of stubs) {
     if (i.alive || i.goneBy === null) continue;
-    const [space, name] = i.who.split("/");
-    if (!authorised(space, name, i.last, i.goneBy)) {
+    if (!why(i)) {
       const self = ix.exits.find((e) => e.pid === i.pid && e.t >= i.last - 3_000 && e.t <= i.goneBy + 3_000);
-      v.push({ rule: "1-untouched-agent-ended", msg: `${i.who} pid ${i.pid} ended between ${iso(i.last)} and ${iso(i.goneBy)} with no restart/stop/sleep/wake action for it${self ? ` (the stub logged exit ${self.code}: ${self.why})` : ""}`, refs: [`ps@${i.last}`, `ps@${i.goneBy}`, ...(self ? [ref(self)] : [])] });
+      v.push({ rule: "1-untouched-agent-ended", msg: `${i.who} pid ${i.pid} ended between ${iso(i.last)} and ${iso(i.goneBy)} with no verb that may end a live agent (restart --full / restart <agent> / stop / sleep / kill) for it, nor a wake that started it${self ? ` (the stub logged exit ${self.code}: ${self.why})` : ""}`, refs: [`ps@${i.last}`, `ps@${i.goneBy}`, ...(self ? [ref(self)] : [])] });
     }
   }
 

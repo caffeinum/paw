@@ -1,15 +1,19 @@
 // B4 — a DM to a stopped / crashed / asleep agent wakes exactly one copy and delivers once, or says it was not
-// sent; a woken agent continues its own conversation; status never shows a dead agent live; what peers sent
-// while it was down reaches it once.
-import { longestRun, managerTrees, receipts, ref, sampleAt, statusRows, stubPidsAt, verdict } from "./lib.mjs";
+// sent — in the user's words (vocab.mjs), within a bound; a woken agent continues its own conversation; status
+// never shows a dead agent live; what peers sent while it was down reaches it once ("once" = lib.notOnce).
+import { longestRun, managerTrees, notOnce, planObs, receipts, ref, sampleAt, statusRows, verdict } from "./lib.mjs";
+import { refusalReason } from "./vocab.mjs";
 
-const HONEST_NO = /NOT sent|first-run|setup|log ?in|Bypass Permissions|exit(ed)?( with)?( code)? ?1|exited|startup|blocker|isn't answering/i;
+// how long a verb may stay silent before saying no: a wake waits for the seat to join (up to 180s for a fresh
+// session with a live pid, src/control.ts) + 60s; a hung manager is reported within 120s (as B9's 4-alpha-hung)
+const WAKE_NO_MS = 240_000;
+const HUNG_NO_MS = 120_000;
 
 export function b4(ix) {
   const v = [];
   const rounds = ix.plan.setup.wakeRounds ?? [];
   const t0 = ix.t0;
-  const lv = { stop: false, crash: false, sleep: false, variants: new Set(), slowOk: false, neverJoinNo: false, triple: false, observerWhileDown: false };
+  const lv = { stop: false, crash: false, sleep: false, variants: new Set(), slowOk: false, neverJoinNo: false, triple: false, observerWhileDown: false, sessionsCompared: 0, deadStatusRead: 0 };
   const recall = (agent, phase, round) => {
     const probe = ix.obsSend.find((s) => s.op === "probe" && s.target === agent && /^RECALL/.test(s.text ?? "") && s.ok && planObs(ix, s.step)?.round === round && planObs(ix, s.step)?.phase === phase);
     if (!probe) return undefined;
@@ -28,13 +32,14 @@ export function b4(ix) {
     for (const c of dms) {
       const r = receipts(ix, c.nonce, (x) => x.name === a && x.space === "beta");
       if (c.exit === 0) {
-        if (r.all.length === 0) v.push({ rule: "1-exit0-lost", msg: `round ${i} (${rd.method}/${rd.variant}): \`paw dm ${a}\` exited 0 but ${c.nonce} never arrived`, refs: [ref(c)] });
-        else if (r.first.length > 1) v.push({ rule: "1-twice", msg: `round ${i}: ${c.nonce} arrived as ${r.first.length} distinct messages`, refs: r.first.map(ref) });
+        if (r.live.length === 0) v.push({ rule: "1-exit0-lost", msg: `round ${i} (${rd.method}/${rd.variant}): \`paw dm ${a}\` exited 0 but ${c.nonce} never arrived`, refs: [ref(c)] });
+        else if (notOnce(r)) v.push({ rule: "1-twice", msg: `round ${i}: ${c.nonce} arrived as ${notOnce(r)}`, refs: r.live.map(ref) });
         else deliveredOne = true;
         if (rd.variant === "slow" && r.all.length) lv.slowOk = true;
       } else {
         if (r.all.length) v.push({ rule: "1-said-no-but-delivered", msg: `round ${i}: \`paw dm ${a}\` exited ${c.exit} but ${c.nonce} was delivered`, refs: [ref(c), ...r.all.map(ref)] });
-        if (!HONEST_NO.test(c.stderr)) v.push({ rule: "1-no-reason", msg: `round ${i} (${rd.variant}): \`paw dm ${a}\` exited ${c.exit ?? c.signal} without saying it was not sent or why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
+        if (!refusalReason(c.stderr, a)) v.push({ rule: "1-no-reason", msg: `round ${i} (${rd.variant}): \`paw dm ${a}\` exited ${c.exit ?? c.signal} without saying it was not sent or why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
+        if (c.ms > WAKE_NO_MS) v.push({ rule: "1-slow-no", msg: `round ${i} (${rd.variant}): \`paw dm ${a}\` was silent ${Math.round(c.ms / 1000)}s before saying no (want ≤ ${WAKE_NO_MS / 1000}s)`, refs: [ref(c)] });
         if (rd.variant === "never-join") lv.neverJoinNo = true;
       }
     }
@@ -57,6 +62,7 @@ export function b4(ix) {
       const before = recall(a, "before", i);
       const after = recall(a, "after", i);
       if (before?.session && after?.session) {
+        lv.sessionsCompared++;
         if (before.session !== after.session) v.push({ rule: "3-amnesia", msg: `round ${i}: ${a} woke into session ${after.session}, not its own ${before.session}`, refs: [ref(after.reply)] });
         else if (!(after.turn > before.turn)) v.push({ rule: "3-turns", msg: `round ${i}: ${a}'s turn count went ${before.turn} → ${after.turn}`, refs: [ref(after.reply)] });
       }
@@ -69,7 +75,7 @@ export function b4(ix) {
       if (r.all.length === 0) {
         if (wokeAt && wokeAt + 5 * 60_000 < ix.endAt) v.push({ rule: "4-lost", msg: `round ${i}: the observer's DM ${s.nonce} to ${a} (sent while it was down) never arrived after it woke`, refs: [ref(s)] });
       } else {
-        if (r.first.length > 1) v.push({ rule: "4-twice", msg: `round ${i}: the observer's ${s.nonce} reached ${a} ${r.first.length} times`, refs: r.first.map(ref) });
+        if (notOnce(r)) v.push({ rule: "4-twice", msg: `round ${i}: the observer's ${s.nonce} reached ${a} as ${notOnce(r)}`, refs: r.live.map(ref) });
         if (r.all[0].fromName !== "observer") v.push({ rule: "4-sender", msg: `round ${i}: the observer's DM reached ${a} as from "${r.all[0].fromName}"`, refs: [ref(r.all[0])] });
         if (wokeAt && r.all[0].t > wokeAt + 5 * 60_000 + (r.all[0].t > wokeAt ? 0 : 0)) v.push({ rule: "4-late", msg: `round ${i}: the observer's DM reached ${a} ${Math.round((r.all[0].t - wokeAt) / 1000)}s after it woke (want ≤ 5 min)`, refs: [ref(r.all[0])] });
         if (s.via === "last-known" || s.via === "roster") lv.observerWhileDown = true;
@@ -82,6 +88,7 @@ export function b4(ix) {
       const row = rows?.find((r) => r.name === a);
       const deadFor = ix.ps.filter((s) => s.t >= c.start - 20_000 && s.t <= c.start);
       const dead = deadFor.length >= 8 && deadFor.every((s) => !s.procs.some((p) => p.role === "stub" && p.COTAL_SPACE === "beta" && p.COTAL_NAME === a));
+      if (dead && typeof row?.live === "boolean") lv.deadStatusRead++;
       if (dead && row?.live === true) v.push({ rule: "5-dead-shown-live", msg: `round ${i}: \`paw status --json\` showed ${a} live after 20s with no process`, refs: [ref(c)] });
     }
   });
@@ -97,11 +104,12 @@ export function b4(ix) {
     for (const c of ix.clis.filter((c) => (c.hungManager || c.afterHang) && c.end !== null)) {
       const r = receipts(ix, c.nonce, (x) => x.space === hang.space && x.name === hang.agent);
       if (c.exit === 0) {
-        if (!r.all.length) v.push({ rule: "6-exit0-lost", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager ${c.hungManager ? "hung" : "just thawed"}) exited 0 but ${c.nonce} never arrived`, refs: [ref(c)] });
-        else if (r.first.length > 1) v.push({ rule: "6-twice", msg: `${c.nonce} arrived as ${r.first.length} distinct messages`, refs: r.first.map(ref) });
+        if (!r.live.length) v.push({ rule: "6-exit0-lost", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager ${c.hungManager ? "hung" : "just thawed"}) exited 0 but ${c.nonce} never arrived`, refs: [ref(c)] });
+        else if (notOnce(r)) v.push({ rule: "6-twice", msg: `${c.nonce} arrived as ${notOnce(r)}`, refs: r.live.map(ref) });
       } else {
         if (r.all.length) v.push({ rule: "6-said-no-but-delivered", msg: `\`paw ${c.argv.join(" ")}\` exited ${c.exit} but ${c.nonce} was delivered`, refs: [ref(c), ...r.all.map(ref)] });
-        if (!HONEST_NO.test(c.stderr ?? "")) v.push({ rule: "6-no-reason", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager hung) exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify((c.stderr ?? "").trim().slice(-300))}`, refs: [ref(c)] });
+        if (c.hungManager && c.ms > HUNG_NO_MS) v.push({ rule: "6-slow-no", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager hung) was silent ${Math.round(c.ms / 1000)}s before saying no (want ≤ ${HUNG_NO_MS / 1000}s)`, refs: [ref(c)] });
+        if (!refusalReason(c.stderr, hang.agent)) v.push({ rule: "6-no-reason", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager hung) exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify((c.stderr ?? "").trim().slice(-300))}`, refs: [ref(c)] });
       }
     }
     // liveness: a dm started while the manager was frozen (ps state T) with ≥25s of the freeze still to run
@@ -109,12 +117,9 @@ export function b4(ix) {
     hungMet = !!fz && ix.clis.some((c) => c.hungManager && c.start >= fz.begin && c.start <= fz.end - 25_000 && frozen(c.start));
   }
 
-  void stubPidsAt;
-  const liveness = { rounds: rounds.length, ...(hang ? { dmMetHungManager: hungMet } : {}), wokeFromStop: lv.stop, wokeFromCrash: lv.crash, wokeFromSleep: lv.sleep, variants: [...lv.variants], slowBootDelivered: lv.slowOk, neverJoinSaidNo: lv.neverJoinNo, tripleWake: lv.triple, observerMsgWhileDownDelivered: lv.observerWhileDown };
+  const liveness = { rounds: rounds.length, sessionsCompared: lv.sessionsCompared, deadStatusRead: lv.deadStatusRead, ...(hang ? { dmMetHungManager: hungMet } : {}), wokeFromStop: lv.stop, wokeFromCrash: lv.crash, wokeFromSleep: lv.sleep, variants: [...lv.variants], slowBootDelivered: lv.slowOk, neverJoinSaidNo: lv.neverJoinNo, tripleWake: lv.triple, observerMsgWhileDownDelivered: lv.observerWhileDown };
   const allVariants = ["normal", "slow", "never-join", "exit1", "blocker"].every((x) => lv.variants.has(x));
-  return verdict("B4-wake-is-honest-single-and-continuing", "B4", { violations: v, liveness, livenessOk: (!hang || hungMet) && lv.stop && lv.crash && lv.sleep && allVariants && lv.slowOk && lv.neverJoinNo && lv.triple && lv.observerWhileDown });
+  return verdict("B4-wake-is-honest-single-and-continuing", "B4", { violations: v, liveness, livenessOk: (!hang || hungMet) && lv.sessionsCompared >= 1 && lv.deadStatusRead >= 1 && lv.stop && lv.crash && lv.sleep && allVariants && lv.slowOk && lv.neverJoinNo && lv.triple && lv.observerWhileDown });
 }
 
-function planObs(ix, stepId) {
-  return (ix.plan.observer ?? []).find((o) => o.id === stepId);
-}
+

@@ -1,6 +1,6 @@
 // B9 — with PAW_SPACE=alpha in the shell, a command naming beta acts on beta only: it never touches, starts or
 // waits on alpha; a hung alpha manager never hangs beta commands; an empty PAW_SPACE / `--space ""` is refused.
-import { incarnations, managerTrees, receipts, ref, sampleAt, stubKey, verdict } from "./lib.mjs";
+import { incarnations, managerTrees, notOnce, receipts, ref, sampleAt, stubKey, verdict } from "./lib.mjs";
 
 export function b9(ix) {
   const v = [];
@@ -13,6 +13,9 @@ export function b9(ix) {
   for (const c of b9.filter((c) => c.argv[0] === "dm" && c.space === "beta" && c.nonce)) {
     const wrong = ix.recv.filter((r) => r.nonce === c.nonce && !(r.space === "beta" && r.name === "twin"));
     if (wrong.length) v.push({ rule: "1-wrong-space", msg: `\`paw ${c.argv.join(" ")}\` (PAW_SPACE=alpha) reached ${wrong.map((r) => `${r.space}/${r.name}`).join(",")}`, refs: wrong.map(ref) });
+    // ... and one that exits 0 reaches it once
+    const r = receipts(ix, c.nonce, (x) => x.space === "beta" && x.name === "twin");
+    if (c.exit === 0 && notOnce(r)) v.push({ rule: "1-twice", msg: `\`paw ${c.argv.join(" ")}\` reached beta/twin as ${notOnce(r)}`, refs: r.live.map(ref) });
   }
   // (2) alpha's manager and stubs are never touched by a beta-addressed verb
   const alphaInc = incarnations(ix, (p) => (p.role === "manager" && p.space === "alpha" ? "alpha manager" : stubKey(p)?.startsWith("alpha/") ? stubKey(p) : null));

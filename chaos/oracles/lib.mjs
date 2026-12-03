@@ -100,13 +100,28 @@ export function index(events, plan) {
 
 /** Receipts of a nonce, split the way an agent can tell them apart: a FIRST delivery (no redelivery or
  *  repeat marker cotal puts on a re-delivered message) is a distinct message; marked ones are the same
- *  message delivered again. `again` is what the agent saw MORE than once: every live receipt after its
- *  first, marked or not (a lone receipt marked "redelivered" — its first JetStream delivery never reached
- *  the agent — is still the only time the agent saw it, so it is not a repeat). */
+ *  message delivered again. `live` is every receipt but a pull-only `(history)` replay; `again` is what the
+ *  agent saw MORE than once: every live receipt after its first, marked or not (a lone receipt marked
+ *  "redelivered" — its first JetStream delivery never reached the agent — is still the only time the agent
+ *  saw it, so it is not a repeat). */
 export function receipts(ix, nonce, pred = () => true) {
   const all = ix.recv.filter((r) => r.nonce === nonce && pred(r));
-  const first = all.filter((r) => !r.redelivery && !r.repeat && !r.historical);
-  return { all, first, again: all.filter((r) => !r.historical).slice(1) };
+  const live = all.filter((r) => !r.historical);
+  const first = live.filter((r) => !r.redelivery && !r.repeat);
+  return { all, live, first, again: live.slice(1) };
+}
+
+/** "Once", as the agent sees it — the one definition every oracle that claims "exactly once" uses:
+ *  ONE distinct message, and at most REDELIVERY_BOUND more copies of it, each carrying cotal's re-delivery
+ *  marker ("(redelivered, delivery N…)" / "…may be a repeat."). That tolerance is deliberate and bounded: cotal's
+ *  hand-off to the agent is at-least-once, and re-injects a message whose earlier hand-off it could not confirm
+ *  (a fault mid-turn), marked so the agent can tell. A second UNMARKED copy (a second message) or a third copy of
+ *  any kind is a failure. Pull-only `(history)` replays are not deliveries. Returns null when it holds. */
+export const REDELIVERY_BOUND = 1;
+export function notOnce(r) {
+  if (r.first.length > 1) return `${r.first.length} distinct messages`;
+  if (r.live.length > 1 + REDELIVERY_BOUND) return `${r.live.length} deliveries (at most ${1 + REDELIVERY_BOUND}, the extra one marked as re-delivered)`;
+  return null;
 }
 
 export const ref = (e) => (e ? `${e.src ?? ""}:${e.kind ?? ""}@${e.t}${e.cid ? `#${e.cid}` : e.step ? `#${e.step}` : ""}` : "?");

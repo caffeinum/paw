@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BEHAVIOURS } from "./plan.mjs";
-import { index } from "./oracles/lib.mjs";
+import { index, managerTrees } from "./oracles/lib.mjs";
 import { b1 } from "./oracles/b1.mjs";
 import { b2 } from "./oracles/b2.mjs";
 import { b3 } from "./oracles/b3.mjs";
@@ -79,6 +79,14 @@ export function check(out, opts = {}) {
     for (const r of results.filter((r) => r.verdict !== "not run"))
       r.violations.unshift({ rule: "harness-oom", msg: `paw-host hit its container memory limit: the kernel OOM-killed ${oomKills} process(es) (first seen ${new Date(first.t).toISOString()}); this run's verdicts are about the suite's memory budget, not paw (raise CHAOS_PAW_MEM)`, refs: [`mem:mem.sample@${first.t}`] }), (r.verdict = "fail"), r.violationCount++;
   }
+  // the process table must actually SEE what the oracles reason about: proc.mjs role() recognises a manager tree
+  // for every space and beta's mailbox under /p in most samples of the chaos window. A launcher refactor that
+  // renames them would otherwise make every process-table rule (two managers, two mailboxes, nothing restarted)
+  // pass by blindness — that is a harness failure, never green
+  const blind = blindness(ix);
+  if (blind)
+    for (const r of results.filter((r) => r.verdict !== "not run"))
+      r.violations.unshift({ rule: "harness-blind", msg: blind, refs: [] }), (r.verdict = "fail"), r.violationCount++;
   if (contract.length)
     for (const r of results.filter((r) => r.verdict !== "not run"))
       r.violations.unshift({ rule: "stub-out-of-date", msg: `the fake claude met a flag it does not know (${[...new Set(contract.map((c) => c.what))].join(", ")}): the STUB is out of date, not necessarily paw`, refs: contract.slice(0, 3).map((c) => `stub:stub.contract@${c.t}`) }), (r.verdict = "fail"), r.violationCount++;
@@ -89,12 +97,18 @@ export function check(out, opts = {}) {
     only: plan.only,
     profile: plan.profile,
     replay: replayCommand(plan),
-    harnessError: orchError ? orchError.error.split("\n")[0] : oomKills > 0 ? `paw-host OOM-killed ${oomKills} process(es)` : null,
+    harnessError: orchError ? orchError.error.split("\n")[0] : oomKills > 0 ? `paw-host OOM-killed ${oomKills} process(es)` : blind ?? null,
+    provenance: plan.provenance ?? null,
     pawHostMemPeakMiB: memPeak === null ? null : Math.round(memPeak / 1048576),
     events: events.length,
     behaviours: results,
   };
   const failed = results.filter((r) => r.verdict === "fail" || r.verdict === "vacuous").map((r) => r.key);
+  // the weekly run (profile ci, nothing filtered) must judge EVERY behaviour: a plan change that silently drops
+  // one ("not run: the window can't fit …") is a failure there, not a quiet gap
+  const unplanned = plan.profile === "ci" && !plan.only?.length ? results.filter((r) => r.verdict === "not run" && r.why !== "filtered out").map((r) => r.key) : [];
+  for (const r of results.filter((r) => unplanned.includes(r.key))) r.violations.push({ rule: "not-planned", msg: `the full ci run could not schedule ${r.key}: ${r.why}`, refs: [] }), (r.verdict = "fail"), r.violationCount++;
+  failed.push(...unplanned);
   const ok = failed.length === 0 && !orchError && results.some((r) => r.verdict === "pass");
   writeFileSync(join(out, "verdicts.json"), JSON.stringify(verdicts, null, 2) + "\n");
   writeFileSync(join(out, "report.md"), renderReport(verdicts, opts));
@@ -118,6 +132,7 @@ export function renderReport(v, opts = {}) {
   lines.push(`- seed: \`${v.seed}\` · run: \`${v.run}\` · chaos window: ${v.durationMs / 1000}s · profile: ${v.profile}${v.only?.length ? ` · only: ${v.only.join(",")}` : ""}`);
   if (opts.runUrl ?? process.env.CHAOS_RUN_URL) lines.push(`- run: ${opts.runUrl ?? process.env.CHAOS_RUN_URL}`);
   lines.push(`- replay: \`${v.replay}\` (or \`node chaos/run.mjs --plan out/plan.json\` for this exact plan)`);
+  if (v.provenance) lines.push(`- code: \`${v.provenance.git}\`${v.provenance.dirty ? " (+ uncommitted changes)" : ""} · cotal ${v.provenance.cotal} · paw image \`${(v.provenance.pawImage ?? "?").slice(7, 19)}\` · observer image \`${(v.provenance.observerImage ?? "?").slice(7, 19)}\``);
   if (v.harnessError) lines.push(`- harness error: \`${v.harnessError}\``);
   lines.push("");
   lines.push("| behaviour | verdict | liveness |");
@@ -127,11 +142,33 @@ export function renderReport(v, opts = {}) {
     lines.push("");
     lines.push(`## ${b.id} — ${b.verdict}${b.label ? ` (${b.label})` : ""}`);
     if (b.verdict === "vacuous") lines.push(`The liveness pair was not met (${brief(b.liveness)}): the run never proved the property was exercised.`);
-    if (b.violations.length) lines.push(`${b.violationCount} violation(s); the first ${Math.min(5, b.violations.length)}:`);
+    if (b.violations.length) lines.push(`${b.violationCount} violation(s) — ${ruleCounts(b)}; the first ${Math.min(5, b.violations.length)}:`);
     for (const x of b.violations.slice(0, 5)) lines.push(`- \`${x.rule}\` ${x.msg}${x.refs?.length ? ` — ${x.refs.slice(0, 4).join(", ")}` : ""}`);
   }
   lines.push("");
   return lines.join("\n");
+}
+
+/** `1-twice ×6, 1-exit0-lost ×2` — every rule that fired, most first (the sample lines below show only a few). */
+export function ruleCounts(b) {
+  const n = new Map();
+  for (const x of b.violations) n.set(x.rule, (n.get(x.rule) ?? 0) + 1);
+  const extra = b.violationCount - b.violations.length;
+  return [...n].sort((a, z) => z[1] - a[1]).map(([r, k]) => `${r} ×${k}`).join(", ") + (extra > 0 ? ` (+${extra} not kept)` : "");
+}
+
+function blindness(ix) {
+  if (!ix.t0) return null;
+  const win = ix.ps.filter((s) => s.t >= ix.t0 && s.t <= ix.endAt);
+  if (win.length < 10) return `the process sampler recorded ${win.length} samples in the chaos window (want ≥ 10)`;
+  const gaps = [];
+  for (const space of ix.plan.spaces) {
+    const seen = win.filter((s) => managerTrees(s.procs, space).length >= 1).length / win.length;
+    if (seen < 0.8) gaps.push(`a ${space} manager in ${Math.round(seen * 100)}% of samples`);
+  }
+  const mbx = win.filter((s) => s.procs.some((p) => p.role === "mailbox" && p.space === "beta" && (p.home ?? "/p") === "/p")).length / win.length;
+  if (mbx < 0.8) gaps.push(`beta's mailbox in ${Math.round(mbx * 100)}% of samples`);
+  return gaps.length ? `the process table is blind: chaos/workload/proc.mjs role() recognised ${gaps.join(" and ")} (want ≥ 80%) — fix role(), not the oracles` : null;
 }
 
 function printTable(v) {
@@ -141,6 +178,7 @@ function printTable(v) {
   for (const b of v.behaviours) {
     const tag = { pass: "PASS", fail: "FAIL", vacuous: "FAIL (vacuous)", "not run": "not run" }[b.verdict] ?? b.verdict;
     console.log(`  ${b.id.padEnd(w)}  ${tag.padEnd(15)} ${b.verdict === "not run" ? b.why : brief(b.liveness)}`);
+    if (b.violations.length) console.log(`  ${" ".repeat(w)}    ${ruleCounts(b)}`);
     for (const x of b.violations.slice(0, 3)) console.log(`  ${" ".repeat(w)}    ✕ ${x.rule}: ${x.msg.split("\n")[0].slice(0, 220)}`);
   }
   if (v.harnessError) console.log(`  harness error: ${v.harnessError}`);

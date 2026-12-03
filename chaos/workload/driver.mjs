@@ -138,6 +138,9 @@ function signal(step) {
     }
   }
   wl("signal", { step: step.id, sig: step.sig, target: step.target, pids: done });
+  // a planned signal that hit nothing is a fault that never happened: the run's premise broke (proc.mjs role() no
+  // longer recognises the process, or it wasn't there) — a harness error, never a silently "applied" fault
+  if (!done.length) fl("fault.error", { fid: step.fault?.fid ?? step.id, error: `${step.sig} to ${JSON.stringify(step.target)} matched no process (proc.mjs role() blind, or the target wasn't running)` });
   if (step.fault) fl(step.fault.end ? "fault.end" : "fault.begin", { fid: step.fault.fid, fault: step.fault.fault, target: step.fault.target, params: { sig: step.sig, pids: done }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
   if (step.action) wl("action.end", { aid: step.id, ...step.action, step: step.id });
 }
@@ -376,7 +379,9 @@ async function setup() {
   wl("phase", { name: "setup" });
   const sh = (cmd) => spawnSync("sh", ["-c", cmd], { encoding: "utf8" });
   let n = 0;
-  const run = (argv, extra = {}) => cli({ id: `setup${n++}`, at: Date.now() - t0, lane: "setup", behaviour: "setup", argv, intent: "setup", timeoutMs: 5 * 60_000, ...extra });
+  // every setup verb runs with PAW_SPACE = the space it names: named-space routing is judged by B9's own verbs, never
+  // by setup (a routing regression must turn B9 red, not abort the whole run before the chaos window)
+  const run = (argv, extra = {}) => cli({ id: `setup${n++}`, at: Date.now() - t0, lane: "setup", behaviour: "setup", argv, intent: "setup", timeoutMs: 5 * 60_000, env: { PAW_SPACE: spaceOf(argv, BASE_ENV) }, ...extra });
   const must = async (argv, extra) => {
     for (let i = 1; ; i++) {
       const r = await run(argv, extra);

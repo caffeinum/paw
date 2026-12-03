@@ -1,9 +1,12 @@
-// B2 — an agent's reply to me shows up in `paw inbox` exactly once, even across a mailbox or broker death;
+// B2 — an agent's reply to me shows up in `paw inbox` exactly once, even across a mailbox death or freeze and a
+// broker outage;
 // `--json` never marks anything read; never two "you" peers for one home; a second home is refused.
 import { longestRun, nonceOf, parseJson, ref, verdict } from "./lib.mjs";
 
 export function b2(ix) {
   const v = [];
+  const faultsAt = (t) => ix.faults.filter((f) => t >= f.begin && t <= f.end);
+  const faultNote = (t) => (faultsAt(t).length ? `, during ${faultsAt(t).map((f) => f.fault).join("+")}` : "");
   const reads = ix.clis.filter((c) => c.argv?.[0] === "inbox" && c.end !== null && c.argv.includes("--space") && c.argv[c.argv.indexOf("--space") + 1] === "beta" && !c.env?.PAW_HOME?.startsWith("/p2"));
   const jsonReads = reads.filter((c) => c.argv.includes("--json") && c.exit === 0);
   const msgsOf = (c) => {
@@ -29,27 +32,18 @@ export function b2(ix) {
   // "you" presence in beta, from the observer's roster (it never goes through toxiproxy)
   const betaRoster = ix.roster.filter((r) => r.space === "beta");
   const yous = (r) => r.peers.filter((p) => p.name === "you" && p.kind === "endpoint").length;
-  const youPresentNear = (t) => {
-    let before = null;
-    for (const r of betaRoster) {
-      if (r.t <= t) before = r;
-      else break;
-    }
-    if (before && t - before.t <= 4000 && yous(before) > 0) return true;
-    return betaRoster.some((r) => r.t > t && r.t <= t + 10_000 && yous(r) > 0);
-  };
 
-  // (1) every reply sent while a "you" was reachable lands exactly once
+  // (1) EVERY reply a live agent sent to "you" (its send succeeded) lands in `paw inbox` exactly once — whether
+  // or not a mailbox / a "you" presence / the broker was up when it was sent
   const replies = ix.send.filter((s) => s.to === "you" && s.ok && s.space === "beta" && /^re:n/.test(s.text));
   const finalRead = ix.clis.find((c) => c.intent === "read-final" && c.exit === 0);
   let counted = 0;
   for (const s of replies) {
     const n = nonceOf(s.text);
-    if (!youPresentNear(s.t)) continue;
     if (finalRead && s.t > finalRead.start - 30_000) continue; // too late for the last read to have seen it
     counted++;
     const k = copies.get(n)?.size ?? 0;
-    if (!shownAnywhere.has(n)) v.push({ rule: "1-missing", msg: `reply re:${n} (sent by ${s.name} at a time "you" was on the mesh) never showed in any \`paw inbox\``, refs: [ref(s)] });
+    if (!shownAnywhere.has(n)) v.push({ rule: "1-missing", msg: `reply re:${n} (sent by ${s.name}${faultNote(s.t)}) never showed in any \`paw inbox\``, refs: [ref(s)] });
     else if (k > 1) v.push({ rule: "1-twice", msg: `reply re:${n} showed in \`paw inbox\` as ${k} different messages`, refs: [ref(s)] });
   }
 
@@ -112,6 +106,13 @@ export function b2(ix) {
     return best && mbx(best) === 0;
   };
   const sentWhileNoMailbox = replies.filter((s) => noMailboxAt(s.t) && shownAnywhere.has(nonceOf(s.text)));
-  const liveness = { repliesChecked: counted, repliesSentWithNoMailboxAndRead: sentWhileNoMailbox.length, readsWithUnread: unreadSeen, secondHomeRan: second.length > 0 };
-  return verdict("B2-replies-reach-my-inbox-once", "B2", { violations: v, liveness, livenessOk: sentWhileNoMailbox.length >= 1 && unreadSeen >= 1 && second.length > 0 && counted > 0 });
+  // ... and while the broker was unreachable (its send completed across the outage), and while the mailbox was frozen
+  const during = (kinds) => replies.filter((s) => ix.faults.some((f) => kinds.includes(f.fault) && (s.calledAt ?? s.t) >= f.begin && (s.calledAt ?? s.t) <= f.end) && shownAnywhere.has(nonceOf(s.text)));
+  const sentInOutage = during(["nats-down", "proxy-disable"]);
+  const sentWhileMailboxStopped = during(["mailbox-stop"]);
+  const outageReplyPlanned = ix.clis.some((c) => c.outageReply);
+  const mailboxStopPlanned = ix.faults.some((f) => f.fault === "mailbox-stop");
+  const liveness = { repliesChecked: counted, repliesSentWithNoMailboxAndRead: sentWhileNoMailbox.length, repliesSentInBrokerOutageAndRead: sentInOutage.length, repliesSentWhileMailboxStoppedAndRead: sentWhileMailboxStopped.length, readsWithUnread: unreadSeen, secondHomeRan: second.length > 0 };
+  const livenessOk = sentWhileNoMailbox.length >= 1 && (!outageReplyPlanned || sentInOutage.length >= 1) && (!mailboxStopPlanned || sentWhileMailboxStopped.length >= 1) && unreadSeen >= 1 && second.length > 0 && counted > 0;
+  return verdict("B2-replies-reach-my-inbox-once", "B2", { violations: v, liveness, livenessOk });
 }
