@@ -490,6 +490,12 @@ async function act(it, nonce, before) {
     setTimeout(() => void reply(to, to === "you" || to === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce).catch((e) => log(`late reply: ${e.message}`)), Number(m[1]) * 1000);
     return;
   }
+  if ((m = /\becho at \+(\d+)\b/.exec(t)) && nonce && t0() !== undefined) {
+    // a reply sent at a planned moment of the run (ms from T0): B2's reply that goes out while the broker is down
+    const to = it.from;
+    setTimeout(() => void reply(to, to === "you" || to === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce).catch((e) => log(`timed reply: ${e.message}`)), Math.max(0, t0() + Number(m[1]) - Date.now()));
+    return;
+  }
   if (/\becho\b/.test(t) && nonce) return reply(it.from, it.from === "you" || it.from === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce);
   if (/^CRON-/.test(t)) return;
 }

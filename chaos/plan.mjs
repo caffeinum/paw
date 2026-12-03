@@ -151,7 +151,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const others = beta.filter((n) => ["s1", "s2", "s3", "s4", "s5", "s6", "twin", "solo"].includes(n));
     for (let t = b7.dropUntil + 30 * S; t < b7.recoverBy; t += 30 * S) others.forEach((a, k) => obs({ at: t + k * 500, op: "probe", space: "beta", target: a, nonce: nonce(), behaviour: "B7", afterHeal: true }));
     const lr = nonce();
-    step({ at: b7.dropUntil + 90 * S, kind: "cli", lane: "b7", behaviour: "B7", argv: ["dm", "s2", `${lr} echo after 5`, "--space", "beta"], nonce: lr, intent: "dm", target: ["beta", "s2"], lateReply: true, healReply: true, timeoutMs: 2 * M });
+    // to s1: s2 and s6 take B6's 2-5 min busy turns, which would hold the reply back for a reason that isn't B7's
+    step({ at: b7.dropUntil + 90 * S, kind: "cli", lane: "b7", behaviour: "B7", argv: ["dm", "s1", `${lr} echo after 5`, "--space", "beta"], nonce: lr, intent: "dm", target: ["beta", "s1"], lateReply: true, healReply: true, timeoutMs: 2 * M });
     step({ at: b7.recoverBy - 20 * S, kind: "cli", lane: "probe", behaviour: "B7", argv: ["inbox", "--space", "beta", "--json", "--history", "--limit", "500"], intent: "read", healRead: true });
   } else notRun("B7", "filtered out");
 
@@ -582,12 +583,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
   }
 
-  // B2: inbox reads; the second home; a reply in flight across a broker outage (a dm whose answer comes 10s after
-  // it lands, sent 8s before the broker goes down: the reply is sent while it is down)
+  // B2: inbox reads; the second home; a reply sent while the broker is down (a dm 40s ahead — a CLI start + publish
+  // under load takes 5-25s — that asks for its answer at a planned moment, 4s into the outage)
   if (status.B2 === "run") {
     for (const f of host.filter((h) => h.fault === "nats-down" && h.behaviour === "B1")) {
       const n = nonce();
-      step({ at: f.at - 8 * S, kind: "cli", lane: "b1", behaviour: "B2", argv: ["dm", "s1", `${n} echo after 10`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
+      step({ at: f.at - 40 * S, kind: "cli", lane: "b1", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
     }
     for (let t = chaosFrom + 10 * S; t < chaosTo + 60 * S; t += 20 * S) {
       step({ at: t, kind: "cli", lane: "probe", behaviour: "B2", argv: ["inbox", "--space", "beta", "--json"], intent: "read", pair: `p${t}`, pairIdx: 0 });
