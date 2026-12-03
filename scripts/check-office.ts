@@ -56,7 +56,7 @@ console.log("1. mapping");
   assert(w.status === "working" && w.activity === "Bash · paw", `working + pending tool → "Bash · paw", never the tool's arguments (${w.activity})`);
   assert(desiredFor(row("a", { mesh: "idle", busy: true })).status === "working", "paw's busy inference counts as working");
   assert(desiredFor(row("a", { mesh: "working", git: undefined })).activity === "working", "no git → no repo, never the folder path");
-  assert(desiredFor(row("a", { mesh: "working", tool: { id: "t", name: "mcp__cotal__cotal_dm", summary: "" } })).activity === "cotal_dm · paw", "an MCP tool shows its own name");
+  assert(desiredFor(row("a", { mesh: "working", tool: { id: "t", name: "mcp__plugin_cotal_cotal__cotal_dm", summary: "" } })).activity === "cotal_dm · paw", "an MCP tool shows its own name");
   assert(toolName("mcp__claude_ai_Linear__list_issues") === "list_issues" && toolName("Read") === "Read", "toolName strips the mcp__server__ prefix");
   assert(desiredFor(row("a", { mesh: "waiting", busy: true })).status === "waiting", "waiting → waiting (even though paw's busy inference counts it as mid-turn)");
   // #82: the status table — running a turn → working, waiting on input and not running → waiting, else idle

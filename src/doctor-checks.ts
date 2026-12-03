@@ -53,7 +53,8 @@ import { checkSignerRoot } from "./signer-root.ts";
 import { listSleeping, scanRecords } from "./sleep-state.ts";
 import { DEFAULT_SPACE } from "./space.ts";
 import { ORIGIN, readTeleported } from "./teleport-plan.ts";
-import { legacyCwdFiles, migratePersonaCwdText } from "./persona-cwd.ts";
+import { legacyCwdFiles, migratePersonaCwdText, spacePersonaFiles } from "./persona-cwd.ts";
+import { channelFindings, channelRefusal } from "./persona-channels.ts";
 import { blockersOf, endCommand, legacyCwdDaemon } from "./persona-cwd-gate.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
@@ -1600,6 +1601,34 @@ export function checkPersonaCwd(ctx: DoctorCtx, s: string): Row[] {
   }];
 }
 
+/** Personas whose claudeArgs no plugin-channel launch accepts (src/persona-channels.ts): the redundant dev flag paw drops
+ *  on the next run, and every other channel or flag that refuses the agent at spawn. */
+export function checkPersonaChannels(ctx: DoctorCtx, s: string): Row[] {
+  const tilde = tildeOf(ctx.home);
+  const found = spacePersonaFiles(spaceDir(ctx, s)).flatMap((f) => {
+    try {
+      const findings = channelFindings(readFileSync(f, "utf8"), tilde(f));
+      const refusal = channelRefusal(findings, tilde(f));
+      return refusal || findings.redundant ? [{ f, refusal, redundant: findings.redundant }] : [];
+    } catch (e) {
+      return [{ f, refusal: strip((e as Error).message), redundant: false }];
+    }
+  });
+  const refused = found.flatMap((x) => (x.refusal ? [strip(x.refusal)] : []));
+  if (refused.length)
+    return [{
+      id: "personas.channels",
+      space: s,
+      status: "fail",
+      fact: `${refused.length} ${plural(refused.length, "agent's", "agents'")} claudeArgs carry a channel or flag the plugin-channel launch refuses — ${plural(refused.length, "it doesn't", "they don't")} start`,
+      items: refused,
+      command: "edit each named persona's claudeArgs",
+    }];
+  if (found.length)
+    return [{ id: "personas.channels", space: s, status: "warn", fact: `${found.length} ${plural(found.length, "persona's", "personas'")} claudeArgs still carry \`--dangerously-load-development-channels server:cotal\` — the next paw command drops it`, items: found.map((x) => tilde(x.f)) }];
+  return [];
+}
+
 export function checkFrozen(ctx: DoctorCtx, s: string): Row[] {
   const copies: Array<{ name: string; to: string; at?: string; folder?: string; pin?: string; written?: number }> = [];
   for (const { name, file } of personaFiles(ctx, s)) {
@@ -1738,6 +1767,7 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
     ["agents.folder", () => checkAgentsFolder(ctx, s)],
     ["frozen", () => checkFrozen(ctx, s)],
     ["personas.cwd", () => checkPersonaCwd(ctx, s)],
+    ["personas.channels", () => checkPersonaChannels(ctx, s)],
     ["sleep", () => checkSleep(ctx, s)],
     ["chat-inboxes", () => checkChatInboxes(ctx, s)],
     ["empty", () => checkEmpty(ctx, s)],

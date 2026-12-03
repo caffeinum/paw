@@ -25,9 +25,9 @@ now pinned EXACT at 3.4.0 — every 0.192 package pins 3.4.0, and a dedupe to 3.
   StopFailure AND the new interrupt-watch idle path (`endInterruptedTurn`) report `working` + `background: …`
   through `idleOrBackground`; UserPromptSubmit, a prompt-less PreToolUse turn start and SessionEnd clear it.
   `structured-host.cjs` bundles the same transport; paw runs no structured seats, so it is left unpatched.
-  Since the plugin channel (below) claude runs the cotal-mesh plugin's own mcp.cjs, not node_modules', so these
-  hunks reach NO claude seat (the hub is refused, the sandbox loads the plugin too) — upstream them. Until then a
-  seat's Stop reports plain idle (the office still infers background work from transcripts).
+  Since the plugin channel (below) claude runs the cotal-mesh plugin from its cache, so paw lays its patched runtime
+  INTO that cache before every launch (`preparePluginCache`, src/cotal-plugin.ts): the hunks reach every seat, the
+  sandbox's VM cache included. Upstreaming them is still the way to drop the patch.
 - `@nats-io/transport-node@3.4.0` — unchanged (3.5.0 skips the flush on stale/internal closes but still awaits an
   explicit `close()` unbounded).
 
@@ -68,7 +68,6 @@ execs claude.
   checks the stores, and a restart with no manager running does the same.
 - `agent: acp` is refused at spawn (src/acp-agent.ts `acpRefusal`): the vendored cotal-connector-acp speaks the
   pre-0.192 control protocol ([agents.md#acp](agents.md#acp)).
-- The re-ported connector patch reaches only node_modules' `mcp.cjs`, which no claude seat runs any more (above).
 - The team2027 broker stays on cotal-ai 0.100.2 (cotal-host/Dockerfile): 0.192 clients against 0.100.2 delivery
   daemons are untested; prove it in the gate.
 
@@ -83,13 +82,15 @@ through `allowedChannelPlugins` with no dev prompt. What the connector does to c
 - replaces the dev pair with `--channels plugin:cotal@cotal-mesh`, drops `--plugin-dir <node_modules connector>` (its
   hooks would run twice) and cotal's own `cotal` entry from `--mcp-config` (the plugin's `plugin:cotal:cotal` is the
   seat; it inherits claude's env — launch material, control socket, COTAL_* — exactly as cotal's entry did);
-- drops `--strict-mcp-config`: claude connects NO plugin server under it. So the operator's USER-scope
-  `~/.claude.json` servers now load into every agent (no per-launch setting turns them off; only managed
-  settings can) — move them out of user scope if an agent must not have them;
+- drops `--strict-mcp-config`: claude connects NO plugin server under it. In its place the composed `--settings`
+  carries `deniedMcpServers` naming every user-scope and folder-local (`~/.claude.json` projects[folder]) server
+  the launch's own `--mcp-config` doesn't declare (claude honours it from `--settings`: verified 2026-12-03 with
+  `claude -p --output-format stream-json`'s init event). A sandboxed seat denies none: its user scope is its VM's;
 - merges every `--settings` (cotal's, a persona's claudeArgs file — the GitHub App identity — and paw's) into ONE
   inline value (claude keeps the last one, src/launch-settings.ts): `enabledPlugins["cotal@cotal-mesh"] = true` per
   launch (never user/local scope: it would add cotal's 11 hooks to every claude session), every other user-enabled
-  plugin that ships MCP servers `false` (artil, slack today — their skills go with them), `disableClaudeAiConnectors`;
+  plugin that ships MCP servers `false` — enabled at user, or the folder's project/local scope (artil, slack today;
+  their skills go with them), `disableClaudeAiConnectors`;
 - `confirm` = claude's registration notice `messages from plugin:cotal@cotal-mesh inject directly in this session`;
   `onceNeedsConfirmed`/`idleWakeNeedsConfirmed` reworded for it, `launchHint` dropped;
 - refuses hub mode and `headless:` (the hub can't serve a seat whose command comes from the plugin's .mcp.json;
@@ -98,12 +99,24 @@ The pin (src/cotal-plugin.ts, checked on EVERY launch and by doctor `cotal.plugi
 connector version to the Cotal.git commit its tag names (0.192.0 → 1fa7d3f8b9c3…); `~/.claude/settings.json`
 `extraKnownMarketplaces["cotal-mesh"].source.ref` must be that SHA (claude then never moves the clone), the clone's
 HEAD must be it, its `claude-plugin/cotal` plugin.json version must equal the connector's, a cached copy of that
-version must equal the clone's seat/mcp/hook; no user-scope enable, no user `cotal` MCP entry, no user install.
+version must hold either the clone's or paw's patched runtime (anything else is refused; the launch writes paw's
+— `preparePluginCache`: copies the plugin from the clone when claude has no cache yet, replaces each runtime file
+still the clone's with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal` MCP entry, no user install.
 Doctor also checks the org's cached `remote-settings.json` allows the plugin and flags stray cache copies.
 Sandboxed seats: the clone is mounted ro at `/paw/cotal-mesh`, the VM's claude dir gets the same pinned
 marketplace (`settings.json` + `plugins/known_marketplaces.json`), no `--mcp-config` reaches the VM, and
 `sandboxOwnMcp: false` (strict) is refused. The mesh-seat marker in `ps` (named.ts) is `--channels
-plugin:cotal@cotal-mesh`. Unproven until the gate: flag-scope enablement loading the plugin with no install
+plugin:cotal@cotal-mesh`, or `--dangerously-load-development-channels server:cotal` for a seat an older release
+started and a release+restart left running (adopt/relocate/sessions must never call it a hand-run claude).
+Pre-flight: `paw release` (activating), `paw restart`, a runtime switch and a fresh manager start refuse while
+`pluginLaunchProblems` (the pin + the org's channel policy) reports anything — the old release keeps serving.
+Personas (src/persona-channels.ts): a `claudeArgs` dev-channel flag naming only `server:cotal` is dropped by paw
+itself (bin/paw.ts, cotald supervise, the restart's persona pass; idempotent, under the persona lock). Any other
+channel (team2027's 2027-intern: `server:artil-messages`) or `--strict-mcp-config` is left as is and named every
+run, by doctor `personas.channels` (✕) and at that agent's spawn: no supported path carries a second dev channel,
+artil's wake is the mailbox relay (`artil link` + `artil listen on --client hermes` in the folder) — the operator's
+call, before the restart. Tool names: a plugin seat's are `mcp__plugin_cotal_cotal__*`; transcript.ts `meshTool`
+reads both that and pre-plugin `mcp__cotal__*`. Unproven until the gate: flag-scope enablement loading the plugin with no install
 record, and the VM's claude accepting the mounted marketplace.
 
 ## cotal 0.110.0

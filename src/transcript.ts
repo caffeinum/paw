@@ -13,6 +13,7 @@
  * to, so nothing in this module needs a broker, a manager, or a running agent.
  */
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { COTAL_PLUGIN_TOOL_SERVER } from "./cotal-plugin.ts";
 import { isClaudeHarness } from "./session.ts";
 
 /** One content part of a claude transcript record. */
@@ -57,7 +58,8 @@ export const HIDDEN = new Set(["ToolSearch"]); // pure plumbing, no signal in a 
  * The bare cotal tool name if `name` is one of the mesh tools, however it was invoked — else undefined.
  *
  * WHY THIS EXISTS: the mesh rules used to test `name.startsWith("cotal_")`, but an agent never calls a
- * bare `cotal_dm`. It calls the MCP-namespaced `mcp__cotal__cotal_dm`, so every rule keyed on that
+ * bare `cotal_dm`. It calls the MCP-namespaced `mcp__plugin_cotal_cotal__cotal_dm` (`mcp__cotal__cotal_dm` before
+ * the plugin channel), so every rule keyed on that
  * prefix silently never fired: an agent's outgoing DM rendered as an ordinary tool call, and the
  * discovery plumbing meant to be hidden was printed in full. Both were live in `paw log` output.
  *
@@ -67,8 +69,12 @@ export const HIDDEN = new Set(["ToolSearch"]); // pure plumbing, no signal in a 
 export function meshTool(name: string): string | undefined {
   if (!name.startsWith("mcp__")) return name.startsWith("cotal_") ? name : undefined;
   const [, server, ...rest] = name.split("__");
-  return server === "cotal" && rest.length ? rest.join("__") : undefined;
+  return MESH_SERVERS.has(server!) && rest.length ? rest.join("__") : undefined;
 }
+
+/** The mesh's MCP server as claude names it in a tool: the plugin's `plugin:cotal:cotal` (every seat since the plugin
+ *  channel), and cotal's own `cotal` entry in transcripts from before it. */
+const MESH_SERVERS = new Set([COTAL_PLUGIN_TOOL_SERVER, "cotal"]);
 
 export function oneLine(s: string, max = 200): string {
   const flat = s.replace(/\s+/g, " ").trim();

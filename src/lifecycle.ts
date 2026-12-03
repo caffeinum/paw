@@ -103,6 +103,8 @@ import { PS_ENV } from "./ps-env.ts";
 import { mailboxOwnerHome, managerOwnerHome, sameHome } from "./daemon-home.ts";
 export { mailboxOwnerHome, managerOwnerHome, sameHome };
 import { heldMessage, holdOn, migratePersonaCwd, reportPersonaCwd } from "./persona-cwd-gate.ts";
+import { migratePersonaChannels, reportPersonaChannels } from "./persona-channels.ts";
+import { assertPluginLaunchable } from "./cotal-plugin.ts";
 import { resolveSeatCap, seatCapArgs, seatCapOfCommands, seatCapText, MAX_SEATS_ENV } from "./seat-cap.ts";
 export { resolveSpace };
 
@@ -1875,6 +1877,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     // switch would strand us with none.
     assertRuntimeUsable(runtime);
     await assertIssuedStoresRetained(space, server);
+    assertPluginLaunchable(`switching ${space}'s manager runtime`);
     console.error(
       `paw: switching manager runtime ${running} → ${runtime} — restarting (durable agents re-wake on next chat/open)`,
     );
@@ -1910,6 +1913,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     // The personas move BEFORE the issued-store gate: a refused start must not also leave them on `cwd:`.
     await migrateBeforeFreshStart(space);
     await assertIssuedStoresRetained(space, server);
+    assertPluginLaunchable(`starting ${space}'s manager`);
   }
 
   if (previous === undefined) {
@@ -2290,6 +2294,11 @@ function migrateBeforeStart(space: string): void {
   } catch (e) {
     console.error(`paw: the restart's \`cwd:\` → \`pawCwd:\` pass failed — ${(e as Error).message}`);
   }
+  try {
+    reportPersonaChannels(migratePersonaChannels(pawHomeDir(), { only: space }), (line) => console.error(line));
+  } catch (e) {
+    console.error(`paw: the restart's claudeArgs dev-channel pass failed — ${(e as Error).message}`);
+  }
 }
 
 /**
@@ -2325,6 +2334,7 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
   const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
+  assertPluginLaunchable(`restarting ${space}'s manager`); // every claude it revives would refuse — the old manager keeps serving
   await withLock(space, async () => {
     await ensureMeshFor(space, server);
     if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first

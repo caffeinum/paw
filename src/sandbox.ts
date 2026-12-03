@@ -34,7 +34,7 @@ import { isRemoteSpace } from "./server.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
-import { assertCotalPlugin, claudeDirs, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL } from "./cotal-plugin.ts";
+import { assertCotalPlugin, claudeDirs, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, preparePluginCache } from "./cotal-plugin.ts";
 import { collectSandboxSkills, readSandboxSkills, SANDBOX_SKILLS_MOUNT, type SandboxSkillSet, type SkillSelection } from "./sandbox-skills.ts";
 
 /** Where the agent's claude config dir is mounted inside the VM (the image's CLAUDE_CONFIG_DIR). */
@@ -467,6 +467,8 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
     throw new Error(`paw: "${o.name}" sets sandboxOwnMcp: false, which meant --strict-mcp-config — under it claude connects no plugin server, and the seat is the cotal plugin's; drop the key`);
   const plugin = assertCotalPlugin(claudeDirs(env));
   seedSandboxClaude(claudeDir, cwd, { ownMcp, cotalPin: plugin.sha });
+  // The VM's claude runs the plugin from its own cache (/paw/claude): paw's patched runtime goes there too.
+  preparePluginCache(claudeDir, plugin);
   const home = claimSandboxHome(o.space, o.name, env);
 
   const args = [...spec.args];

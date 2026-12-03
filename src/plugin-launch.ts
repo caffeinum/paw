@@ -10,9 +10,8 @@
  */
 import { claudeConnector } from "@cotal-ai/connector-claude-code";
 import { readFileSync, writeFileSync } from "node:fs";
-import { COTAL_PLUGIN_CHANNEL } from "./cotal-plugin.ts";
+import { COTAL_PLUGIN_CHANNEL, LEGACY_DEV_CHANNELS_FLAG as DEV_FLAG } from "./cotal-plugin.ts";
 
-const DEV_FLAG = "--dangerously-load-development-channels";
 const DEV_REF = "server:cotal";
 
 /** Replace the one `flag value` pair in args with `replacement`. Throws unless exactly one is there. */
@@ -56,7 +55,7 @@ export function toPluginChannel(args: string[]): void {
 export function assertPluginChannelOnly(args: string[]): void {
   const channels = args.flatMap((a, i) => (a === "--channels" ? [args[i + 1]] : []));
   if (channels.length !== 1 || channels[0] !== COTAL_PLUGIN_CHANNEL)
-    throw new Error(`paw: a seat's only --channels is ${COTAL_PLUGIN_CHANNEL}, this launch passes ${JSON.stringify(channels)} — drop --channels from the agent's claudeArgs`);
+    throw new Error(`paw: a seat's only --channels is ${COTAL_PLUGIN_CHANNEL}, this launch passes ${JSON.stringify(channels)} — drop --channels from the agent's claudeArgs (\`paw doctor\` personas.channels)`);
   for (const f of [DEV_FLAG, "--strict-mcp-config"])
-    if (args.includes(f)) throw new Error(`paw: this launch passes ${f}, which cuts the seat off its plugin channel — drop it from the agent's claudeArgs`);
+    if (args.includes(f)) throw new Error(`paw: this launch passes ${f}, which cuts the seat off its plugin channel — drop it from the agent's claudeArgs (\`paw doctor\` personas.channels names the fix)`);
 }

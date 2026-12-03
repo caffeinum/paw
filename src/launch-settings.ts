@@ -5,9 +5,13 @@
  *
  * paw's part, per launch and never at user/local scope:
  *  - `enabledPlugins["cotal@cotal-mesh"] = true`: the seat's channel and its hooks (src/cotal-plugin.ts);
- *  - every OTHER user-enabled plugin that ships MCP servers → false. A plugin seat can't run under
- *    `--strict-mcp-config` (claude connects no plugin server there), so without strict these would start in
- *    every agent — the operator's own accounts (artil, slack) included. Their skills go with them;
+ *  - every OTHER plugin enabled at user, project or local scope (the agent's folder) that ships MCP servers → false.
+ *    A plugin seat can't run under `--strict-mcp-config` (claude connects no plugin server there), so without
+ *    strict these would start in every agent — the operator's own accounts (artil, slack) included. Their skills go
+ *    with them;
+ *  - `deniedMcpServers`: every user-scope and local-scope (`~/.claude.json` projects[folder]) MCP server the launch's
+ *    own `--mcp-config` (what `paw mcp` shares, the persona's) does not declare — the operator's browser, accounts and
+ *    tools are not an agent's. claude honours the key from `--settings` (verified 2026-12-03, claude -p init event);
  *  - `disableClaudeAiConnectors`: the operator's claude.ai connectors are never an agent's.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -50,11 +54,25 @@ function parseSettings(value: string, hostPath: (p: string) => string): Json {
   return parsed;
 }
 
-/** User-enabled plugins (not cotal) that declare MCP servers, or whose install paw can't read — each to be turned off. */
-export function mcpPluginsToDisable(dirs: ClaudeDirs): string[] {
-  const settingsFile = join(dirs.config, "settings.json");
-  const enabled = existsSync(settingsFile) ? (JSON.parse(readFileSync(settingsFile, "utf8")) as Json).enabledPlugins : undefined;
-  if (!isObj(enabled)) return [];
+const readObj = (file: string): Json | undefined => {
+  if (!existsSync(file)) return undefined;
+  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (!isObj(parsed)) throw new Error(`paw: ${file} is not a JSON object`);
+  return parsed;
+};
+
+/** enabledPlugins as claude resolves them for a session in `cwd`: user, then the folder's project and local settings. */
+function enabledPlugins(dirs: ClaudeDirs, cwd: string | undefined): Json {
+  const files = [join(dirs.config, "settings.json"), ...(cwd ? [join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")] : [])];
+  return files.reduce<Json>((acc, f) => {
+    const e = readObj(f)?.enabledPlugins;
+    return isObj(e) ? { ...acc, ...e } : acc;
+  }, {});
+}
+
+/** Plugins enabled for a session in `cwd` (not cotal) that declare MCP servers, or whose install paw can't read — each to be turned off. */
+export function mcpPluginsToDisable(dirs: ClaudeDirs, cwd?: string): string[] {
+  const enabled = enabledPlugins(dirs, cwd);
   const installedFile = join(dirs.config, "plugins", "installed_plugins.json");
   const installed = existsSync(installedFile) ? (JSON.parse(readFileSync(installedFile, "utf8")) as Json).plugins : undefined;
   const records = isObj(installed) ? installed : {};
@@ -73,14 +91,40 @@ export function mcpPluginsToDisable(dirs: ClaudeDirs): string[] {
     });
 }
 
-/** Fold every `--settings` in args into one inline value carrying paw's per-launch plugin settings. Mutates args. */
-export function composeLaunchSettings(args: string[], o: { disable: string[]; hostPath: (p: string) => string }): void {
+/** The server names every `--mcp-config` in args declares (inline JSON, or a file read through `hostPath`). */
+function launchMcpServers(args: string[], hostPath: (p: string) => string): Set<string> {
+  const names = new Set<string>();
+  args.forEach((a, i) => {
+    if (a !== "--mcp-config") return;
+    const v = args[i + 1];
+    if (v === undefined) throw new Error("paw: the claude launch ends with a bare --mcp-config");
+    const cfg = v.trimStart().startsWith("{") ? (JSON.parse(v) as unknown) : readObj(hostPath(v));
+    if (!isObj(cfg)) throw new Error(`paw: --mcp-config ${v} is not a JSON object`);
+    for (const n of Object.keys(isObj(cfg.mcpServers) ? cfg.mcpServers : {})) names.add(n);
+  });
+  return names;
+}
+
+/** The operator's user-scope and `cwd`-local MCP servers (~/.claude.json) that the launch's own `--mcp-config` doesn't declare. */
+export function mcpServersToDeny(dirs: ClaudeDirs, cwd: string | undefined, args: string[], hostPath: (p: string) => string): string[] {
+  const user = readObj(dirs.userJson);
+  const local = cwd && isObj(user?.projects) ? (user.projects as Json)[cwd] : undefined;
+  const declared = [user?.mcpServers, isObj(local) ? local.mcpServers : undefined].flatMap((m) => (isObj(m) ? Object.keys(m) : []));
+  const shared = launchMcpServers(args, hostPath);
+  return [...new Set(declared)].filter((n) => !shared.has(n));
+}
+
+/** Fold every `--settings` in args into one inline value carrying paw's per-launch plugin and MCP settings. Mutates args. */
+export function composeLaunchSettings(args: string[], o: { disable: string[]; deny: string[]; hostPath: (p: string) => string }): void {
   const merged = takeSettings(args).map((v) => parseSettings(v, o.hostPath)).reduce(deepMerge, {} as Json);
   const theirs = isObj(merged.enabledPlugins) ? merged.enabledPlugins : {};
   if (theirs[COTAL_PLUGIN_ID] === false) throw new Error(`paw: this agent's --settings turn ${COTAL_PLUGIN_ID} off — the seat would never reach the mesh; drop that key`);
+  const denied = merged.deniedMcpServers ?? [];
+  if (!Array.isArray(denied)) throw new Error(`paw: this agent's --settings deniedMcpServers is not an array`);
   const ours = deepMerge(merged, {
     enabledPlugins: { ...theirs, ...Object.fromEntries(o.disable.filter((id) => theirs[id] !== true).map((id) => [id, false])), [COTAL_PLUGIN_ID]: true },
     disableClaudeAiConnectors: true,
   });
+  ours.deniedMcpServers = [...denied, ...o.deny.map((serverName) => ({ serverName }))];
   args.push("--settings", JSON.stringify(ours));
 }

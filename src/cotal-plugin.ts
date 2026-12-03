@@ -2,19 +2,20 @@
  * The cotal Claude Code plugin every paw claude seat joins the mesh through (`--channels plugin:cotal@cotal-mesh`).
  *
  * claude runs the plugin's own seat (`node ${CLAUDE_PLUGIN_ROOT}/dist/seat.cjs`, server `plugin:cotal:cotal`) and its
- * hooks from the `cotal-mesh` marketplace — never paw's node_modules copy. The seat and the manager's launcher
+ * hooks from its cache of the `cotal-mesh` marketplace, whose runtime bundles paw replaces with its patched
+ * connector's (same release, patches/ applied) — never `--plugin-dir` on node_modules. The seat and the manager's launcher
  * exchange a versioned control key and launch material, so the plugin MUST be the exact cotal release paw's
  * connector is: the marketplace is pinned to that release's commit ({@link PLUGIN_PINS}) and every launch and
- * `paw doctor` refuse a mismatch here. File reads only — never a git or claude spawn, never a write. A leaf:
- * it never imports cotal.
+ * `paw doctor` refuse a mismatch here. Never a git or claude spawn; its one write is claude's cached copy of this
+ * plugin, which carries paw's patched runtime ({@link preparePluginCache}). A leaf: it never imports cotal.
  *
  * Pinning is the operator's one user-scope step (it enables nothing, adds no hook):
  *   `extraKnownMarketplaces["cotal-mesh"].source.ref = <sha>` in ~/.claude/settings.json, then
  *   `claude plugin marketplace update cotal-mesh`. The plugin is enabled PER LAUNCH only (src/launch-settings.ts).
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const COTAL_MARKETPLACE = "cotal-mesh";
@@ -23,19 +24,29 @@ export const COTAL_PLUGIN_ID = `cotal@${COTAL_MARKETPLACE}`;
 export const COTAL_PLUGIN_CHANNEL = `plugin:${COTAL_PLUGIN_ID}`;
 export const COTAL_MARKETPLACE_URL = "git@github.com:Cotal-AI/Cotal.git";
 const PLUGIN_SUBDIR = join("claude-plugin", "cotal");
-/** The files claude runs from the plugin: the seat, the MCP server it loads, the hook client. */
-const PLUGIN_RUNTIME = ["dist/seat.cjs", "dist/mcp.cjs", "dist/hook.cjs"];
+/** claude's tool-name server segment for the plugin's server `plugin:cotal:cotal`: `mcp__plugin_cotal_cotal__cotal_dm`. */
+export const COTAL_PLUGIN_TOOL_SERVER = "plugin_cotal_cotal";
+/**
+ * The code claude runs from the plugin: the seat, the MCP server it loads, the hook/monitor clients. Each is the
+ * same bundle paw's connector ships, so claude's cached copy carries paw's patched one (patches/, the goodbye-flush
+ * bound and PAW_BACKGROUND_PROBE live in mcp.cjs) — written by {@link preparePluginCache} before every launch.
+ */
+const PLUGIN_RUNTIME = ["dist/seat.cjs", "dist/mcp.cjs", "dist/hook.cjs", "dist/monitor.cjs", "dist/command-reader.cjs"];
 
 /** cotal release → the Cotal.git commit its tag names (`v<ver>`, `@cotal-ai/*@<ver>`). A bump adds a row. */
 export const PLUGIN_PINS: Readonly<Record<string, string>> = {
   "0.192.0": "1fa7d3f8b9c33aa3b4c6365f2cea16c409c96477",
 };
 
-const MESH_FLAG = `--channels ${COTAL_PLUGIN_CHANNEL}`;
+/** The dev-channel flag claude seats joined the mesh through before the plugin channel; refused in a launch now. */
+export const LEGACY_DEV_CHANNELS_FLAG = "--dangerously-load-development-channels";
 
-/** Is this `ps` command line a paw/cotal mesh seat? Every managed claude carries the plugin channel flag. */
+/** A seat's `ps` marker: the plugin channel, or the dev channel a seat from an older release still runs on. */
+const MESH_FLAGS = [`--channels ${COTAL_PLUGIN_CHANNEL}`, `${LEGACY_DEV_CHANNELS_FLAG} server:cotal`];
+
+/** Is this `ps` command line a paw/cotal mesh seat? Every managed claude carries one of {@link MESH_FLAGS}. */
 export function isMeshCommand(cmd: string): boolean {
-  return cmd.includes(MESH_FLAG);
+  return MESH_FLAGS.some((f) => cmd.includes(f));
 }
 
 export interface ClaudeDirs {
@@ -51,10 +62,15 @@ export function claudeDirs(env: NodeJS.ProcessEnv = process.env, home = homedir(
   return { config: dir || join(home, ".claude"), userJson: join(dir || home, ".claude.json") };
 }
 
+/** paw's installed (patched) @cotal-ai/connector-claude-code dir. Resolved, not imported: named.ts/fleet.ts read
+ *  this module's marker, and must not load cotal's connector bundle. */
+function connectorRoot(): string {
+  return dirname(fileURLToPath(new URL("../package.json", import.meta.resolve("@cotal-ai/connector-claude-code"))));
+}
+
 /** The cotal release paw's connector is — the version the plugin must be. */
 export function connectorVersion(): string {
-  // Resolved, not imported: named.ts/fleet.ts read this module's marker, and must not load cotal's connector bundle.
-  const file = fileURLToPath(new URL("../package.json", import.meta.resolve("@cotal-ai/connector-claude-code")));
+  const file = join(connectorRoot(), "package.json");
   const v = (JSON.parse(readFileSync(file, "utf8")) as { name?: unknown; version?: unknown });
   if (v.name !== "@cotal-ai/connector-claude-code" || typeof v.version !== "string" || !v.version) throw new Error(`paw: ${file} is not @cotal-ai/connector-claude-code's package.json with a version`);
   return v.version;
@@ -135,13 +151,51 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
   const cacheRoot = join(plugins, "cache", COTAL_MARKETPLACE, "cotal");
   const cached = existsSync(cacheRoot) ? readdirSync(cacheRoot) : [];
   if (cached.includes(version))
-    for (const f of PLUGIN_RUNTIME) {
-      const a = join(cacheRoot, version, f);
-      const b = join(pluginDir, f);
-      if (!existsSync(a) || !existsSync(b) || !readFileSync(a).equals(readFileSync(b)))
-        problems.push(`claude's cached cotal ${version} (${join(cacheRoot, version)}) differs from the pinned clone at ${f} — remove that cache dir; claude re-copies it from the clone`);
-    }
+    for (const [f, st] of runtimeStates(join(cacheRoot, version), pluginDir))
+      if (st === "foreign")
+        problems.push(`claude's cached cotal ${version} (${join(cacheRoot, version)}) has a ${f} that is neither the pinned clone's nor paw's patched one — remove that cache dir; the next launch writes it again`);
   return { problems, state: { version, sha, clone, pluginDir, strayCache: cached.filter((d) => d !== version).map((d) => join(cacheRoot, d)) } };
+}
+
+type RuntimeState = "patched" | "upstream" | "foreign" | "missing";
+
+/** Each runtime file of a cached plugin copy: paw's patched bundle, the pinned clone's (claude's own copy), or other. */
+function runtimeStates(cacheDir: string, pluginDir: string): Array<[string, RuntimeState]> {
+  const connector = connectorRoot();
+  return PLUGIN_RUNTIME.map((f) => {
+    const at = join(cacheDir, f);
+    if (!existsSync(at)) return [f, "missing"];
+    const bytes = readFileSync(at);
+    if (bytes.equals(readFileSync(join(connector, f)))) return [f, "patched"];
+    const upstream = join(pluginDir, f);
+    return [f, existsSync(upstream) && bytes.equals(readFileSync(upstream)) ? "upstream" : "foreign"];
+  });
+}
+
+/**
+ * Make claude's cached copy of the plugin (`<config>/plugins/cache/cotal-mesh/cotal/<ver>`, what
+ * `${CLAUDE_PLUGIN_ROOT}` names) run paw's patched runtime: created from the pinned clone when claude has none yet,
+ * and every file still the clone's replaced (atomically) with paw's connector's. Throws on a file that is neither,
+ * and unless every runtime file is paw's afterwards. Called right before each claude launch; claude re-copying the
+ * cache from the clone is undone at the next one. Returns the files it wrote.
+ */
+export function preparePluginCache(config: string, state: PluginState): string[] {
+  const cacheDir = join(config, "plugins", "cache", COTAL_MARKETPLACE, "cotal", state.version);
+  if (!existsSync(cacheDir)) cpSync(state.pluginDir, cacheDir, { recursive: true });
+  const connector = connectorRoot();
+  const written: string[] = [];
+  for (const [f, st] of runtimeStates(cacheDir, state.pluginDir)) {
+    if (st === "patched") continue;
+    if (st === "foreign") throw new Error(`paw: ${join(cacheDir, f)} is neither the pinned cotal ${state.version} clone's nor paw's patched copy — remove ${cacheDir}; the next launch writes it again`);
+    const target = join(cacheDir, f);
+    const tmp = `${target}.paw-${process.pid}.tmp`;
+    writeFileSync(tmp, readFileSync(join(connector, f)), { mode: 0o644 });
+    renameSync(tmp, target);
+    written.push(target);
+  }
+  const off = runtimeStates(cacheDir, state.pluginDir).filter(([, st]) => st !== "patched");
+  if (off.length) throw new Error(`paw: claude's cotal plugin cache ${cacheDir} still runs unpatched ${off.map(([f]) => f).join(", ")} after paw wrote its copy`);
+  return written;
 }
 
 /** Throw unless the cotal plugin claude will load is exactly paw's cotal release. Called on every claude launch. */
@@ -149,6 +203,21 @@ export function assertCotalPlugin(dirs: ClaudeDirs = claudeDirs()): PluginState 
   const { problems, state } = cotalPluginProblems(dirs);
   if (problems.length || !state) throw new Error(`paw: the cotal plugin can't serve this launch:\n  - ${problems.join("\n  - ")}`);
   return state;
+}
+
+/**
+ * The pre-flight a release swap and a manager start run: every problem that would make each claude spawn refuse
+ * (the plugin pin, the org's channel policy), found while the running release still serves. Read-only.
+ */
+export function pluginLaunchProblems(dirs: ClaudeDirs = claudeDirs()): string[] {
+  const policy = channelPolicyProblem(dirs);
+  return [...cotalPluginProblems(dirs).problems, ...(policy ? [policy] : [])];
+}
+
+/** Throw, naming `what` is refused, while {@link pluginLaunchProblems} reports anything. */
+export function assertPluginLaunchable(what: string, dirs: ClaudeDirs = claudeDirs()): void {
+  const problems = pluginLaunchProblems(dirs);
+  if (problems.length) throw new Error(`paw: ${what} refused — every claude spawn would fail on the cotal plugin:\n  - ${problems.join("\n  - ")}\n  (\`paw doctor\` row cotal.plugin)`);
 }
 
 /** The org's channel policy as claude last cached it (`remote-settings.json`): channels on, and this plugin allowed. */

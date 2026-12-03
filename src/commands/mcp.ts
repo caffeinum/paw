@@ -2,9 +2,9 @@
  * `paw mcp` — which of YOUR MCP servers paw's agents get.
  *
  * A paw agent launches with the cotal plugin's MCP server and the servers shared here. It can no longer use
- * `--strict-mcp-config` (claude connects no plugin server under it, and the seat is the plugin's), so the
- * operator's USER-scope servers (~/.claude.json mcpServers) load too; MCP-carrying user plugins and claude.ai
- * connectors are turned off per launch (src/launch-settings.ts). Sharing one is a deliberate act, and until now it had no
+ * `--strict-mcp-config` (claude connects no plugin server under it, and the seat is the plugin's), so the operator's
+ * USER/local-scope servers (~/.claude.json) are denied per launch instead (`deniedMcpServers`, every name not shared
+ * here), and MCP-carrying plugins and claude.ai connectors are turned off (src/launch-settings.ts). Sharing one is a deliberate act, and until now it had no
  * surface at all — you had to hand-write cotal's config file and know that paw spawns under the
  * connector name `claude`.
  *

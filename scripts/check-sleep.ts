@@ -147,9 +147,9 @@ ok("#4 stopAgent drops the sleep record, so a DM can't resurrect it", !isAsleep(
 ok("#4 clearSleep reports when there was nothing", !clearSleep("s", "a"));
 
 // #5 runtime channel joins since the process started
-const join1 = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cotal__cotal_join", input: { channel: "team2027" } }] } });
-const joinGen = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cotal__cotal_join", input: { channel: "general" } }] } });
-const leave1 = t("2026-10-02T10:10:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cotal__cotal_leave", input: { channel: "team2027" } }] } });
+const join1 = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__plugin_cotal_cotal__cotal_join", input: { channel: "team2027" } }] } });
+const joinGen = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__plugin_cotal_cotal__cotal_join", input: { channel: "general" } }] } });
+const leave1 = t("2026-10-02T10:10:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__plugin_cotal_cotal__cotal_leave", input: { channel: "team2027" } }] } });
 const now5 = at("2026-10-02T11:00:00Z");
 ok("#5 a runtime cotal_join is found", scanActivity([join1], since, now5).joined.join() === "team2027");
 ok("#5 #general is not a blocker", scanActivity([joinGen], since, now5).joined.length === 0);

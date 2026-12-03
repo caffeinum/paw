@@ -11,9 +11,9 @@ import { voiceLineFor } from "./personality.ts";
 import { personaTranscriptRoots, readClaudeArgs, readCwd, readHeadless, readNice, readResumeId, readSandbox, transcriptExists } from "./session.ts";
 import { sandboxHostPath, sandboxLaunch } from "./sandbox.ts";
 import { refuseHub } from "./hub/paths.ts";
-import { assertCotalPlugin, claudeDirs, COTAL_PLUGIN_CHANNEL } from "./cotal-plugin.ts";
+import { assertCotalPlugin, claudeDirs, COTAL_PLUGIN_CHANNEL, preparePluginCache } from "./cotal-plugin.ts";
 import { assertPluginChannelOnly, toPluginChannel } from "./plugin-launch.ts";
-import { composeLaunchSettings, mcpPluginsToDisable } from "./launch-settings.ts";
+import { composeLaunchSettings, mcpPluginsToDisable, mcpServersToDeny } from "./launch-settings.ts";
 import { pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { isRemoteSpace } from "./server.ts";
 import { localHost, machineName, stampHost } from "./host-stamp.ts";
@@ -154,13 +154,15 @@ export const pawConnector: Connector = {
     if (readHeadless(opts.configPath))
       throw new Error(`paw: "${opts.name}" is headless, which needs the cotal hub to deliver its messages — the hub can't serve the plugin channel seat, so headless agents are off; drop \`headless:\` from its persona`);
     const dirs = claudeDirs();
-    assertCotalPlugin(dirs);
+    const pluginState = assertCotalPlugin(dirs);
     // `mcpServersExclusive`: cotal hands claude only the servers `paw mcp` shares and passes no ambient server's
     // env. cwd is NOT passed on: cotal ≥0.145 then asserts a user-scope `cotal` MCP entry for its dev channel, which
     // the plugin channel replaces (and paw never writes). The folder's claude trust is paw's (below).
     const cotalOpts: LaunchOpts = { ...opts, cwd: undefined, mcpServersExclusive: true, ...remoteTlsEnv(opts) };
     // A spawn preview: cotal's own validation, nothing written.
     if (opts.validateOnly) return claudeConnector.buildLaunch(cotalOpts);
+    // claude runs the plugin from its cache: paw's patched runtime goes there before every launch (src/cotal-plugin.ts).
+    preparePluginCache(dirs.config, pluginState);
     // The card's `meta.host` comes from the persona's `host:` (src/host-stamp.ts): stamped HERE, by the
     // machine about to launch it, so `paw status`/`paw chat` anywhere on the mesh can say where it runs.
     // No persona (a bare cotal_spawn peer) ⇒ nothing to stamp, and its card claims no host.
@@ -219,8 +221,14 @@ export const pawConnector: Connector = {
     // the durable pin above owns those, and two sources for one session is how you get two writers.
     args.push(...readClaudeArgs(opts.configPath));
     assertPluginChannelOnly(args);
-    // ONE --settings (claude keeps the last): cotal's, the persona's and paw's per-launch plugin enablement merged.
-    composeLaunchSettings(args, { disable: mcpPluginsToDisable(dirs), hostPath: (p) => (sandboxed ? sandboxHostPath(opts.name, opts.configPath!, p) : p) });
+    // ONE --settings (claude keeps the last): cotal's, the persona's and paw's per-launch plugin/MCP settings merged.
+    // A sandboxed seat's user scope is its VM's own (`paw mcp add --to`), so only a host seat denies the operator's.
+    const hostPath = (p: string) => (sandboxed ? sandboxHostPath(opts.name, opts.configPath!, p) : p);
+    composeLaunchSettings(args, {
+      disable: mcpPluginsToDisable(dirs, opts.cwd),
+      deny: sandboxed ? [] : mcpServersToDeny(dirs, opts.cwd, args, hostPath),
+      hostPath,
+    });
 
     // The fleet's shared task list (beads). BEADS_DIR pins every agent to the machine-wide global db
     // (~/.beads) regardless of cwd — bd resolves a repo-local .beads FIRST otherwise, so an agent in
@@ -229,10 +237,8 @@ export const pawConnector: Connector = {
     // BEADS_ACTOR makes the audit trail honest: without it bd falls back to git user.name and every
     // agent-filed task reads "created by Aleksey Bykhun" — the one fact the operator's hover card
     // exists to answer ("which agent filed this?") fabricated away by a default.
-    // PAW_BACKGROUND_PROBE: read by the PATCHED connector's Stop hook (node_modules mcp.cjs) to report a turn that ended
-    // with background work still running as working (beads-y1eg). A plugin-channel seat runs the marketplace's
-    // unpatched mcp.cjs, so it reports plain idle until that lands upstream; the office still infers background work
-    // from transcripts (src/office-background.ts).
+    // PAW_BACKGROUND_PROBE: read by the PATCHED mcp.cjs's Stop hook (patches/, laid into claude's plugin cache by
+    // preparePluginCache) to report a turn that ended with background work still running as working (beads-y1eg).
     const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE };
 
     // The startup watch waits for the plugin channel's registration notice. cotal's workspace-trust replies went

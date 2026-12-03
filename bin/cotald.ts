@@ -35,6 +35,7 @@ import { kitConnector } from "../src/kit.ts";
 import { pawHermesConnector } from "../src/hermes.ts";
 import { pawHome } from "../src/chat-lookup.ts";
 import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
+import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-channels.ts";
 import { pawAcpConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
 
 // Replace the vanilla `claude` connector (just self-registered by the connector-claude-code import) with
@@ -83,6 +84,11 @@ async function supervise(argv: string[]): Promise<void> {
     if (pass.held.length) console.error(heldMessage(pass.held));
   } catch (e) {
     console.error(`cotald: the \`cwd:\` → \`pawCwd:\` pass failed — agents still on \`cwd:\` stay refused: ${(e as Error).message}`);
+  }
+  try {
+    reportPersonaChannels(migratePersonaChannels(pawHome(), { only: space }), (line) => console.error(line));
+  } catch (e) {
+    console.error(`cotald: the claudeArgs dev-channel pass failed — agents whose claudeArgs carry it stay refused at spawn: ${(e as Error).message}`);
   }
 
   const mgr = new Manager({ space, servers: server, runtime, installedExtensions: false, ...(seatCap !== undefined ? { seatCap } : {}) });

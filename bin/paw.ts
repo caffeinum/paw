@@ -23,6 +23,7 @@ import { runCotalPassthrough } from "../src/cotal-tee.ts";
 import { defaultSpaceFor, noteSpaceChoice, spaceChoiceOf } from "../src/space.ts";
 import { pawHome } from "../src/chat-lookup.ts";
 import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
+import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-channels.ts";
 
 // A short form (`paw a` = `paw attach`) is expanded HERE, before anything reads the verb, so the
 // mesh/manager gating, --space injection and the command lookup all see the real name.
@@ -49,6 +50,13 @@ const PERSONA_FILE_VERBS = new Set(["move", "relocate", "teleport"]);
     process.exit(1);
   }
   reportPersonaCwd(pass, (line) => console.error(line));
+  // Same moment, claudeArgs: the dev-channel flag the plugin channel replaced (src/persona-channels.ts).
+  try {
+    reportPersonaChannels(migratePersonaChannels(pawHome()), (line) => console.error(line));
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
   if (pass.held.length) {
     console.error(heldMessage(pass.held));
     if (cmd !== undefined && !wantsHelp && PERSONA_FILE_VERBS.has(cmd)) process.exit(1);
