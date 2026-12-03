@@ -1,9 +1,9 @@
 // B4 — a DM to a stopped / crashed / asleep agent wakes exactly one copy and delivers once, or says it was not
 // sent; a woken agent continues its own conversation; status never shows a dead agent live; what peers sent
 // while it was down reaches it once.
-import { longestRun, receipts, ref, statusRows, stubPidsAt, verdict } from "./lib.mjs";
+import { longestRun, managerTrees, receipts, ref, sampleAt, statusRows, stubPidsAt, verdict } from "./lib.mjs";
 
-const HONEST_NO = /NOT sent|first-run|setup|log ?in|Bypass Permissions|exit(ed)?( with)?( code)? ?1|exited|startup|blocker/i;
+const HONEST_NO = /NOT sent|first-run|setup|log ?in|Bypass Permissions|exit(ed)?( with)?( code)? ?1|exited|startup|blocker|isn't answering/i;
 
 export function b4(ix) {
   const v = [];
@@ -85,10 +85,34 @@ export function b4(ix) {
       if (dead && row?.live === true) v.push({ rule: "5-dead-shown-live", msg: `round ${i}: \`paw status --json\` showed ${a} live after 20s with no process`, refs: [ref(c)] });
     }
   });
+  // (6) a dm while the space's manager is hung (alive, not answering) never starts a second manager: it waits for
+  // the one there or says it isn't answering — and a dm that exits 0 is delivered once, one that doesn't, never
+  const hang = ix.plan.setup.hang;
+  let hungMet = false;
+  if (hang) {
+    const fz = ix.faults.find((f) => f.fid === "alpha-freeze");
+    const win = ix.ps.filter((s) => s.t >= t0 + hang.from && s.t <= t0 + hang.until + 120_000);
+    const [two, twoFrom] = longestRun(win, (s) => managerTrees(s.procs, hang.space).length > 1);
+    if (two > 15_000) v.push({ rule: "6-second-manager", msg: `while ${hang.space}'s manager was hung, ${hang.space} ran ${managerTrees(sampleAt(ix, twoFrom).procs, hang.space).length} manager trees for ${Math.round(two / 1000)}s (a dm must not start a second one)`, refs: [`ps@${twoFrom}`] });
+    for (const c of ix.clis.filter((c) => (c.hungManager || c.afterHang) && c.end !== null)) {
+      const r = receipts(ix, c.nonce, (x) => x.space === hang.space && x.name === hang.agent);
+      if (c.exit === 0) {
+        if (!r.all.length) v.push({ rule: "6-exit0-lost", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager ${c.hungManager ? "hung" : "just thawed"}) exited 0 but ${c.nonce} never arrived`, refs: [ref(c)] });
+        else if (r.first.length > 1) v.push({ rule: "6-twice", msg: `${c.nonce} arrived as ${r.first.length} distinct messages`, refs: r.first.map(ref) });
+      } else {
+        if (r.all.length) v.push({ rule: "6-said-no-but-delivered", msg: `\`paw ${c.argv.join(" ")}\` exited ${c.exit} but ${c.nonce} was delivered`, refs: [ref(c), ...r.all.map(ref)] });
+        if (!HONEST_NO.test(c.stderr ?? "")) v.push({ rule: "6-no-reason", msg: `\`paw ${c.argv.join(" ")}\` (${hang.space}'s manager hung) exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify((c.stderr ?? "").trim().slice(-300))}`, refs: [ref(c)] });
+      }
+    }
+    // liveness: a dm started while the manager was frozen (ps state T) with ≥25s of the freeze still to run
+    const frozen = (t) => managerTrees(sampleAt(ix, t)?.procs ?? [], hang.space).some((p) => p.stat.startsWith("T"));
+    hungMet = !!fz && ix.clis.some((c) => c.hungManager && c.start >= fz.begin && c.start <= fz.end - 25_000 && frozen(c.start));
+  }
+
   void stubPidsAt;
-  const liveness = { rounds: rounds.length, wokeFromStop: lv.stop, wokeFromCrash: lv.crash, wokeFromSleep: lv.sleep, variants: [...lv.variants], slowBootDelivered: lv.slowOk, neverJoinSaidNo: lv.neverJoinNo, tripleWake: lv.triple, observerMsgWhileDownDelivered: lv.observerWhileDown };
+  const liveness = { rounds: rounds.length, ...(hang ? { dmMetHungManager: hungMet } : {}), wokeFromStop: lv.stop, wokeFromCrash: lv.crash, wokeFromSleep: lv.sleep, variants: [...lv.variants], slowBootDelivered: lv.slowOk, neverJoinSaidNo: lv.neverJoinNo, tripleWake: lv.triple, observerMsgWhileDownDelivered: lv.observerWhileDown };
   const allVariants = ["normal", "slow", "never-join", "exit1", "blocker"].every((x) => lv.variants.has(x));
-  return verdict("B4-wake-is-honest-single-and-continuing", "B4", { violations: v, liveness, livenessOk: lv.stop && lv.crash && lv.sleep && allVariants && lv.slowOk && lv.neverJoinNo && lv.triple && lv.observerWhileDown });
+  return verdict("B4-wake-is-honest-single-and-continuing", "B4", { violations: v, liveness, livenessOk: (!hang || hungMet) && lv.stop && lv.crash && lv.sleep && allVariants && lv.slowOk && lv.neverJoinNo && lv.triple && lv.observerWhileDown });
 }
 
 function planObs(ix, stepId) {

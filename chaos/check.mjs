@@ -69,6 +69,16 @@ export function check(out, opts = {}) {
       results.push({ id, key, verdict: "fail", liveness: {}, violations: [{ rule: "oracle-crashed", msg: String(e?.stack ?? e).slice(0, 800), refs: [] }], violationCount: 1, evidence: [] });
     }
   }
+  // the kernel OOM-killed something inside paw-host: the harness starved the run (its memory budget), so no verdict
+  // of this run is about paw — every behaviour that ran fails with that said, never silently
+  const mems = events.filter((e) => e.kind === "mem.sample" && typeof e.events?.oom_kill === "number");
+  const oomKills = mems.length ? Math.max(...mems.map((m) => m.events.oom_kill)) - mems[0].events.oom_kill : 0;
+  const memPeak = mems.length ? Math.max(...mems.map((m) => m.current ?? 0)) : null;
+  if (oomKills > 0) {
+    const first = mems.find((m) => m.events.oom_kill > mems[0].events.oom_kill);
+    for (const r of results.filter((r) => r.verdict !== "not run"))
+      r.violations.unshift({ rule: "harness-oom", msg: `paw-host hit its container memory limit: the kernel OOM-killed ${oomKills} process(es) (first seen ${new Date(first.t).toISOString()}); this run's verdicts are about the suite's memory budget, not paw (raise CHAOS_PAW_MEM)`, refs: [`mem:mem.sample@${first.t}`] }), (r.verdict = "fail"), r.violationCount++;
+  }
   if (contract.length)
     for (const r of results.filter((r) => r.verdict !== "not run"))
       r.violations.unshift({ rule: "stub-out-of-date", msg: `the fake claude met a flag it does not know (${[...new Set(contract.map((c) => c.what))].join(", ")}): the STUB is out of date, not necessarily paw`, refs: contract.slice(0, 3).map((c) => `stub:stub.contract@${c.t}`) }), (r.verdict = "fail"), r.violationCount++;
@@ -79,7 +89,8 @@ export function check(out, opts = {}) {
     only: plan.only,
     profile: plan.profile,
     replay: replayCommand(plan),
-    harnessError: orchError ? orchError.error.split("\n")[0] : null,
+    harnessError: orchError ? orchError.error.split("\n")[0] : oomKills > 0 ? `paw-host OOM-killed ${oomKills} process(es)` : null,
+    pawHostMemPeakMiB: memPeak === null ? null : Math.round(memPeak / 1048576),
     events: events.length,
     behaviours: results,
   };

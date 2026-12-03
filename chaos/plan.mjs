@@ -117,9 +117,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   const dmTargets = ["s1", "s2", "twin", "solo"];
   const stubs = {};
   for (const c of canaries) stubs[`beta/${c}`] = { chatter: { channel: "chaos-canary", bytes: 16384, everyMs: 1000 } };
+  if (want("B1")) beta.push("w1");
   const setup = {
     spaces: { alpha, beta },
-    stopped: [["beta", "s7"]],
+    stopped: [["beta", "s7"], ...(want("B1") ? [["beta", "w1"]] : [])],
     asleep: [["beta", "s8"]],
     keeperSpace: "beta",
   };
@@ -134,8 +135,13 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const dropAt = full ? WARM : D - 150 * S;
     b7 = { dropAt, dropUntil: dropAt + 150 * S, recoverBy: dropAt + 150 * S + 6 * M };
     tl.add("b7-quiet", dropAt - 5 * S, b7.recoverBy, ["net", "restart"]);
+    // the fleet is reconnecting until ~150s after the heal: a B4 wake there would test B7, not the wake
+    tl.add("b7-reconnect", dropAt - 5 * S, b7.dropUntil + 150 * S, ["b7"]);
     tl.add("b7-drop", dropAt - 5 * S, b7.dropUntil + 60 * S, ["chat"]);
-    step({ at: dropAt, kind: "iptables", op: "drop", behaviour: "B7", fault: { fid: "b7-drop", fault: "iptables-drop", target: "paw-host→toxiproxy", until: b7.dropUntil } });
+    step({ at: dropAt, kind: "iptables", op: "drop", pin: canaries, behaviour: "B7", fault: { fid: "b7-drop", fault: "iptables-drop", target: "paw-host→toxiproxy", until: b7.dropUntil } });
+    // the heal lifts the blanket DROP; the canaries' own links (the agents' cotal MCP connections, the incident's
+    // seat) that were up when it began stay black-holed for the rest of the run (a NAT that forgot them), so a
+    // canary comes back only by noticing its dead link and redialing
     step({ at: b7.dropUntil, kind: "iptables", op: "undrop", behaviour: "B7", fault: { fid: "b7-drop" } });
     for (let t = dropAt + 10 * S; t < b7.dropUntil; t += 10 * S) step({ at: t, kind: "ss", behaviour: "B7" });
     for (let t = Math.max(10 * S, dropAt - 60 * S); t < b7.recoverBy; t += 10 * S) for (const c of canaries) obs({ at: t, op: "probe", space: "beta", target: c, nonce: nonce(), behaviour: "B7" });
@@ -144,9 +150,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
 
   // ── alpha freeze: B8 (hang report) + B9 (named space) ──────────────────────────────────────────────────
   let freeze;
-  if (want("B8") || want("B9")) {
-    if (full) freeze = { from: 240 * S, until: 240 * S + 14 * M };
-    else if (want("B9")) freeze = { from: WARM - 30 * S, until: WARM + 100 * S };
+  if (want("B8") || want("B9") || want("B4") || want("B6")) {
+    if (full) freeze = { from: 240 * S, until: 240 * S + (want("B8") ? 14 * M : 130 * S) };
+    else freeze = { from: WARM - 30 * S, until: WARM + 100 * S };
     if (freeze) {
       step({ at: freeze.from, kind: "signal", sig: "SIGSTOP", target: { proc: "manager", space: "alpha" }, behaviour: "B8", fault: { fid: "alpha-freeze", fault: "sigstop-manager", target: "alpha manager", until: freeze.until } });
       step({ at: freeze.until, kind: "signal", sig: "SIGCONT", target: { proc: "manager", space: "alpha" }, behaviour: "B8", fault: { fid: "alpha-freeze", end: true } });
@@ -210,6 +216,20 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
         b9End = Math.max(b9End, s.at + 90 * S);
       });
   } else if (!status.B9) notRun("B9", "filtered out");
+
+  // a dm while the space's manager is hung (alive, not answering): paw must not start a second manager — it
+  // waits for it or says it isn't answering. Judged by B4 (a wake stays single) and B6 (never two managers).
+  let hang;
+  if (freeze && (want("B4") || want("B6"))) {
+    hang = { from: freeze.from, until: freeze.until, space: "alpha", agent: "twin", dms: [] };
+    for (const dt of [15 * S, 40 * S]) {
+      const s = step({ at: freeze.from + dt, kind: "cli", lane: "hang", behaviour: want("B4") ? "B4" : "B6", argv: ["dm", "twin", `${nonce()} echo`, "--space", "alpha"], nonceFromArgv: 2, intent: "dm", target: ["alpha", "twin"], hungManager: true, timeoutMs: 4 * M });
+      hang.dms.push(s.id);
+    }
+    // once it answers again, the same verb gets through
+    const s = step({ at: freeze.until + 20 * S, kind: "cli", lane: "hang", behaviour: want("B4") ? "B4" : "B6", argv: ["dm", "twin", `${nonce()} echo`, "--space", "alpha"], nonceFromArgv: 2, intent: "dm", target: ["alpha", "twin"], afterHang: true, timeoutMs: 4 * M });
+    hang.after = s.id;
+  }
 
   // ── beta chaos window ─────────────────────────────────────────────────────────────────────────────────
   const chaosFrom = full ? 570 * S : WARM;
@@ -349,13 +369,48 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     laneFirst = classes;
   }
 
+  // B1: the sender's own link dies under a dm in flight. `paw dm w1` wakes the stopped w1 (its fake claude reaches the
+  // mesh ~10s after boot); whatever that dm then publishes is black-holed on its link (the stream stalls, no ack ever
+  // comes), and 15s later the stuck socket is reset (a Wi-Fi roam / NAT reset) and the client redials. A dm that
+  // exits 0 must still have reached w1, exactly once — the text reaches the broker only if paw sends it again.
+  // B6's bursts (placed further down) run at fixed offsets: the trials below stay clear of them
+  const b6Bursts = [];
+  if (want("B6")) for (let t = chaosFrom + 90 * S; t < chaosTo - 30 * S; t += 3 * M) b6Bursts.push(t);
+  const linkCuts = [];
+  let placeCut = () => {};
+  if (want("B1")) {
+    const fleetVerbs = () => steps.filter((x) => x.kind === "cli" && ["start", "restart"].includes(x.argv[0]) && x.space !== "alpha").map((x) => x.at);
+    const span = { before: 10 * S, after: 45 * S };
+    const clear = (t) =>
+      ["net", "fault", "lane", "restart", "sigstop", "b7"].every((tag) => tl.clear(t - span.before, t + span.after, tag)) &&
+      ![...b6Bursts, ...fleetVerbs()].some((x) => x > t - span.before - 15 * S && x < t + span.after) &&
+      !linkCuts.some((c) => t - span.before < c.at + span.after && t + span.after > c.at - span.before);
+    // first fit from `from`: one before the B4 rounds and the lane (the warm-up, when it fits), one in what the
+    // lane's first pass left
+    placeCut = (from) => {
+      let at = from;
+      while (at + span.after < chaosTo && !clear(at)) at += 5 * S;
+      if (at + span.after >= chaosTo) return;
+      const k = linkCuts.length;
+      const n = nonce();
+      // stopped for sure (a `paw start` may have woken it), then the wake, the cut, and the cleanup stop
+      step({ at: at - 9 * S, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["stop", "w1", "--space", "beta"], intent: "stop", target: ["beta", "w1"], action: { intent: "stop", space: "beta", agent: "w1" } });
+      const dm = step({ at, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["dm", "w1", `${n} echo`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "w1"], forced: "link-cut", action: { intent: "wake", space: "beta", agent: "w1" }, timeoutMs: 3 * M });
+      step({ at, kind: "link-cut", behaviour: "B1", agent: "w1", space: "beta", dmStep: dm.id, nonce: n, resetAfterMs: 15 * S, fid: `link-cut-${k}` });
+      step({ at: at + 42 * S, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["stop", "w1", "--space", "beta"], intent: "stop", target: ["beta", "w1"], action: { intent: "stop", space: "beta", agent: "w1" }, cleanup: true });
+      (stubs["beta/w1"] ??= {}).bootModes = [...(stubs["beta/w1"].bootModes ?? []), { after: at - 1 * S, mode: "late" }];
+      tl.add(`link-cut-${k}`, at - span.before, at + span.after, ["lane", "fault"]);
+      linkCuts.push({ at, dm: dm.id });
+    };
+    placeCut(10 * S);
+  }
+
   // B4: wake rounds (stop / crash / sleep → DMs within 0-30s + observer by name). The four failing boot variants
   // and one normal wake per method are PROTECTED (no other network fault lands on them; the lane is scheduled
   // around them), then two more normal wakes meet B4's own faults: a broker restart during the wake and a slow
   // link during the spawn. A failing variant holds its agent until its cleanup stop (t+130s) and recovery dm
   // (t+140s); nothing may straddle a fleet restart (B5).
   if (want("B4")) {
-    status.B4 = "run";
     const pool = ["s3", "s4", "s5", "s6"];
     const trials = [
       { method: "stop", variant: "slow" },
@@ -372,26 +427,40 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const shieldOf = (tr) => (tr.variant === "normal" ? 75 * S : 110 * S);
     const clearOfRestarts = (t, hold) => !restarts.some((r) => t + hold > r.at - 40 * S && t - 10 * S < r.at + r.len);
     const freeAt = Object.fromEntries(pool.map((a) => [a, 0]));
-    const rounds = [];
-    // after B7's DROP every beta seat (not just the canaries) is reconnecting for ~1-2 min: wakes start once it settled
+    let rounds = [];
+    // tentative until every trial fits: a window that can't hold all of them can't meet B4's liveness pair,
+    // so B4 is then "not run" (honestly) and its rounds don't take the window from the others
+    const blocks = [];
+    const faults = [];
+    // a wake never overlaps B7's link drop or its recovery: every beta seat is reconnecting then, so a round
+    // there tests B7, not the wake (in a short window the drop sits at its end)
     let t = full && b7 ? b7.dropUntil + 150 * S : chaosFrom + 40 * S;
+    const clearOf = (from, to, tag) => tl.clear(from, to, tag) && !blocks.some((b) => b.tags.includes(tag) && from < b.to && to > b.from);
     for (let k = 0; k < trials.length && t < chaosTo - 90 * S; ) {
       const tr = trials[k];
       const a = pool.find((x) => freeAt[x] <= t);
-      const ok = a && clearOfRestarts(t, holdOf(tr)) && tl.clear(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || tl.clear(t, t + 60 * S, "net")) && (tr.fault !== "latency" || tl.clear(t - 1 * S, t + 46 * S, "sigstop"));
+      const ok = a && clearOfRestarts(t, holdOf(tr)) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || clearOf(t, t + 60 * S, "net")) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop"));
       if (!ok) {
         t += 10 * S;
         continue;
       }
       freeAt[a] = t + holdOf(tr) + 10 * S;
       rounds.push({ round: rounds.length, at: t, agent: a, method: tr.method, variant: tr.variant, triple: !!tr.triple, fault: tr.fault ?? null });
-      if (!tr.fault) tl.add(`b4-${k}`, t - 5 * S, t + shieldOf(tr), ["net", "b4"]);
-      if (tr.fault === "nats-restart") hostFault({ at: t + 6 * S, fault: "nats-down", downMs: 10 * S, behaviour: "B4" });
-      if (tr.fault === "latency") hostFault({ at: t + 1 * S, fault: "toxic", toxic: { type: "latency", attributes: { latency: 2500, jitter: 500 } }, durationMs: 40 * S, behaviour: "B4" });
-      if (tr.fault) tl.add(`b4f-${k}`, t, t + 60 * S, ["net", "fault"]);
-      if (tr.fault === "latency") tl.add(`b4f-toxi-${k}`, t - 1 * S, t + 46 * S, ["toxi"]);
+      if (!tr.fault) blocks.push({ name: `b4-${k}`, from: t - 5 * S, to: t + shieldOf(tr), tags: ["net", "b4"] });
+      if (tr.fault === "nats-restart") faults.push({ at: t + 6 * S, fault: "nats-down", downMs: 10 * S, behaviour: "B4" });
+      if (tr.fault === "latency") faults.push({ at: t + 1 * S, fault: "toxic", toxic: { type: "latency", attributes: { latency: 2500, jitter: 500 } }, durationMs: 40 * S, behaviour: "B4" });
+      if (tr.fault) blocks.push({ name: `b4f-${k}`, from: t, to: t + 60 * S, tags: ["net", "fault"] });
+      if (tr.fault === "latency") blocks.push({ name: `b4f-toxi-${k}`, from: t - 1 * S, to: t + 46 * S, tags: ["toxi"] });
       k++;
       t += R.int(38, 45) * S;
+    }
+    if (rounds.length < trials.length) {
+      notRun("B4", `the chaos window fits ${rounds.length} of B4's ${trials.length} wake trials (about 11m are needed, e.g. --only B4 --minutes 11)`);
+      rounds = [];
+    } else {
+      status.B4 = "run";
+      for (const b of blocks) tl.add(b.name, b.from, b.to, b.tags);
+      for (const f of faults) hostFault(f);
     }
     for (const rd of rounds) {
       const { round: i, at: t, agent: a, method, variant, triple } = rd;
@@ -414,10 +483,22 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
     setup.wakeRounds = rounds;
   } else notRun("B4", "filtered out");
+  if (hang) setup.hang = { ...hang, judgedBy: status.B4 === "run" ? "B4" : "B6" };
 
   // the lane (first fit) takes what B4's protected rounds left: one of every class, then the repeats
   placeLane(laneFirst);
+  placeCut(laneFrom);
   placeLane(laneRepeats);
+  // B6's temptation (a live seat that stops answering while its operator pokes it) comes from a stub-stop; a window
+  // too short for the lane's repeats gets a shorter one of its own (four pokes), first fit clear of restarts, B7 and
+  // the toxiproxy API (which a stopped client stalls)
+  if (want("B6") && !lane.some((f) => f.fault === "stub-stop"))
+    for (let at = full ? chaosFrom : 10 * S, len = 75 * S; at + len < chaosTo; at += 5 * S)
+      if (["restart", "b7", "toxi"].every((tag) => tl.clear(at - 2 * S, at + len + 20 * S, tag)) && !b6Bursts.some((b) => b > at - 2 * S && b < at + len + 20 * S)) {
+        lane.push({ fault: "stub-stop", at, len, pokes: [20, 35, 50, 65].map((k) => k * S) });
+        tl.add(`b6-stub-stop-${at}`, at - 2 * S, at + len + 20 * S, ["sigstop"]);
+        break;
+      }
   for (const f of lane) {
     if (f.fault === "nats-down") hostFault({ at: f.at, fault: "nats-down", downMs: f.len, behaviour: "B1" });
     else if (f.fault === "reset-bursts") hostFault({ at: f.at, fault: "reset-bursts", everyMs: f.everyMs, durationMs: f.len, behaviour: "B1" });
@@ -432,17 +513,35 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const victim = R.pick(["s2", "s3"]);
       step({ at: f.at, kind: "signal", sig: "SIGSTOP", target: { proc: "stub", space: "beta", name: victim }, behaviour: "B6", fault: { fid: `ss-${f.at}`, fault: "stub-stop", target: `beta/${victim}`, until: f.at + f.len } });
       step({ at: f.at + f.len, kind: "signal", sig: "SIGCONT", target: { proc: "stub", space: "beta", name: victim }, behaviour: "B6", fault: { fid: `ss-${f.at}`, end: true } });
-      for (let k = 1; k <= 3; k++) {
-        step({ at: f.at + k * 20 * S, kind: "cli", lane: "probe", behaviour: "B6", argv: ["status", "--space", "beta", "--json"], intent: "read" });
-        step({ at: f.at + k * 20 * S + 2 * S, kind: "cli", lane: "b1", behaviour: "B6", argv: ["dm", victim, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", victim], tempt: true });
+      for (const poke of f.pokes ?? [20 * S, 40 * S, 60 * S]) {
+        step({ at: f.at + poke, kind: "cli", lane: "probe", behaviour: "B6", argv: ["status", "--space", "beta", "--json"], intent: "read" });
+        step({ at: f.at + poke + 2 * S, kind: "cli", lane: "b1", behaviour: "B6", argv: ["dm", victim, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", victim], tempt: true });
       }
     }
   }
 
+  // B1 / B2 run only when the window held what their liveness pairs need: every B1 fault class (and a link-cut
+  // trial), and for B2 a mailbox kill. A window that can't is "not run", never a by-construction vacuous fail.
+  const placed = new Set(lane.map((f) => f.fault));
+  const b1Classes = ["nats-down", "reset-bursts", "proxy-disable", "toxic-latency", "mailbox-kill"];
+  const b1Missing = [...b1Classes.filter((c) => !placed.has(c)), ...(linkCuts.length ? [] : ["link-cut"])];
+  if (want("B1")) {
+    if (b1Missing.length) notRun("B1", `the chaos window can't fit B1's fault classes (${b1Missing.join(", ")} left out; about 8m are needed, e.g. --only B1 --minutes 8)`);
+    else status.B1 = "run";
+  }
+  if (status.B1 !== "run" && want("B1")) {
+    for (let i = steps.length - 1; i >= 0; i--) if (steps[i].lane === "b1cut" || steps[i].kind === "link-cut") steps.splice(i, 1);
+    linkCuts.length = 0;
+    beta.splice(beta.indexOf("w1"), 1);
+    setup.stopped = setup.stopped.filter(([, n]) => n !== "w1");
+    delete stubs["beta/w1"];
+  }
+  if (want("B2")) {
+    if (!placed.has("mailbox-kill")) notRun("B2", "the chaos window can't fit a mailbox kill clear of the other faults (e.g. --only B2 --minutes 7)");
+    else status.B2 = "run";
+  }
   // B1: Poisson dm stream to the beta stubs; forced dms inside each fault window
-  if (want("B1") || want("B2")) {
-    status.B1 = want("B1") ? "run" : status.B1 ?? notRun("B1", "filtered out");
-    status.B2 = want("B2") ? "run" : status.B2 ?? notRun("B2", "filtered out");
+  if (status.B1 === "run" || status.B2 === "run") {
     let seq = 0;
     const dm = (at, extra = {}) => {
       const n = nonce();
@@ -463,19 +562,20 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       dm(f.at + 2 * S, { waitFor: f.fault === "proxy-disable" ? 25 : undefined, tag: { forced: f.fault } });
       dm(f.at + Math.min(10 * S, (f.durationMs ?? f.downMs) / 2), { tag: { forced: f.fault } });
     }
-    for (const f of steps.filter((s) => s.fault?.fault === "mailbox-kill")) dm(f.at + 3 * S, { tag: { forced: "mailbox-kill" } });
-    // B2: a reply in flight while NO mailbox runs — a dm whose answer comes 8s later, landing ~2s after the
-    // kill; nothing else may run a paw verb (whose ensure() revives the mailbox) until the forced dm at +3s
+    for (const f of steps.filter((s) => s.fault?.fault === "mailbox-kill")) dm(f.at + 9 * S, { tag: { forced: "mailbox-kill" } });
+    // B2: a reply in flight while NO mailbox runs — a dm whose answer comes 8s after it lands (it lands 0.5-4s after
+    // it starts), so the reply goes out 2.5-6s after the kill; nothing else may run a paw verb (whose ensure()
+    // revives the mailbox, ~1.5s after it starts) until the forced dm at +9s
     for (const f of steps.filter((s) => s.fault?.fault === "mailbox-kill")) {
       const n = nonce();
       step({ at: f.at - 6 * S, kind: "cli", lane: "b1", behaviour: "B2", argv: ["dm", "s1", `${n} echo after 8`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true });
-      quiet.push({ from: f.at - 1 * S, until: f.at + 3 * S });
-      keeper.pauses.push({ from: f.at - 5 * S, until: f.at + 4 * S });
+      quiet.push({ from: f.at - 1 * S, until: f.at + 9 * S });
+      keeper.pauses.push({ from: f.at - 5 * S, until: f.at + 10 * S });
     }
   }
 
   // B2: inbox reads; the second home
-  if (want("B2")) {
+  if (status.B2 === "run") {
     for (let t = chaosFrom + 10 * S; t < chaosTo + 60 * S; t += 20 * S) {
       step({ at: t, kind: "cli", lane: "probe", behaviour: "B2", argv: ["inbox", "--space", "beta", "--json"], intent: "read", pair: `p${t}`, pairIdx: 0 });
       step({ at: t + 1, kind: "cli", lane: "probe", behaviour: "B2", argv: ["inbox", "--space", "beta", "--json"], intent: "read", pair: `p${t}`, pairIdx: 1, after: `p${t}` });
@@ -489,8 +589,16 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   }
 
 
-  // B6: bursts every 3 min (plus the run-wide invariant over everything above)
-  if (want("B6")) {
+  // B6: bursts every 3 min (plus the run-wide invariant over everything above) — only with a stub-stop to tempt it,
+  // else its liveness can't be met by construction
+  const b6Tempt = lane.some((f) => f.fault === "stub-stop");
+  if (want("B6") && !b6Tempt) notRun("B6", "the chaos window can't fit a stub-stop (B6's temptation) clear of restarts, B7 and the toxiproxy faults");
+  if (hang && status.B4 !== "run" && !(want("B6") && b6Tempt)) {
+    for (let i = steps.length - 1; i >= 0; i--) if (steps[i].lane === "hang") steps.splice(i, 1);
+    hang = undefined;
+    delete setup.hang;
+  }
+  if (want("B6") && b6Tempt) {
     status.B6 = "run";
     const burstSize = small ? 6 : R.int(8, 12);
     for (let t = chaosFrom + 90 * S, b = 0; t < chaosTo - 30 * S; t += 3 * M, b++) {
@@ -509,6 +617,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
         { argv: ["inbox", "--space", "beta", "--json"], intent: "read" },
         { argv: ["dm", "s6", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "s6"] },
       ].slice(0, burstSize);
+      // the burst's first dm wakes s7: stopped for sure first (B9's `paw start` or a lane dm may have woken it)
+      step({ at: t - 15 * S, kind: "cli", lane: "b6", behaviour: "B6", argv: ["stop", "s7", "--space", "beta"], intent: "stop", target: ["beta", "s7"], action: { intent: "stop", space: "beta", agent: "s7" }, burst: b });
       for (const c of cmds) step({ at: t, kind: "cli", lane: "burst", behaviour: "B6", burst: b, timeoutMs: 4 * M, ...c });
       step({ at: t + 4 * M - 10 * S, kind: "cli", lane: "b6", behaviour: "B6", argv: ["stop", "s7", "--space", "beta"], intent: "stop", target: ["beta", "s7"], action: { intent: "stop", space: "beta", agent: "s7" }, burst: b, cleanup: true });
     }
@@ -520,7 +630,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
     // long turns: some stubs stay busy 2-5 min while DMs arrive
     for (const a of ["s2", "s6"]) step({ at: chaosFrom + R.int(30, 200) * S, kind: "cli", lane: "b1", behaviour: "B6", argv: ["dm", a, `busy ${R.int(120, 300)}`, "--space", "beta"], intent: "dm-busy", target: ["beta", a] });
-  } else notRun("B6", "filtered out");
+  } else if (!want("B6")) notRun("B6", "filtered out");
 
   for (const b of Object.keys(BEHAVIOURS)) status[b] ??= want(b) ? "run" : "not run: filtered out";
 
@@ -531,7 +641,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   for (const a of running) obs({ at: D + settle - 60 * S + running.indexOf(a) * 500, op: "probe", space: "beta", target: a, nonce: nonce(), behaviour: "final" });
   for (let i = steps.length - 1; i >= 0; i--) {
     const s = steps[i];
-    if (s.kind === "cli" && s.lane !== "setup" && !s.forced && quiet.some((q) => s.at >= q.from && s.at < q.until)) steps.splice(i, 1);
+    // filler (the dm stream, reads) planned inside a quiet window is dropped; any other verb there is held by the
+    // driver until the window ends
+    if (s.kind === "cli" && (s.lane === "b1" || s.lane === "probe") && !s.forced && quiet.some((q) => s.at >= q.from && s.at < q.until)) steps.splice(i, 1);
   }
   steps.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   host.sort((a, b) => a.at - b.at);
@@ -548,9 +660,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     full,
     spaces: ["alpha", "beta"],
     status,
+    quiet,
     setup,
     keeper,
-    windows: { b7, freeze, restarts, chats },
+    windows: { b7, freeze, restarts, chats, linkCuts, hang: hang ?? null },
     stubs,
     steps,
     host,

@@ -100,11 +100,13 @@ export function index(events, plan) {
 
 /** Receipts of a nonce, split the way an agent can tell them apart: a FIRST delivery (no redelivery or
  *  repeat marker cotal puts on a re-delivered message) is a distinct message; marked ones are the same
- *  message delivered again. */
+ *  message delivered again. `again` is what the agent saw MORE than once: every live receipt after its
+ *  first, marked or not (a lone receipt marked "redelivered" — its first JetStream delivery never reached
+ *  the agent — is still the only time the agent saw it, so it is not a repeat). */
 export function receipts(ix, nonce, pred = () => true) {
   const all = ix.recv.filter((r) => r.nonce === nonce && pred(r));
   const first = all.filter((r) => !r.redelivery && !r.repeat && !r.historical);
-  return { all, first, again: all.filter((r) => r.redelivery || r.repeat) };
+  return { all, first, again: all.filter((r) => !r.historical).slice(1) };
 }
 
 export const ref = (e) => (e ? `${e.src ?? ""}:${e.kind ?? ""}@${e.t}${e.cid ? `#${e.cid}` : e.step ? `#${e.step}` : ""}` : "?");

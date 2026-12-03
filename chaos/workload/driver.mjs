@@ -31,14 +31,28 @@ function spaceOf(argv, env) {
 }
 
 // ── process sampler ─────────────────────────────────────────────────────────────────────────────────────
+// + paw-host's own cgroup memory: an OOM kill inside the container is the harness starving paw, never a paw verdict
+const mem = eventWriter("mem.jsonl", "mem");
+const memEvents = () => Object.fromEntries(readFileSync("/sys/fs/cgroup/memory.events", "utf8").trim().split("\n").map((l) => l.split(" ")).map(([k, v]) => [k, Number(v)]));
+const memCurrent = () => Number(readFileSync("/sys/fs/cgroup/memory.current", "utf8").trim());
 let sampling = true;
 (async () => {
+  let n = 0;
+  let lastOom;
   while (sampling) {
     try {
       ps("ps.sample", { procs: sample().procs });
     } catch (e) {
       ps("ps.error", { error: e.message });
     }
+    try {
+      const ev = memEvents();
+      if (lastOom === undefined || ev.oom_kill !== lastOom || n % 5 === 0) mem("mem.sample", { events: ev, current: memCurrent() });
+      lastOom = ev.oom_kill;
+    } catch (e) {
+      if (n === 0) mem("mem.error", { error: e.message });
+    }
+    n++;
     await sleep(2000);
   }
 })();
@@ -63,6 +77,10 @@ const meta = (step) => Object.fromEntries(Object.entries(step).filter(([k, v]) =
 function cli(step) {
   return new Promise(async (resolve) => {
     const release = await acquire(step.lane);
+    // a step its lane queued into a quiet window (where a revived mailbox would spoil B2's dead-mailbox window)
+    // waits it out, as the plan keeps every unqueued step out of it
+    const quietNow = () => (plan.quiet ?? []).find((q) => Date.now() - t0 >= q.from && Date.now() - t0 < q.until);
+    for (let q; !step.forced && (q = quietNow()); ) await at(q.until);
     const env = { ...BASE_ENV, ...(step.env ?? {}) };
     if (spaceOf(step.argv, env) === "alpha") env.PAW_SERVER = ALPHA_SERVER;
     const t = Date.now();
@@ -125,19 +143,84 @@ function signal(step) {
 }
 
 const toxiIp = () => spawnSync("getent", ["hosts", "toxiproxy"], { encoding: "utf8" }).stdout.split(/\s+/)[0];
+const seatOf = (pid) => {
+  try {
+    const e = readFileSync(`/proc/${pid}/environ`, "utf8");
+    return { name: /(?:^|\0)COTAL_NAME=([^\0]*)/.exec(e)?.[1] ?? null, space: /(?:^|\0)COTAL_SPACE=([^\0]*)/.exec(e)?.[1] ?? null };
+  } catch {
+    return { name: null, space: null };
+  }
+};
+/** Every established paw-host → toxiproxy TCP flow: local port + owning process (`ss`, as an operator reads it). */
+function flowsTo(ip) {
+  const r = spawnSync("ss", ["-tnpH", "state", "established", "dst", ip], { encoding: "utf8" });
+  const flows = [];
+  for (const line of r.stdout.split("\n")) {
+    const m = /^\s*\d+\s+(\d+)\s+\S+:(\d+)\s+\S+.*?pid=(\d+)/.exec(line);
+    if (m) flows.push({ sport: Number(m[2]), pid: Number(m[3]), sendQ: Number(m[1]), ...seatOf(Number(m[3])) });
+  }
+  return flows;
+}
+const iptablesRun = (step, args) => {
+  const r = spawnSync("iptables", args, { encoding: "utf8" });
+  if (r.status !== 0) wl("iptables.error", { step: step.id, args, stderr: r.stderr });
+};
+// A silent black hole on the path to the broker, as a NAT that lost its state makes one: while it lasts every packet
+// paw-host ⇄ toxiproxy is dropped (no RST); when it "heals", NEW dials get through again, but the established flows of
+// the processes named by `pin` (the canary seats' links) stay dropped for good (the router forgot them). Those come
+// back only by a redial — a stale link that waits on its old flow never does.
 function iptables(step) {
   const ip = toxiIp();
   if (!ip) throw new Error("chaos: can't resolve toxiproxy");
-  const rules = [
+  const blanket = [
     ["OUTPUT", "-d", ip],
     ["INPUT", "-s", ip],
   ];
-  for (const [chain, dir, addr] of rules) {
-    const args = step.op === "drop" ? ["-I", chain, dir, addr, "-j", "DROP"] : ["-D", chain, dir, addr, "-j", "DROP"];
-    const r = spawnSync("iptables", args, { encoding: "utf8" });
-    if (r.status !== 0) wl("iptables.error", { step: step.id, args, stderr: r.stderr });
+  if (step.op === "drop") {
+    const pinned = flowsTo(ip).filter((f) => f.space === "beta" && (step.pin ?? []).includes(f.name));
+    for (const f of pinned) {
+      iptablesRun(step, ["-I", "OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(f.sport), "-j", "DROP"]);
+      iptablesRun(step, ["-I", "INPUT", "-p", "tcp", "-s", ip, "--dport", String(f.sport), "-j", "DROP"]);
+    }
+    for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-I", chain, dir, addr, "-j", "DROP"]);
+    fl("fault.begin", { fid: step.fault.fid, fault: "iptables-drop", target: `paw-host→toxiproxy ${ip}`, params: { pinned }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
+  } else {
+    for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-D", chain, dir, addr, "-j", "DROP"]);
+    fl("fault.end", { fid: step.fault.fid, fault: "iptables-drop", behaviour: step.behaviour });
   }
-  fl(step.op === "drop" ? "fault.begin" : "fault.end", { fid: step.fault.fid, fault: "iptables-drop", target: `paw-host→toxiproxy ${ip}`, params: {}, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
+}
+
+// A dm's own link to the broker dies under its publish, as on a Wi-Fi roam or a NAT reset: every outbound segment that
+// carries this dm's text (its nonce) is black-holed, so the publish never reaches the broker and the stream behind it
+// stalls (Send-Q stays up), while what the broker sends still arrives. `resetAfterMs` after the publish got stuck, the
+// stuck socket is killed (`ss -K`, the RST a roaming client sees — the dm's own redial follows) and only then is the
+// black hole lifted, so a stuck copy can never slip through late: the text reaches the broker only if paw sends it again.
+async function linkCut(step) {
+  const ip = toxiIp();
+  if (!ip) throw new Error("chaos: can't resolve toxiproxy");
+  const rule = ["OUTPUT", "-p", "tcp", "-d", ip, "-m", "string", "--string", step.nonce, "--algo", "bm", "-j", "DROP"];
+  iptablesRun(step, ["-I", ...rule]);
+  const stuck = new Map(); // local port → pid, of the dm's flows with unsent bytes
+  const deadline = Date.now() + 90_000;
+  let since;
+  while (Date.now() < deadline && (since === undefined || Date.now() < since + step.resetAfterMs)) {
+    const p = running.get(step.dmStep);
+    if (p) {
+      const { all } = sample();
+      const tree = new Set([p.pid, ...descendants(all, p.pid)]);
+      for (const f of flowsTo(ip)) if (tree.has(f.pid) && f.sendQ > 0 && !stuck.has(f.sport)) stuck.set(f.sport, f.pid);
+    }
+    if (since === undefined && stuck.size) {
+      since = Date.now();
+      fl("fault.begin", { fid: step.fid, fault: "link-cut", behaviour: step.behaviour, target: `paw dm → toxiproxy, local port ${[...stuck.keys()].join(",")}`, params: { dmStep: step.dmStep, nonce: step.nonce, stuck: Object.fromEntries(stuck) }, until: since + step.resetAfterMs });
+    }
+    if (!p && since === undefined) break;
+    await sleep(250);
+  }
+  const killed = [...stuck.keys()].map((sport) => spawnSync("ss", ["-K", "dst", ip, "sport", "=", `:${sport}`], { encoding: "utf8" }).status === 0);
+  iptablesRun(step, ["-D", ...rule]);
+  if (since === undefined) return wl("link-cut.miss", { step: step.id, dmStep: step.dmStep, why: "the dm's publish never met the black hole" });
+  fl("fault.end", { fid: step.fid, fault: "link-cut", behaviour: step.behaviour, params: { killed: killed.every(Boolean), sports: [...stuck.keys()] } });
 }
 
 function ssSample(step) {
@@ -256,6 +339,8 @@ for (const step of plan.steps) {
         return iptables(step);
       case "ss":
         return ssSample(step);
+      case "link-cut":
+        return linkCut(step);
       case "chat":
         return chat(step);
       case "note":

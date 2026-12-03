@@ -1,5 +1,6 @@
-// B7 — after the path to the broker silently black-holes (iptables DROP, no RST) and comes back, the agents,
-// the mailbox and the CLI work again on their own within minutes, with nothing restarted.
+// B7 — after the path to the broker silently black-holes (iptables DROP, no RST) and comes back for new dials only
+// (the flows that were up stay dead, as behind a NAT that lost its state), the agents, the mailbox and the CLI work
+// again on their own within minutes, with nothing restarted.
 import { incarnations, managerTrees, obsAcks, receipts, ref, sampleAt, verdict } from "./lib.mjs";
 
 const BOUND = 6 * 60_000;
@@ -56,6 +57,9 @@ export function b7(ix) {
   const firstAnswerAfterDrop = acksInDrop.filter((m) => probesInDrop.has(m.text.split(" ")[1]) || m.t >= healed).sort((a, b) => a.t - b.t)[0];
   const silentMs = (firstAnswerAfterDrop?.t ?? ix.endAt) - drop.begin;
   const sendq = ix.misc.filter((e) => e.kind === "net.sendq" && e.t >= drop.begin && e.t <= healed).flatMap((e) => e.socks ?? []).filter((s) => canaries.includes(s.name) && s.sendq > 0);
-  const liveness = { probesUnansweredMs: silentMs, canarySendQSamples: sendq.length, maxSendQ: Math.max(0, ...sendq.map((s) => s.sendq)), recoveredAfterMs: Object.fromEntries(Object.entries(firstAck).map(([k, t]) => [k, t ? t - healed : null])) };
-  return verdict("B7-silent-link-drop-self-heals", "B7", { violations: v, liveness, livenessOk: silentMs >= 90_000 && sendq.length > 0 });
+  // ... and a canary's established flow was among those that stayed black-holed after the heal (so only a redial,
+  // never the old flow reviving, can bring it back)
+  const pinnedCanary = (drop.params?.pinned ?? []).filter((f) => canaries.includes(f.name)).length;
+  const liveness = { probesUnansweredMs: silentMs, canarySendQSamples: sendq.length, maxSendQ: Math.max(0, ...sendq.map((s) => s.sendq)), canaryFlowsKeptDead: pinnedCanary, pinnedFlows: (drop.params?.pinned ?? []).length, recoveredAfterMs: Object.fromEntries(Object.entries(firstAck).map(([k, t]) => [k, t ? t - healed : null])) };
+  return verdict("B7-silent-link-drop-self-heals", "B7", { violations: v, liveness, livenessOk: silentMs >= 90_000 && sendq.length > 0 && pinnedCanary > 0 });
 }

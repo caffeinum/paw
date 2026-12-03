@@ -263,7 +263,7 @@ function ready() {
   out(` ✻ Claude Code (chaos stub)\r\n\r\n > \r\n\r\n  ${STRINGS.ready[STRINGS.ready.length - 1]}\r\n`);
   emit("stub.ready", { space: SPACE, name: NAME, pid: process.pid, boot, session });
   if (bootMode === "never-join") return log("never-join: MCP never started");
-  const delay = bootMode === "slow" ? 90_000 : 0;
+  const delay = bootMode === "slow" ? 90_000 : bootMode === "late" ? 10_000 : 0;
   setTimeout(() => startMcp().catch((e) => log(`mcp start failed: ${e.stack}`)), delay);
 }
 
