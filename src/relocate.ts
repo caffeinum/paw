@@ -41,7 +41,7 @@ import { readForeground } from "./foreground.ts";
 import { finishDetachedHandoff, handoffEnvKey, handoffInFlight, handoffLogPath, resolveSpace, spawnDetachedHandoff, wakeAgent, withEnsuredManager } from "./lifecycle.ts";
 import { isSelfAncestor, liveSessionProcs, meshIdentity } from "./named.ts";
 import { spaceWasChosen } from "./space.ts";
-import { personaTranscriptRoots, readAgentType, readCwd, readResumeId, transcriptExists, transcriptMtime, transcriptPath, writesClaudeTranscript } from "./session.ts";
+import { personaTranscriptRoots, readAgentType, readCwd, readResumeId, transcriptExists, transcriptMtime, transcriptPath, unlessRefused, writesClaudeTranscript } from "./session.ts";
 import { isKeyLine, PERSONA_CWD_KEY } from "./persona-cwd.ts";
 import { sleepState } from "./sleep-state.ts";
 import { readTeleported, rewriteCwdText, sessionChain } from "./teleport-plan.ts";
@@ -173,7 +173,7 @@ function agentsUnder(root: string): Mover[] {
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
       const persona = join(dir, f);
-      const cwd = readCwd(persona);
+      const cwd = unlessRefused(() => readCwd(persona));
       if (!cwd || !under(cwd, root)) continue;
       const pin = readResumeId(persona);
       out.push({ space: s, name: f.slice(0, -".md".length), persona, agent: readAgentType(persona) || "claude", ...(pin ? { pin } : {}), from: cwd, to: cwd });

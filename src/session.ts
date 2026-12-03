@@ -203,17 +203,41 @@ export function readModel(configPath: string | undefined): string | undefined {
   return scalar(configPath, "model");
 }
 
+/** A persona readCwd refuses: it still has a legacy `cwd:` line. Refuses that one agent, never its space. */
+export class LegacyCwdError extends Error {}
+
 /** The folder a registered agent runs in (`pawCwd:`) — undefined for an orphaned persona (no folder).
  *  A legacy `cwd:` line (not migrated yet, ambiguous, or an older paw's write — src/persona-cwd-gate.ts) is
- *  refused, never read as the folder nor ignored. */
+ *  refused with a {@link LegacyCwdError}, never read as the folder nor ignored. A scan over many personas
+ *  reads each through {@link unlessRefused}. */
 export function readCwd(configPath: string | undefined): string | undefined {
   if (configPath && existsSync(resolve(configPath)) && frontmatterLines(resolve(configPath))?.some((l) => isKeyLine(l, LEGACY_CWD_KEY))) {
-    throw new Error(
+    throw new LegacyCwdError(
       `paw: ${configPath} still has a \`${LEGACY_CWD_KEY}:\` line — cotal 0.192 refuses it and paw now keeps the folder in \`${PERSONA_CWD_KEY}:\`. ` +
         "paw moves it once no daemon from an older paw reads this space, and names the file on every run if it can't — `paw doctor` says which (personas.cwd)",
     );
   }
   return scalar(configPath, PERSONA_CWD_KEY);
+}
+
+const namedRefusals = new Set<string>();
+
+/**
+ * One persona's read inside a scan of many (a space's roster, every space's): a {@link LegacyCwdError} names
+ * that file on stderr — once per process, so a daemon's tick doesn't repeat it — and the scan goes on
+ * without it. One refused agent never hides the rest of its space. Any other error still throws.
+ */
+export function unlessRefused<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch (e) {
+    if (!(e instanceof LegacyCwdError)) throw e;
+    if (!namedRefusals.has(e.message)) {
+      namedRefusals.add(e.message);
+      process.stderr.write(`${e.message} — left out until then\n`);
+    }
+    return undefined;
+  }
 }
 /** Claude Code's own transcript store: `~/.claude/projects/<slug of cwd>/<id>.jsonl`. */
 export function claudeProjectsRoot(): string {

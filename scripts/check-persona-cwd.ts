@@ -122,30 +122,43 @@ const ps = [
   `105 /usr/bin/node ${oldRoot}/bin/paw.ts web`,
   `106 /usr/bin/node ${oldRoot}/bin/paw.ts dm g1`,
   `107 /usr/bin/node ${join(home, "releases", "gone00000000")}/bin/cotald.ts supervise --space g4`,
+  `110 /usr/bin/node ${oldRoot}/bin/cotald.ts supervise --space g1`,
 ].join("\n");
-// The fake pids are not real processes: say each started now, after newRoot got src/persona-cwd.ts.
-const now = () => Date.now();
+// The fake pids are not real processes: say each started now, after newRoot got src/persona-cwd.ts, and
+// that each runs in this home but 110, a throwaway test home's manager on the same space name.
+const probeAt = (startedAt: (pid: number) => number | undefined) => ({
+  startedAt,
+  envOf: (pid: number) => ` PATH=/bin PAW_HOME=${pid === 110 ? "/tmp/some-test-home" : home}`,
+});
+const now = probeAt(() => Date.now());
 const found = G.legacyCwdDaemons(ps, home, now);
-ok("gate: old manager, old mailbox of this home, old web and a gone release — not another home's, a new root's or a CLI verb", found.map((d) => d.pid).join() === "101,102,105,107", found.map((d) => d.pid).join());
+ok("gate: old manager, old mailbox of this home, old web and a gone release — not another home's (by --home or by env), a new root's or a CLI verb", found.map((d) => d.pid).join() === "101,102,105,107", found.map((d) => d.pid).join());
 ok("gate: web serves every space", G.blockersOf("g9", found).map((d) => d.pid).join() === "105");
 const g1 = put("g1/personas/a.md", legacy("a"));
 const g2 = put("g2/personas/b.md", legacy("b"));
 const g3 = put("g3/personas/c.md", legacy("c"));
 const noWeb = ps.split("\n").filter((l) => !l.startsWith("105 ")).join("\n");
-const gated = G.migratePersonaCwd(home, { listing: () => noWeb, startedAt: now });
+const gated = G.migratePersonaCwd(home, { listing: () => noWeb, probe: now });
 ok("gate: a space an old daemon reads is held, untouched", gated.held.map((h) => h.space).sort().join() === "g1,g2" && readFileSync(g1, "utf8") === legacy("a") && readFileSync(g2, "utf8") === legacy("b"), gated.held.map((h) => h.space).join());
 ok("gate: a space only new daemons read is migrated", readFileSync(g3, "utf8").includes("pawCwd: /w/c"));
 ok("gate: the refusal names the pid and the command that ends it", /pid 101 .*paw release && paw restart --full --space g1/.test(G.heldMessage(gated.held)), G.heldMessage(gated.held));
-ok("gate: `only` touches one space", G.migratePersonaCwd(home, { only: "g3", listing: () => ps, startedAt: now }).held.length === 0);
+ok("gate: `only` touches one space", G.migratePersonaCwd(home, { only: "g3", listing: () => ps, probe: now }).held.length === 0);
 ok("restart: its own manager + mailbox don't hold it", G.restartHolders(home, "g1", () => noWeb, now) === undefined);
 const byWeb = G.restartHolders(home, "g1", () => ps, now);
 ok("restart: an old `paw web` does", byWeb?.blockers.map((d) => d.pid).join() === "105" && /dev\.cotal\.paw-web/.test(G.heldMessage([byWeb!])));
 const scopedWeb = `108 /usr/bin/node ${oldRoot}/bin/paw.ts web --no-open --space g1`;
 ok("restart: an old `paw web --space` of this space holds it too (a restart doesn't replace it)", G.restartHolders(home, "g1", () => `${noWeb}\n${scopedWeb}`, now)?.blockers.map((d) => d.pid).join() === "108");
 const checkoutWeb = `109 /usr/bin/node ${newRoot}/bin/paw.ts web --no-open`;
-ok("gate: a `paw web` that started before its checkout got pawCwd is old code", G.legacyCwdDaemons(checkoutWeb, home, () => 0).map((d) => d.pid).join() === "109");
+ok("gate: a `paw web` that started before its checkout got pawCwd is old code", G.legacyCwdDaemons(checkoutWeb, home, probeAt(() => 0)).map((d) => d.pid).join() === "109");
 ok("gate: one that started after it is not", G.legacyCwdDaemons(checkoutWeb, home, now).length === 0);
-ok("gate: one that has exited is not", G.legacyCwdDaemons(checkoutWeb, home, () => undefined).length === 0);
+ok("gate: one that has exited is not", G.legacyCwdDaemons(checkoutWeb, home, { startedAt: () => undefined, envOf: () => undefined }).length === 0);
+let unreadable: string | undefined;
+try {
+  G.legacyCwdDaemons(`111 /usr/bin/node ${oldRoot}/bin/cotald.ts supervise --space g1`, home, { startedAt: () => 0, envOf: () => undefined });
+} catch (e) {
+  unreadable = (e as Error).message;
+}
+ok("gate: a live daemon whose home can't be read fails loud, never assumed ours or theirs", /can't tell which PAW_HOME/.test(unreadable ?? ""), unreadable);
 ok("restart: a space with nothing to move is never held", G.restartHolders(home, "g3", () => ps) === undefined);
 
 // ── concurrent migrators and writers ─────────────────────────────────────────────────────────────

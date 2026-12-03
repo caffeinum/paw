@@ -65,7 +65,7 @@ import { dropFromReviveList } from "./revive.ts";
 import { resolveRemoval, sandboxHomeKept } from "./rm.ts";
 import { reapSandbox } from "./sandbox.ts";
 import { isRemoteSpace, meshTls, pawServer } from "./server.ts";
-import { personaTranscriptRoots, personaValue, readAgentType, readCwd, readResumeId, readSandbox, transcriptPath } from "./session.ts";
+import { personaTranscriptRoots, personaValue, readAgentType, readCwd, readResumeId, readSandbox, transcriptPath, unlessRefused } from "./session.ts";
 import { clearSleep, sleepState } from "./sleep-state.ts";
 import { collectStatus } from "./status.ts";
 import { spaceWasChosen } from "./space.ts";
@@ -301,7 +301,7 @@ export function agentsUsing(dir: string, except: { space: string; name: string }
     for (const f of readdirSync(pdir).filter((f) => f.endsWith(".md"))) {
       const n = f.slice(0, -".md".length);
       if (s === except.space && n === except.name) continue;
-      const cwd = readCwd(join(pdir, f));
+      const cwd = unlessRefused(() => readCwd(join(pdir, f)));
       if (cwd && (cwd === dir || cwd.startsWith(`${dir}/`))) out.push(`${n}#${s}`);
     }
   }

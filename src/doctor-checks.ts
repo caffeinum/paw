@@ -48,7 +48,7 @@ import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, rel
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
-import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath } from "./session.ts";
+import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath, unlessRefused } from "./session.ts";
 import { checkSignerRoot } from "./signer-root.ts";
 import { listSleeping, scanRecords } from "./sleep-state.ts";
 import { DEFAULT_SPACE } from "./space.ts";
@@ -1499,7 +1499,7 @@ export async function checkAgentsFolder(ctx: DoctorCtx, s: string): Promise<Row[
   const gone: Array<{ name: string; folder: string }> = [];
   let counted = 0;
   for (const { name, file } of files) {
-    const p = readPersonaFact(file, name);
+    const p = unlessRefused(() => readPersonaFact(file, name)); // a refused one is the personas.cwd row's
     if (!p || p.teleported) continue;
     counted++;
     const w = classify(p);
@@ -1561,7 +1561,7 @@ export function checkFrozen(ctx: DoctorCtx, s: string): Row[] {
     const pin = readResumeId(file);
     const path = pin ? transcriptPath(pin, personaTranscriptRoots(file)) : undefined;
     const written = path ? statSync(path).mtimeMs : undefined;
-    const p = readPersonaFact(file, name);
+    const p = unlessRefused(() => readPersonaFact(file, name));
     copies.push({ name, to: t.to, ...(t.at ? { at: t.at } : {}), ...((t.cwd ?? p?.cwd) ? { folder: t.cwd ?? p?.cwd } : {}), ...(pin ? { pin } : {}), ...(written !== undefined ? { written } : {}) });
   }
   if (!copies.length) return [];

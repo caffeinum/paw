@@ -75,7 +75,7 @@ async function supervise(argv: string[]): Promise<void> {
   if (!(await isReachable(server))) throw new Error(`cotald: can't reach NATS at ${server} — run \`cotal up\` first`);
   // Before the manager loads any persona, THIS space only: cotal 0.192 refuses a `cwd:` agent file
   // (src/persona-cwd-gate.ts). A file paw can't move, or a space an older daemon still reads, is logged
-  // and refused per agent by readCwd — the manager itself still serves the rest.
+  // and refused per agent (readCwd, unlessRefused in scans) — the manager itself still serves the rest.
   const pass = migratePersonaCwd(pawHome(), { only: space });
   reportPersonaCwd(pass, (line) => console.error(line));
   if (pass.held.length) console.error(heldMessage(pass.held));

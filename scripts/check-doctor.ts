@@ -1022,7 +1022,7 @@ console.log("safety guard");
 // is the point (docs/notes/cotal-dependency.md#persona-pawcwd).
 const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
   bead: "beads-mz792",
-  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts"],
+  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts"],
   decls: [],
 };
 console.log("restart-free (A1)");

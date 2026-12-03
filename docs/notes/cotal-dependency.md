@@ -39,9 +39,13 @@ now `pawCwd:`; 0.110 tolerates it (meta sweep), so the rename ships before the b
     ones. Refused before anything stops if an old `paw web` (with this `--space` or none) would still read it — a restart
     doesn't replace it.
   - `cotald supervise` and bin/paw.ts (every verb, and the mailbox/web daemons it starts): supervise only its own space;
-    the CLI every space nobody old reads. A held space makes every verb but `release`/`restart`/`doctor`/`help` exit 1,
-    naming each old pid and the command that ends it (`paw release && paw restart --full --space <s>`, or the web job's
-    kickstart). So pulling main under a live fleet rewrites nothing; `paw release && paw restart` per space does it.
+    the CLI every space nobody old reads. A held space makes a verb that acts on IT (its `--space`/`#space`, else the
+    default) exit 1, naming each old pid and the command that ends it (`paw release && paw restart --full --space <s>`,
+    or the web job's kickstart); `release`/`restart`/`doctor`/`help` and the daemons `mailbox`/`web`/`global` always run
+    (a restart's new beacon must come up while another space is still held). So pulling main under a live fleet
+    rewrites nothing; `paw release && paw restart` per space does it.
+  - Only a daemon of THIS PAW_HOME holds: its `--home`, else `PAW_HOME` from its environment (`ps -E`; none = `~/.paw`),
+    so a throwaway test home's old manager never holds the live one; an environment that can't be read throws.
   - Only the key name changes (value, CRLF, other lines, body byte-for-byte; mode kept; atomic rename); idempotent;
     both keys naming ONE folder → the `cwd:` line is dropped. One pass per space under `spaces/<s>/personas.lock`, which
     `setPersonaKeys` also holds, so concurrent migrators run one at a time and a writer is never overwritten; a file
@@ -49,7 +53,10 @@ now `pawCwd:`; 0.110 tolerates it (meta sweep), so the rename ships before the b
   - An ambiguous file (two folders, or two lines of either key) is left as it is and named on stderr on every run and
     in `paw doctor` (`personas.cwd` ✕); it blocks nothing else — `readCwd` refuses that one agent. A top-level line
     only: an indented `cwd:` belongs to a nested map.
-- **Leftovers:** a `cwd:` line (unmigrated, ambiguous, or an older paw's write) makes `readCwd` throw naming the file.
+- **Leftovers:** a `cwd:` line (unmigrated, ambiguous, or an older paw's write) makes `readCwd` throw a `LegacyCwdError`
+  naming the file. Every scan over many personas (`listAgents`, `loadFacts`/`folderIdentitiesIn`, relocate's and
+  archive's cross-space scans, doctor's rows) reads each through `unlessRefused`: the file is named on stderr once per
+  process and left out, the rest of the space still answers; revive puts the agent in `skipped`. By name it throws.
 - **Teleport:** protocol `paw-teleport 3` — a v2 target reads/writes `cwd:`. A persona arriving from elsewhere
   goes through the same text migration before `pawCwd:` is set.
 - **Proof (2026-12-03):** a copy of this mini's 85 personas (team2027 live + archived + replaced-by-teleport, paw

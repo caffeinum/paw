@@ -48,7 +48,7 @@ import { checkKitArgs, ensureKitBinary, isKitProvider, KIT_AGENT, preflightKitAr
 import { HERMES_AGENT } from "./hermes-profile.ts";
 import { ACP_AGENT } from "./acp-agent.ts";
 import { resolveAcpHost } from "./acp-host.ts";
-import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime } from "./session.ts";
+import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime, unlessRefused } from "./session.ts";
 import { PERSONA_CWD_KEY, personaLockPath } from "./persona-cwd.ts";
 import { assertSandboxable, assertSandboxHostReady, sandboxSpawnFields } from "./sandbox.ts";
 import { assertSandboxKitReady } from "./sandbox-kit.ts";
@@ -151,7 +151,7 @@ export function listAgents(space: string): AgentRecord[] {
   migrateRegistry(space);
   return readdirSync(dirname(personaFilePath(space, "_")))
     .filter((f) => f.endsWith(".md"))
-    .flatMap((f) => agentRecord(space, f.slice(0, -".md".length)) ?? []);
+    .flatMap((f) => unlessRefused(() => agentRecord(space, f.slice(0, -".md".length))) ?? []);
 }
 
 /** Does `name`'s persona carry the `teleported:` marker — this machine's FROZEN copy of an agent that

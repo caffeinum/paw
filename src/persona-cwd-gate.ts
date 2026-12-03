@@ -4,16 +4,20 @@
  * mailbox, `paw web`) reads only `cwd:`, so a migrated persona is an orphan to it — revive skips the
  * agent, a handoff answers "has no folder", addressing hands the name out again — and its registration
  * paths write a fresh `cwd:` line back. So a space with one is HELD: left as it is, and every paw verb
- * but the ones that end the mix (release, restart, doctor, help) refuses, naming the daemons.
+ * that acts on THAT space but the ones that end the mix (release, restart, doctor, help) and the daemons
+ * (mailbox, web, global) refuses, naming the daemons.
  *
  * A daemon's code root is the path before its `bin/cotald.ts supervise` / `bin/paw.ts mailbox|web`;
  * it predates pawCwd when that root has no src/persona-cwd.ts (a release gone from disk counts too), or
  * when it started before that file appeared there — a `paw web` run from the checkout keeps the code it
- * loaded across a `git pull`. Core-free: bin/paw.ts runs this before its fast path.
+ * loaded across a `git pull`. It holds only its own PAW_HOME's spaces (its `--home`, else its environment).
+ * Core-free: bin/paw.ts runs this before its fast path.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { envHome, sameHome } from "./daemon-home.ts";
+import { PS_ENV } from "./ps-env.ts";
 import { legacyCwdFiles, migrateSpacePersonaCwd, migrationLine, spaceDirs } from "./persona-cwd.ts";
 
 export interface LegacyDaemon {
@@ -25,9 +29,6 @@ export interface LegacyDaemon {
   space?: string;
   cmd: string;
 }
-
-const real = (p: string): string => (existsSync(p) ? realpathSync(p) : p);
-const sameDir = (a: string, b: string): boolean => a === b || real(a) === real(b);
 
 const DAEMON_RE = /(\S+)\/bin\/(?:cotald\.ts (supervise)|paw\.m?[jt]s (mailbox|web))(?=\s|$)/;
 
@@ -60,31 +61,55 @@ export function processListing(): string {
   return r.stdout;
 }
 
-/** How a process's start time is read: {@link processStart}, or a fixture's. */
-export type StartedAt = (pid: number) => number | undefined;
+/** `pid`'s command line with its environment appended (`ps -E`); undefined once it has exited. */
+export function processEnvLine(pid: number): string | undefined {
+  const r = spawnSync("ps", [...PS_ENV, "-o", "command=", "-p", String(pid)], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
+}
 
-/** The process as a persona-reading daemon of `pawHome` whose code predates pawCwd, else undefined (a mailbox of another home is not one). */
-export function legacyCwdDaemon(pid: number, cmd: string, pawHome: string, startedAt: StartedAt = processStart): LegacyDaemon | undefined {
+/** How a process is probed: when it started, and its environment line — the real `ps`, or a fixture's. */
+export interface ProcessProbe {
+  startedAt: (pid: number) => number | undefined;
+  envOf: (pid: number) => string | undefined;
+}
+export const PS_PROBE: ProcessProbe = { startedAt: processStart, envOf: processEnvLine };
+
+/**
+ * The PAW_HOME a daemon serves: its `--home` marker, else its environment's PAW_HOME (none = ~/.paw). Neither
+ * `cotald supervise` nor `paw web` carries `--home`, and a throwaway test home's daemon must not hold the live
+ * one, so the environment is read; when it can't be, this throws rather than guess either way. Undefined
+ * once the process has exited.
+ */
+function daemonHome(pid: number, cmd: string, probe: ProcessProbe): string | undefined {
+  const marker = /--home(?:=|\s+)(\S+)/.exec(cmd)?.[1];
+  if (marker !== undefined) return marker;
+  const env = probe.envOf(pid);
+  if (env === undefined && probe.startedAt(pid) === undefined) return undefined;
+  return envHome(cmd.trim(), env, `daemon (pid ${pid})`, "no --home");
+}
+
+/** The process as a persona-reading daemon of `pawHome` whose code predates pawCwd, else undefined (one of another home is not one). */
+export function legacyCwdDaemon(pid: number, cmd: string, pawHome: string, probe: ProcessProbe = PS_PROBE): LegacyDaemon | undefined {
   const d = DAEMON_RE.exec(cmd);
   if (!d) return undefined;
-  const home = /--home(?:=|\s+)(\S+)/.exec(cmd)?.[1];
-  if (home !== undefined && !sameDir(home, pawHome)) return undefined;
   const root = d[1]!;
   const since = pawCwdSince(root);
   if (since !== undefined) {
-    const started = startedAt(pid);
+    const started = probe.startedAt(pid);
     if (started === undefined || started + LSTART_SLACK_MS >= since) return undefined;
   }
+  const home = daemonHome(pid, cmd, probe);
+  if (home === undefined || !sameHome(home, pawHome)) return undefined;
   const kind = d[2] ? "manager" : (d[3] as "mailbox" | "web");
   const space = /--space(?:=|\s+)(\S+)/.exec(cmd)?.[1];
   return { pid, root, kind, ...(space ? { space } : {}), cmd };
 }
 
 /** Every such daemon in a `ps -o pid=,command=` listing. */
-export function legacyCwdDaemons(listing: string, pawHome: string, startedAt: StartedAt = processStart): LegacyDaemon[] {
+export function legacyCwdDaemons(listing: string, pawHome: string, probe: ProcessProbe = PS_PROBE): LegacyDaemon[] {
   return listing.split("\n").flatMap((line) => {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    const d = m && legacyCwdDaemon(Number(m[1]), m[2]!, pawHome, startedAt);
+    const d = m && legacyCwdDaemon(Number(m[1]), m[2]!, pawHome, probe);
     return d ? [d] : [];
   });
 }
@@ -108,14 +133,14 @@ export interface PersonaCwdPass {
  * Migrate every space (or just `only`) whose personas still say `cwd:` and that no legacy daemon reads.
  * ps runs only when some space has a legacy file, so the common case is a directory scan.
  */
-export function migratePersonaCwd(pawHome: string, opts: { only?: string; listing?: () => string; startedAt?: StartedAt } = {}): PersonaCwdPass {
+export function migratePersonaCwd(pawHome: string, opts: { only?: string; listing?: () => string; probe?: ProcessProbe } = {}): PersonaCwdPass {
   const pass: PersonaCwdPass = { migrated: [], refused: [], held: [] };
   let daemons: LegacyDaemon[] | undefined;
   for (const [space, dir] of spaceDirs(pawHome)) {
     if (opts.only !== undefined && space !== opts.only) continue;
     const files = legacyCwdFiles(dir);
     if (!files.length) continue;
-    daemons ??= legacyCwdDaemons((opts.listing ?? processListing)(), pawHome, opts.startedAt);
+    daemons ??= legacyCwdDaemons((opts.listing ?? processListing)(), pawHome, opts.probe);
     const blockers = blockersOf(space, daemons);
     if (blockers.length) {
       pass.held.push({ space, files, blockers });
@@ -132,11 +157,11 @@ export function migratePersonaCwd(pawHome: string, opts: { only?: string; listin
  * What would still hold `space` after a restart replaces its own manager and mailbox: the legacy `paw web`
  * daemons that read it, when the space has personas left to migrate. Empty = the restart can migrate.
  */
-export function restartHolders(pawHome: string, space: string, listing: () => string = processListing, startedAt: StartedAt = processStart): HeldSpace | undefined {
+export function restartHolders(pawHome: string, space: string, listing: () => string = processListing, probe: ProcessProbe = PS_PROBE): HeldSpace | undefined {
   const dir = spaceDirs(pawHome).get(space);
   const files = dir ? legacyCwdFiles(dir) : [];
   if (!files.length) return undefined;
-  const blockers = blockersOf(space, legacyCwdDaemons(listing(), pawHome, startedAt)).filter((d) => d.kind === "web");
+  const blockers = blockersOf(space, legacyCwdDaemons(listing(), pawHome, probe)).filter((d) => d.kind === "web");
   return blockers.length ? { space, files, blockers } : undefined;
 }
 
@@ -160,5 +185,5 @@ export function heldMessage(held: HeldSpace[]): string {
 /** Print a pass's outcome: what moved, and every refused file (named on every run until fixed by hand). */
 export function reportPersonaCwd(pass: PersonaCwdPass, write: (line: string) => void): void {
   if (pass.migrated.length) write(migrationLine(pass.migrated));
-  for (const r of pass.refused) write(`${r} (readCwd refuses this agent until then)`);
+  for (const r of pass.refused) write(`${r} (paw refuses this agent alone until then)`);
 }

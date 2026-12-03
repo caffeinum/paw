@@ -226,10 +226,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   flat scalar stays in `AgentDef.meta`). paw rewrites a space's legacy `cwd:` (live, archived, replaced-by-teleport, moved-to-*)
   only once no daemon from before pawCwd (manager/mailbox/`paw web` whose root lacks src/persona-cwd.ts, or that started before the file appeared — a checkout's
   `paw web` across a pull) reads it: `paw restart`
-  between stopping and starting manager+mailbox, cotald `supervise` (own space), bin/paw.ts (every space; a held one makes every
-  verb but release/restart/doctor/help exit 1 naming the pids + fix). Key name only, idempotent, under `spaces/<s>/personas.lock`
+  between stopping and starting manager+mailbox, cotald `supervise` (own space), bin/paw.ts (every space; a held one makes a verb
+  acting on THAT space exit 1 naming the pids + fix — never release/restart/doctor/help or the mailbox/web/global daemons). Only
+  daemons of this PAW_HOME hold (`--home`, else env via `ps -E`; unreadable throws). Key name only, idempotent, under `spaces/<s>/personas.lock`
   (also held by `setPersonaKeys`). An ambiguous file is named every run + doctor `personas.cwd`, blocks nothing else; `readCwd`
-  throws for that agent. NO reverse rewrite. `check:persona-cwd`; check-doctor A1 `DECLARED_RESTART`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)
+  throws `LegacyCwdError` for that agent and roster scans skip it loudly (`unlessRefused`, once per process). NO reverse rewrite. `check:persona-cwd`; check-doctor A1 `DECLARED_RESTART`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)
 - **Two-writer guard** — never start an agent whose pinned session a standalone claude holds. → [agents.md#two-writer-guard](docs/notes/agents.md#two-writer-guard)
 - `src/open.ts` — `paw open`/`paw attach`: runtime-aware; tmux → real window, cmux → names the tab, pty
   → cotal's own grant-based `attach` subprocess (remote space: cwd = record root, `--server`, NO

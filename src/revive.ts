@@ -169,7 +169,13 @@ export async function reviveAgents(
   if (!names.length) return { revived, skipped };
   await withManagerControl(space, pawServer(space), async (ctl) => {
     for (const name of names) {
-      const folder = folderForName(space, name);
+      let folder: string | undefined;
+      try {
+        folder = folderForName(space, name);
+      } catch (e) {
+        skipped.push({ name, why: (e as Error).message }); // a refused persona (legacy `cwd:`) — the rest still revive
+        continue;
+      }
       if (!folder) {
         skipped.push({ name, why: "no folder registered for it" });
         continue;

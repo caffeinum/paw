@@ -35,10 +35,23 @@ const wantsHelp = cmd !== undefined && helpRequested(cmd, raw.slice(1));
 
 /** Verbs that run while a daemon from a pre-pawCwd paw holds personas on `cwd:`: the ones that end the mix or say so. */
 const CWD_MIX_VERBS = new Set(["release", "restart", "doctor", "help", "--help", "-h"]);
+/** Daemons run through a hold too: a restart's new "you" beacon, `paw web`, the keeper tick. Stopping one for
+ *  a space it doesn't serve dropped replies on a space-by-space rollout; readCwd refuses a held agent alone. */
+const CWD_DAEMON_VERBS = new Set(["mailbox", "web", "global"]);
+
+/** The space this invocation acts on, as the dispatch below resolves it; undefined when argv doesn't lex
+ *  (the dispatch reports that with its real message). */
+function verbSpace(verb: string): string | undefined {
+  try {
+    return explicitSpace(hoistAddressSpace(verb, raw.slice(1))) ?? defaultSpaceFor(verb);
+  } catch {
+    return undefined;
+  }
+}
 
 // Before any verb reads a persona, the chat pre-shell lookup included: legacy `cwd:` → `pawCwd:`
 // (src/persona-cwd-gate.ts), in every space no older daemon still reads. A file paw can't move is named on
-// every run and refused per agent by readCwd; a space an older daemon still reads stops every other verb.
+// every run and refused per agent by readCwd; a held space stops the other verbs that act on THAT space.
 {
   let pass;
   try {
@@ -50,7 +63,9 @@ const CWD_MIX_VERBS = new Set(["release", "restart", "doctor", "help", "--help",
   reportPersonaCwd(pass, (line) => console.error(line));
   if (pass.held.length) {
     console.error(heldMessage(pass.held));
-    if (!(cmd === undefined || wantsHelp || CWD_MIX_VERBS.has(cmd))) process.exit(1);
+    const exempt = cmd === undefined || wantsHelp || CWD_MIX_VERBS.has(cmd) || CWD_DAEMON_VERBS.has(cmd);
+    const space = exempt ? undefined : verbSpace(cmd);
+    if (space !== undefined && pass.held.some((h) => h.space === space)) process.exit(1);
   }
 }
 
