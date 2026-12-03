@@ -83,8 +83,9 @@ through `allowedChannelPlugins` with no dev prompt. What the connector does to c
   hooks would run twice) and cotal's own `cotal` entry from `--mcp-config` (the plugin's `plugin:cotal:cotal` is the
   seat; it inherits claude's env — launch material, control socket, COTAL_* — exactly as cotal's entry did);
 - drops `--strict-mcp-config`: claude connects NO plugin server under it. In its place the composed `--settings`
-  carries `deniedMcpServers` naming every user-scope and folder-local (`~/.claude.json` projects[folder]) server
-  the launch's own `--mcp-config` doesn't declare (claude honours it from `--settings`: verified 2026-12-03 with
+  carries `deniedMcpServers` naming every user-scope, folder-local (`~/.claude.json` projects[folder]) and project
+  (each `.mcp.json` from the folder up, approved or not) server the launch's own `--mcp-config` doesn't declare
+  (claude honours it from `--settings`, a project `.mcp.json` server included: verified 2026-12-03 with
   `claude -p --output-format stream-json`'s init event). A sandboxed seat denies none: its user scope is its VM's;
 - merges every `--settings` (cotal's, a persona's claudeArgs file — the GitHub App identity — and paw's) into ONE
   inline value (claude keeps the last one, src/launch-settings.ts): `enabledPlugins["cotal@cotal-mesh"] = true` per
@@ -101,8 +102,12 @@ connector version to the Cotal.git commit its tag names (0.192.0 → 1fa7d3f8b9c
 HEAD must be it, its `claude-plugin/cotal` plugin.json version must equal the connector's, a cached copy of that
 version must hold either the clone's or paw's patched runtime (anything else is refused; the launch writes paw's
 — `preparePluginCache`: copies the plugin from the clone when claude has no cache yet, replaces each runtime file
-still the clone's with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal` MCP entry, no user install.
-Doctor also checks the org's cached `remote-settings.json` allows the plugin and flags stray cache copies.
+still the clone's with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal`
+MCP entry; an install record (`installed_plugins.json`) is optional, but one must name this version's cache dir.
+Doctor also checks the org's cached `remote-settings.json` allows the plugin by an explicit `allowedChannelPlugins`
+entry (no list = claude's default allowlist, which has no cotal-mesh → refused) and flags stray cache copies.
+`paw claude --fg` passes the folder as `cwd` and seals again after its passthrough (`sealClaudeLaunch`): the same
+channel refusals as persona claudeArgs, a passthrough `--settings` folded into paw's one.
 Sandboxed seats: the clone is mounted ro at `/paw/cotal-mesh`, the VM's claude dir gets the same pinned
 marketplace (`settings.json` + `plugins/known_marketplaces.json`), no `--mcp-config` reaches the VM, and
 `sandboxOwnMcp: false` (strict) is refused. The mesh-seat marker in `ps` (named.ts) is `--channels
@@ -116,8 +121,12 @@ channel (team2027's 2027-intern: `server:artil-messages`) or `--strict-mcp-confi
 run, by doctor `personas.channels` (✕) and at that agent's spawn: no supported path carries a second dev channel,
 artil's wake is the mailbox relay (`artil link` + `artil listen on --client hermes` in the folder) — the operator's
 call, before the restart. Tool names: a plugin seat's are `mcp__plugin_cotal_cotal__*`; transcript.ts `meshTool`
-reads both that and pre-plugin `mcp__cotal__*`. Unproven until the gate: flag-scope enablement loading the plugin with no install
-record, and the VM's claude accepting the mounted marketplace.
+reads both that and pre-plugin `mcp__cotal__*`. Flag-scope enablement with no install record: proven 2026-12-03 (claude
+2.1.336, `claude -p` init event): `--channels plugin:cotal@cotal-mesh` + `--settings {"enabledPlugins":{"cotal@cotal-mesh":true}}`
+connects `plugin:cotal:cotal`; claude then writes a USER-scope install record itself (installPath = the version's cache dir)
+that enables nothing (a plain session loads no cotal) and keeps paw's patched cache. Unproven until the gate: the VM's
+claude accepting the mounted marketplace. Chaos (`chaos/`): `chaos/stub/seed-plugin.mjs` pins the marketplace in the image
+from the connector's own plugin; the stub claude parses `--channels`/`--settings`, runs the seat and hooks from the cache.
 
 ## cotal 0.110.0
 

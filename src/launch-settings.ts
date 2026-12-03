@@ -9,13 +9,13 @@
  *    A plugin seat can't run under `--strict-mcp-config` (claude connects no plugin server there), so without
  *    strict these would start in every agent — the operator's own accounts (artil, slack) included. Their skills go
  *    with them;
- *  - `deniedMcpServers`: every user-scope and local-scope (`~/.claude.json` projects[folder]) MCP server the launch's
- *    own `--mcp-config` (what `paw mcp` shares, the persona's) does not declare — the operator's browser, accounts and
- *    tools are not an agent's. claude honours the key from `--settings` (verified 2026-12-03, claude -p init event);
+ *  - `deniedMcpServers`: every user-scope, local-scope (`~/.claude.json` projects[folder]) and project-scope (each
+ *    `.mcp.json` from the folder up, approved or not) MCP server the launch's own `--mcp-config` (what `paw mcp` shares,
+ *    the persona's) does not declare — the operator's browser, accounts and tools are not an agent's. claude honours the key from `--settings` (verified 2026-12-03, claude -p init event);
  *  - `disableClaudeAiConnectors`: the operator's claude.ai connectors are never an agent's.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { COTAL_PLUGIN_ID, type ClaudeDirs } from "./cotal-plugin.ts";
 
 type Json = Record<string, unknown>;
@@ -105,16 +105,31 @@ function launchMcpServers(args: string[], hostPath: (p: string) => string): Set<
   return names;
 }
 
-/** The operator's user-scope and `cwd`-local MCP servers (~/.claude.json) that the launch's own `--mcp-config` doesn't declare. */
+/** Every `.mcp.json` claude reads as project scope for a session in `cwd`: the folder's and each ancestor's. */
+function projectMcpFiles(cwd: string): string[] {
+  const files: string[] = [];
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    const f = join(dir, ".mcp.json");
+    if (existsSync(f)) files.push(f);
+    if (dirname(dir) === dir) return files;
+  }
+}
+
+/**
+ * The MCP servers a session in `cwd` would load beyond the launch's own `--mcp-config`: user scope and `cwd`-local
+ * (~/.claude.json), and project scope (every `.mcp.json` from `cwd` up) whether the operator approved it or not.
+ */
 export function mcpServersToDeny(dirs: ClaudeDirs, cwd: string | undefined, args: string[], hostPath: (p: string) => string): string[] {
   const user = readObj(dirs.userJson);
   const local = cwd && isObj(user?.projects) ? (user.projects as Json)[cwd] : undefined;
-  const declared = [user?.mcpServers, isObj(local) ? local.mcpServers : undefined].flatMap((m) => (isObj(m) ? Object.keys(m) : []));
+  const project = cwd ? projectMcpFiles(cwd).map((f) => readObj(f)!.mcpServers) : [];
+  const declared = [user?.mcpServers, isObj(local) ? local.mcpServers : undefined, ...project].flatMap((m) => (isObj(m) ? Object.keys(m) : []));
   const shared = launchMcpServers(args, hostPath);
   return [...new Set(declared)].filter((n) => !shared.has(n));
 }
 
-/** Fold every `--settings` in args into one inline value carrying paw's per-launch plugin and MCP settings. Mutates args. */
+/** Fold every `--settings` in args into one inline value carrying paw's per-launch plugin and MCP settings. Mutates args;
+ *  idempotent, so a launch already folded can take more args (`paw claude --fg`'s passthrough) and be folded again. */
 export function composeLaunchSettings(args: string[], o: { disable: string[]; deny: string[]; hostPath: (p: string) => string }): void {
   const merged = takeSettings(args).map((v) => parseSettings(v, o.hostPath)).reduce(deepMerge, {} as Json);
   const theirs = isObj(merged.enabledPlugins) ? merged.enabledPlugins : {};
@@ -125,6 +140,7 @@ export function composeLaunchSettings(args: string[], o: { disable: string[]; de
     enabledPlugins: { ...theirs, ...Object.fromEntries(o.disable.filter((id) => theirs[id] !== true).map((id) => [id, false])), [COTAL_PLUGIN_ID]: true },
     disableClaudeAiConnectors: true,
   });
-  ours.deniedMcpServers = [...denied, ...o.deny.map((serverName) => ({ serverName }))];
+  const entries = [...denied, ...o.deny.map((serverName) => ({ serverName }))];
+  ours.deniedMcpServers = entries.filter((e, i) => entries.findIndex((x) => JSON.stringify(x) === JSON.stringify(e)) === i);
   args.push("--settings", JSON.stringify(ours));
 }

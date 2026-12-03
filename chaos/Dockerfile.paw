@@ -33,6 +33,9 @@ ENV PATH=/usr/local/chaos/bin:$PATH \
     PAW_SERVER=nats://toxiproxy:14222 \
     PAW_HOME=/p
 
+# The cotal plugin every claude seat joins through, pinned as paw requires (release + every launch check it).
+RUN node /usr/local/chaos/stub/seed-plugin.mjs /app
+
 # Daemons run from an immutable release, never the checkout: cut one per paw home the suite uses.
 RUN claude --version \
  && PAW_HOME=/p paw release && PAW_HOME=/p2 paw release \

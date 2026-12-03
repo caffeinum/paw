@@ -23,7 +23,7 @@ export const COTAL_PLUGIN_ID = `cotal@${COTAL_MARKETPLACE}`;
 /** claude's channel ref for the plugin's server: the `--channels` value, and paw's mesh-seat marker in `ps`. */
 export const COTAL_PLUGIN_CHANNEL = `plugin:${COTAL_PLUGIN_ID}`;
 export const COTAL_MARKETPLACE_URL = "git@github.com:Cotal-AI/Cotal.git";
-const PLUGIN_SUBDIR = join("claude-plugin", "cotal");
+export const PLUGIN_SUBDIR = join("claude-plugin", "cotal");
 /** claude's tool-name server segment for the plugin's server `plugin:cotal:cotal`: `mcp__plugin_cotal_cotal__cotal_dm`. */
 export const COTAL_PLUGIN_TOOL_SERVER = "plugin_cotal_cotal";
 /**
@@ -126,10 +126,6 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
   if (existsSync(dirs.userJson) && obj(obj(readJson(dirs.userJson))?.mcpServers)?.cotal !== undefined)
     problems.push(`${dirs.userJson} declares a user-scope MCP server "cotal" — every paw seat would run it beside the plugin's (two seats, one identity). Remove it: \`claude mcp remove cotal --scope user\``);
 
-  const installedFile = join(plugins, "installed_plugins.json");
-  const installed = existsSync(installedFile) ? obj(obj(readJson(installedFile))?.plugins)?.[COTAL_PLUGIN_ID] : undefined;
-  if (Array.isArray(installed) && installed.some((e) => obj(e)?.scope === "user"))
-    problems.push(`${installedFile} installs ${COTAL_PLUGIN_ID} at user scope — \`claude plugin uninstall ${COTAL_PLUGIN_ID} --scope user\``);
 
   const knownFile = join(plugins, "known_marketplaces.json");
   const known = existsSync(knownFile) ? obj(obj(readJson(knownFile))?.[COTAL_MARKETPLACE]) : undefined;
@@ -149,6 +145,14 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
     problems.push(`the cotal plugin in ${pluginDir} is ${JSON.stringify(pluginVersion ?? "missing")}, paw's connector is ${version} — the seat and the launcher refuse each other across releases. ${pinCommand(sha)}`);
 
   const cacheRoot = join(plugins, "cache", COTAL_MARKETPLACE, "cotal");
+  // claude writes a user-scope install record itself the first time a launch's --settings enables the plugin (seen
+  // 2026-12-03, claude 2.1.336): harmless, nothing is enabled by it. One naming another copy than this release's is not.
+  const installedFile = join(plugins, "installed_plugins.json");
+  const installed = existsSync(installedFile) ? obj(obj(readJson(installedFile))?.plugins)?.[COTAL_PLUGIN_ID] : undefined;
+  if (installed !== undefined && !Array.isArray(installed)) problems.push(`${installedFile}'s ${COTAL_PLUGIN_ID} entry is not a list — remove it; claude writes it again at the next launch`);
+  for (const e of Array.isArray(installed) ? installed : [])
+    if (obj(e)?.installPath !== join(cacheRoot, version))
+      problems.push(`${installedFile} records ${COTAL_PLUGIN_ID} (${String(obj(e)?.scope)} scope) at ${String(obj(e)?.installPath)}, not cotal ${version}'s ${join(cacheRoot, version)} — remove that entry; claude writes it again at the next launch`);
   const cached = existsSync(cacheRoot) ? readdirSync(cacheRoot) : [];
   if (cached.includes(version))
     for (const [f, st] of runtimeStates(join(cacheRoot, version), pluginDir))
@@ -226,8 +230,9 @@ export function channelPolicyProblem(dirs: ClaudeDirs = claudeDirs()): string | 
   if (!existsSync(file)) return `${file} is missing — claude has not cached the organization's settings; run \`claude\` once while signed in`;
   const policy = obj(readJson(file));
   if (policy?.channelsEnabled !== true) return `the organization's settings (${file}) do not set channelsEnabled: true — no channel reaches any seat`;
+  // No list = claude's default allowlist, which has no cotal-mesh: only an explicit entry admits the channel.
   const allowed = policy.allowedChannelPlugins;
-  if (Array.isArray(allowed) && !allowed.some((e) => obj(e)?.marketplace === COTAL_MARKETPLACE && obj(e)?.plugin === "cotal"))
+  if (!Array.isArray(allowed) || !allowed.some((e) => obj(e)?.marketplace === COTAL_MARKETPLACE && obj(e)?.plugin === "cotal"))
     return `the organization's allowedChannelPlugins (${file}) do not list {marketplace: ${COTAL_MARKETPLACE}, plugin: cotal} — claude drops the seat's channel`;
   return undefined;
 }

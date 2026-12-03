@@ -4,14 +4,15 @@
 // unmodified around it:
 //   - the flags cotal + paw pass (an unknown one exits 97 `STUB-CONTRACT: <flag>`: the stub is out of date);
 //   - the startup screen the pinned connector's gate expects (strings extracted from its dist at image build);
-//   - an MCP client over stdio for every server in --mcp-config; the plugin hooks of --plugin-dir;
+//   - the plugin channel (`--channels plugin:cotal@cotal-mesh`, enabled by --settings enabledPlugins): an MCP client
+//     over stdio to the plugin's server from claude's plugin cache, and that plugin's hooks (plus any --plugin-dir's);
 //   - a claude-shaped JSONL transcript under ~/.claude/projects, refusing a taken --session-id, loading --resume.
 // On each wake (a notifications/claude/channel nudge, or hook context) it runs a "turn": drain messages, write one
 // stub.recv event per message AS DELIVERED (never deduplicated), act on a tiny command language.
 // Per-agent fault knobs come from /chaos/out/plan.json (the seat env is an allowlist; a file is the only channel).
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -24,10 +25,10 @@ const VERSION = "2.1.99 (Claude Code)";
 const VALUE_FLAGS = new Set([
   "--mcp-config", "--plugin-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
   "--append-system-prompt", "--append-system-prompt-file", "--system-prompt", "--permission-mode", "--model",
-  "--fallback-model", "--session-id", "--resume", "-r", "--dangerously-load-development-channels", "--settings",
+  "--fallback-model", "--session-id", "--resume", "-r", "--channels", "--settings",
   "--add-dir", "--agents", "--effort",
 ]);
-const BOOL_FLAGS = new Set(["--strict-mcp-config", "--dangerously-skip-permissions", "--fork-session", "--verbose", "--debug", "--ide"]);
+const BOOL_FLAGS = new Set(["--dangerously-skip-permissions", "--fork-session", "--verbose", "--debug", "--ide"]);
 
 function parseArgs(argv) {
   const o = { mcpConfigs: [], pluginDirs: [], prompt: undefined, flags: {} };
@@ -79,6 +80,25 @@ const LOGDIR = "/var/log/chaos";
 mkdirSync(LOGDIR, { recursive: true });
 const logFile = join(LOGDIR, `stub-${SPACE}-${NAME}.log`);
 const log = (m) => appendFileSync(logFile, `${new Date().toISOString()} [${process.pid}] ${m}\n`);
+
+// ── the channel plugin: `--channels plugin:<p>@<m>`, enabled per launch by --settings, run from claude's cache ──────
+const parseJsonArg = (v) => JSON.parse(v.trim().startsWith("{") ? v : readFileSync(v, "utf8"));
+const plugin = (() => {
+  const ref = args.flags["--channels"];
+  if (ref === undefined) contract("no --channels: a seat joins on the plugin channel");
+  const m = /^plugin:([^@]+)@(.+)$/.exec(ref);
+  if (!m) contract(`--channels ${ref} is not a plugin channel`);
+  const id = `${m[1]}@${m[2]}`;
+  const settings = args.flags["--settings"] === undefined ? {} : parseJsonArg(args.flags["--settings"]);
+  if (settings.enabledPlugins?.[id] !== true) contract(`--channels ${ref} but --settings does not enable ${id}`);
+  const root = join(homedir(), ".claude", "plugins", "cache", m[2], m[1]);
+  const versions = existsSync(root) ? readdirSync(root) : [];
+  if (versions.length !== 1) throw new Error(`chaos stub: ${root} holds ${versions.length} cached copies of ${id} (${versions.join(", ")}), the stub runs exactly one`);
+  const dir = join(root, versions[0]);
+  const server = parseJsonArg(join(dir, ".mcp.json")).mcpServers?.[m[1]];
+  if (!server) throw new Error(`chaos stub: ${dir}/.mcp.json declares no ${m[1]} server`);
+  return { ref, dir, server };
+})();
 
 // ── boot number + plan knobs ──────────────────────────────────────────────────────────────────────────────
 const stateDir = "/var/lib/chaos-stub";
@@ -236,18 +256,12 @@ if (bootMode === "blocker") {
   process.stdin.on("data", () => {});
   process.stdin.on("end", () => shutdown(0, "stdin end"));
 } else {
-  out(` ${STRINGS.confirm}\r\n\r\n   --dangerously-load-development-channels is for local channel development only.\r\n\r\n ❯ 1. I am using this for local development\r\n   2. Exit\r\n\r\n Enter to confirm · Esc to cancel\r\n`);
-  let confirmed = false;
+  // claude registers an allowed plugin channel with no prompt: the notice, and the session is ready.
+  out(`   Listening for channel messages from: ${plugin.ref}\r\n   messages from ${plugin.ref} inject directly in this session\r\n\r\n`);
+  setImmediate(ready);
   let line = "";
   process.stdin.on("data", (buf) => {
     for (const ch of buf.toString("utf8")) {
-      if (!confirmed) {
-        if (ch === "\r" || ch === "\n") {
-          confirmed = true;
-          ready();
-        }
-        continue;
-      }
       if (ch === "\r" || ch === "\n") {
         if (line.trim()) onStdinLine(line.trim());
         line = "";
@@ -299,10 +313,10 @@ async function callTool(name, a) {
 }
 
 async function startMcp() {
-  const servers = mcpServers();
-  const cotal = servers.cotal;
-  if (!cotal) throw new Error("no cotal server in --mcp-config");
-  mcp = spawn(cotal.command, cotal.args ?? [], { env: { ...process.env, ...(cotal.env ?? {}) }, stdio: ["pipe", "pipe", "pipe"] });
+  if (mcpServers().cotal) contract("--mcp-config declares a cotal server beside the plugin's (two seats, one identity)");
+  const atRoot = (v) => v.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin.dir);
+  const seat = plugin.server;
+  mcp = spawn(atRoot(seat.command), (seat.args ?? []).map(atRoot), { env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin.dir, ...(seat.env ?? {}) }, stdio: ["pipe", "pipe", "pipe"] });
   emit("stub.mcp", { space: SPACE, name: NAME, pid: process.pid, mcpPid: mcp.pid, boot });
   mcp.stderr.on("data", (d) => appendFileSync(join(LOGDIR, `stub-${SPACE}-${NAME}.mcp.log`), d));
   mcp.on("exit", (code, sig) => {
@@ -340,9 +354,9 @@ async function startMcp() {
   wake("boot");
 }
 
-// ── hooks (the plugin's hooks.json, as Claude Code runs them) ──────────────────────────────────────────────
+// ── hooks (the channel plugin's and each --plugin-dir's hooks.json, as Claude Code runs them) ──────────────
 const hooks = {};
-for (const dir of args.pluginDirs) {
+for (const dir of [plugin.dir, ...args.pluginDirs]) {
   const f = join(dir, "hooks", "hooks.json");
   if (!existsSync(f)) continue;
   const j = JSON.parse(readFileSync(f, "utf8"));

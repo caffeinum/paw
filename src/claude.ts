@@ -34,7 +34,7 @@ import {
   type PsRow,
 } from "./addressing.ts";
 import { claudeProjectDir, latestSession, pinClaudeArgs, pinSession } from "./adopt.ts";
-import { pawConnector } from "./connector.ts";
+import { pawConnector, sealClaudeLaunch } from "./connector.ts";
 import { pawCotalRoot } from "./cotal-root.ts";
 import { confineAndTrustCwd } from "./cwd.ts";
 import { ensureBypassConsent, launchesBypass } from "./bypass-consent.ts";
@@ -288,12 +288,16 @@ export async function runClaude(argv: string[]): Promise<void> {
 
     // (d) Build the mesh-wired launch through paw's connector (mesh MCP, brief, permissions, the pin).
     const configPath = ensurePersonaFile(space, name, { kind: "folder" });
+    // (f) Confine + pre-trust the cwd (the same safety the manager spawn site applies); the launch's MCP deny list
+    //     and plugin settings read the folder's own project/local scope.
+    const cwd = confineAndTrustCwd(folder);
     //     workspaceRoot (cotal >= 0.5x): the claude connector refuses to emit events without one —
     //     it is where the event write-ahead log lives; the manager passes its own root, so do we.
     const spec = pawConnector.buildLaunch({
       space,
       name,
       configPath,
+      cwd,
       servers: server,
       // cotal ≥0.68: the launcher resolves the model (flag/PAW_MODEL, else the persona's `model:`) — the
       // connector renders only what it is handed, as the manager does for a detached spawn.
@@ -301,11 +305,11 @@ export async function runClaude(argv: string[]): Promise<void> {
       workspaceRoot: pawCotalRoot(space),
     });
 
-    // (e) fresh KEEPS the connector's durable session pin; an explicit --continue/--resume strips it + wins.
+    // (e) fresh KEEPS the connector's durable session pin; an explicit --continue/--resume strips it + wins. The
+    //     passthrough lands after the connector's sealed launch, so it is sealed again: the same refusals as a
+    //     persona's claudeArgs, and its --settings folded into the one paw composed instead of replacing it.
     const finalArgs = finalLaunchArgs(intent.mode, spec.args, claudeArgs);
-
-    // (f) Confine + pre-trust the cwd (the same safety the manager spawn site applies).
-    const cwd = confineAndTrustCwd(folder);
+    sealClaudeLaunch(finalArgs, { cwd });
     if (launchesBypass(finalArgs)) ensureBypassConsent();
 
     // (h) Exec the REAL claude in this terminal (inherited stdio), carrying the connector's mesh env.

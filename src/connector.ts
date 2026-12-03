@@ -136,6 +136,23 @@ export const PLUGIN_CHANNEL_NOTICE = `messages from ${COTAL_PLUGIN_CHANNEL} inje
 /** cotal's dev-channel wording, which a plugin-channel seat never shows. launchHint goes; the other two are reworded. */
 const { launchHint: _devLaunchHint, ...claudeCapabilities } = claudeConnector;
 
+/**
+ * The last step of every claude launch, run again on `paw claude --fg`'s passthrough: refuse anything that cuts the seat
+ * off its plugin channel, then fold every `--settings` into ONE (claude keeps the last) carrying paw's per-launch
+ * plugin/MCP settings. A sandboxed seat (`hostPath` maps its VM paths) has its VM's own user scope (`paw mcp add --to`),
+ * so only a host seat denies the operator's servers. Mutates args.
+ */
+export function sealClaudeLaunch(args: string[], o: { cwd: string | undefined; hostPath?: (p: string) => string }): void {
+  assertPluginChannelOnly(args);
+  const dirs = claudeDirs();
+  const hostPath = o.hostPath ?? ((p: string) => p);
+  composeLaunchSettings(args, {
+    disable: mcpPluginsToDisable(dirs, o.cwd),
+    deny: o.hostPath ? [] : mcpServersToDeny(dirs, o.cwd, args, hostPath),
+    hostPath,
+  });
+}
+
 export const pawConnector: Connector = {
   // Inherit EVERY capability the claude connector declares (eventChannel, requires, supportsPrompt, …), then
   // override only the name, the launch and the dev-channel wording. cotal ≥0.5x refuses to start a seat
@@ -220,15 +237,7 @@ export const pawConnector: Connector = {
     // claude resolves a repeated flag to the last occurrence. Session flags are never stored here —
     // the durable pin above owns those, and two sources for one session is how you get two writers.
     args.push(...readClaudeArgs(opts.configPath));
-    assertPluginChannelOnly(args);
-    // ONE --settings (claude keeps the last): cotal's, the persona's and paw's per-launch plugin/MCP settings merged.
-    // A sandboxed seat's user scope is its VM's own (`paw mcp add --to`), so only a host seat denies the operator's.
-    const hostPath = (p: string) => (sandboxed ? sandboxHostPath(opts.name, opts.configPath!, p) : p);
-    composeLaunchSettings(args, {
-      disable: mcpPluginsToDisable(dirs, opts.cwd),
-      deny: sandboxed ? [] : mcpServersToDeny(dirs, opts.cwd, args, hostPath),
-      hostPath,
-    });
+    sealClaudeLaunch(args, { cwd: opts.cwd, hostPath: sandboxed ? (p) => sandboxHostPath(opts.name, opts.configPath!, p) : undefined });
 
     // The fleet's shared task list (beads). BEADS_DIR pins every agent to the machine-wide global db
     // (~/.beads) regardless of cwd — bd resolves a repo-local .beads FIRST otherwise, so an agent in
