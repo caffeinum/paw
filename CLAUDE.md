@@ -181,8 +181,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   flapping links too; only unreachable-server failures feed the shared per-server backoff, never a refused cred); 3
   broker-answered timeouts hold that connection's `$JS/$KV/$O/$SYS` asks (unsent) but one probe per step; a hard
   per-process budget: 6000 asks/60s (requests + every publish that is not an answer — cotal's endpoint calls/describe/casts
-  ride publish) — refused; 300 dials/60s — a dial WAITS, never fails (`PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one
-  loud line per trip/hold and per recovery. NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
+  ride publish; endpoint reply rails `cotal.<s>.ep[.v1].reply.…` are answers, free) — a request fails as a timeout, a
+  publish is dropped, never thrown; a held connection's pulls are dropped (counted) until a PING probe past the step
+  answers; 300 dials/60s — a dial WAITS, never fails (`PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one
+  loud line per trip/hold and per recovery. cotal's own fixed retry loops (core/workspace/manager + connector bundles,
+  paw patches) read their waits from the guard's `RETRY_HOOK` global (backoff or a jittered rung; absent = throw). NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
   acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
 
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)

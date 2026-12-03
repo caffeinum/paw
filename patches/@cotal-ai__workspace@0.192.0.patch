@@ -1,0 +1,26 @@
+diff --git a/dist/attach/attach-seat.js b/dist/attach/attach-seat.js
+index faa2f511ee0886489068a3175f2cac46903e3643..5381a639b9fb24299ef891a805d2ba179c159c63 100644
+--- a/dist/attach/attach-seat.js
++++ b/dist/attach/attach-seat.js
+@@ -566,7 +566,7 @@ async function runAttachLoop(vv, pin, reconnect, key, hold) {
+             // has already said it detached and will not give the prompt back. Measured before this line
+             // existed: press to first output 0.1s, press to EXIT 27.0s with the next attempt 26.9s away,
+             // and 8.3s with it 8.1s away, tracking the rung rather than the work.
+-            const ms = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
++            const ms = /* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]);
+             const watch = ownStdin(); // and it STAYS installed through the attempt this wait precedes
+             let timer;
+             const waited = new Promise((r) => { timer = setTimeout(() => r(false), ms); });
+diff --git a/dist/control/dial-retry.js b/dist/control/dial-retry.js
+index db55826d4b1b07b40209fe6a6e1d4c2477f6edf2..5baf5312fe8b986469de6bd24b7a7166007bbd4b 100644
+--- a/dist/control/dial-retry.js
++++ b/dist/control/dial-retry.js
+@@ -46,7 +46,7 @@ export async function dialWithRetry(dial) {
+                 throw e;
+             if (attempt >= DIAL_ATTEMPTS)
+                 throw new DialNotAdmitted(stage, attempt, e);
+-            await delay(DIAL_RETRY_WAIT_MS);
++            await delay(/* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).backoffMs(attempt));
+         }
+     }
+ }

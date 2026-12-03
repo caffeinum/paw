@@ -215,15 +215,20 @@ What it does, per process:
   first — cotal's endpoint rebuild loop (its own 3s→60s equal jitter stays), lease.js, one-shot CLI retries.
 - **broker not answering**: 3 timeouts in a row on subjects the broker answers itself (`$JS.`/`$KV.`/`$O.`/`$SYS.`) hold
   that connection's broker requests: nothing is sent, each fails as nats.js's own `TimeoutError` (cause names the
-  guard) after its own timeout, so callers pace and classify exactly as on a real timeout; one probe per backoff step;
-  any answer or a reconnect releases. A slow peer (a service subject) never holds anything.
+  guard) after its own timeout, so callers pace and classify exactly as on a real timeout. Its reply-carrying publishes
+  to broker subjects (JetStream pulls) are dropped and counted (the `✓` recovery line names how many). Past each backoff
+  step one probe goes: the next broker request itself, or — when only pulls are sent, as on stale-forward's tail or a
+  mailbox consume — a PING round trip (`flush`, 5s) with that pull let through, so a pull-only connection recovers by
+  itself once the broker answers. Any answer or a reconnect releases. A slow peer (a service subject) never holds anything.
 - **hard budget**: ≤6000 asks in any 60s — `request`/`requestMany` (every JetStream API call and KV op) AND every
-  `publish` that is not an answer (`_INBOX…` replies and `$JS.ACK.` acks are free): cotal 0.192's endpoint layer sends
-  manager control-rail calls, hangwatch probes, the describe loop (re-published every 250ms to its deadline), casts and
-  session-rail frames with `nc.publish` + its own reply subscription; JetStream pulls publish with a reply. Past it a
-  request fails as an unsent timeout, a publish with a reply is not sent (its asker's own wait times out, as on a
-  request), any other publish throws (cotal's call sites settle a sync publish failure as `unavailable`). A request's own
-  publish counts once. While a connection is held, its reply-carrying publishes to broker subjects are not sent either.
+  `publish` that is not an answer: cotal 0.192's endpoint layer sends manager control-rail calls, hangwatch probes, the
+  describe loop, casts and session-rail frames with `nc.publish` + its own reply subscription; JetStream pulls publish
+  with a reply. Answers are free: `_INBOX…` replies, `$JS.ACK.` acks and cotal's endpoint reply rails
+  (`cotal.<space>.ep[.v1].reply.…`, endpoint-serve's plain `nc.publish` of every answer a manager gives) — so a manager
+  that served a busy fleet never spends its budget answering, and never stops answering once it has. Past it a request
+  fails as an unsent timeout and a publish is DROPPED (counted, in the trip/clear lines), never thrown: publishes run in
+  cotal's timers and subscription callbacks, where a throw is an uncaughtException or a swallowed rejection. A request's
+  own publish counts once.
 - **dials**: ≤300 in any 60s per process (`PAW_BROKER_DIALS_PER_MIN`), a cap, not a pace — each connection's redials are
   paced by its own reconnect backoff. Past it a dial WAITS for its slot in the window (queued in order) and never fails:
   a refused dial would make nats.js drop the server on a first connect or burn `maxReconnectAttempts`, and the mailbox
@@ -243,7 +248,28 @@ same backoff + budget in kit itself), the acp Rust host (`cotal-acp-host`, its o
 raw-socket reachability gates (`isReachable`/`probeConnect` open a TCP socket before `connect()`, one per paw CLI
 `ensure()` on a remote space).
 Paw's own retry loops moved to the same backoff: stale-forward's tail (2s flat forever → 2s..60s), dm-wait's
-`retryUntil` (1s flat → backoff, bounded by its 20s budget). `check:broker-backoff`: a real manager behind a counting
+`retryUntil` (1s flat → backoff, bounded by its 20s budget), chat's outbox ([1,2,4,8,15]s → each rung spread to
+[w, 2w], `spreadMs`).
+
+**cotal's own retry loops** take their waits from the guard too: `installBrokerGuard` sets
+`globalThis[Symbol.for("paw.brokerRetry")]` (`RETRY_HOOK`: `backoffMs(attempt)`, `spreadMs(ms)`), and paw's patches read
+it at each site — and throw `paw patch: no broker guard in this process …` when it is absent (a paw process imports
+src/broker-guard-nats.ts first; a seat's hook installs it on its first connect). Flat loops back off exponentially with
+full jitter (1s..60s); a scheduled rung cotal already chose is spread to uniform [w, 2w], w = max(rung, 1s) — never
+shorter than cotal's, only de-synchronised:
+- core `endpoint-caller.js` describe re-publish: 250ms `setInterval` → `backoffMs` chain (1s, ≤2s, ≤4s … to its deadline)
+- core `endpoint-credentials.js` failed creds refresh: 60s flat → `spreadMs` (60–120s)
+- the same two in every connector bundle paw runs (claude `mcp.cjs`, codex `host.js`/`personal.js`, hermes `launch.js`,
+  opencode `plugin/index.js`); `structured-host.cjs` (headless, refused by paw) is not patched
+- workspace `control/dial-retry.js` control dial: 1s flat ×4 → `backoffMs`; `attach/attach-seat.js` reconnect
+  [1,2,5,10,30]s → spread
+- manager static reconcile and run take-back [1,5,30]s, interrupted-run retry (0, 1, 5, 30, 60s ×32), credential
+  renewal `boundedReconnect`, chat-session retire retry → spread
+Kept as they were (already exponential with jitter or not a retry): core `EndpointReconnect` rebuild (3s→60s equal
+jitter, plus the fresh-connect backoff), bearer refresh (5s→60s), presence heartbeat/sweep and the liveness lease renew
+(a lease's cadence, bounded by the budget). The patches are text rewrites, regenerated on a cotal bump with `pnpm patch`
+(core and workspace patches carry only this; the manager patch also the renewal-lease squat; the connector patches also
+the guard hook, flush bound and Stop hook). `check:broker-backoff`: a real manager behind a counting
 proxy on a private nats-server that is SIGSTOPped for 4 min (rate falls off, stays under budget, recovers after
 SIGCONT) + the hermetic hold/budget/flap/dead-address cases.
 

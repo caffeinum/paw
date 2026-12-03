@@ -1020,6 +1020,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
     const events: { kind: string; label: string; transient?: boolean; error?: string }[] = [];
     const box = new Outbox<{ id: string; text: string }>({
       now: () => t,
+      random: () => 0,
       schedule: (fn, ms) => {
         const tm = { at: t + ms, fn };
         timers.push(tm);
