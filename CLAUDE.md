@@ -222,11 +222,14 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   folder's `.handoff/.outbox/`; the mailbox resolves the recipient on the host, stores it 0600, answers with a receipt;
   value never on the mesh or in logs. `check:handoff-relay`. → [sandbox.md#handoff](docs/notes/sandbox.md#handoff)
 - `src/session.ts` — `readResumeId`, `transcriptExists`, `readCwd`; leaf module. → [agents.md#srcsessionts](docs/notes/agents.md#srcsessionts)
-- `src/persona-cwd.ts` — the persona folder key is `pawCwd:` (cotal 0.192 refuses `cwd:`; a flat scalar stays in
-  `AgentDef.meta`). bin/paw.ts and cotald `supervise` rewrite every legacy `cwd:` under `$PAW_HOME/spaces/*` (live, archived,
-  replaced-by-teleport, moved-to-*) at start, before any persona is read: key name only, idempotent; both keys with two
-  folders → refused, naming every such file; a later `cwd:` makes `readCwd` throw. NO reverse rewrite: a pre-`pawCwd:` paw
-  sees migrated personas as orphans. `check:persona-cwd`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)
+- `src/persona-cwd.ts` + `src/persona-cwd-gate.ts` — the persona folder key is `pawCwd:` (cotal 0.192 refuses `cwd:`; a
+  flat scalar stays in `AgentDef.meta`). paw rewrites a space's legacy `cwd:` (live, archived, replaced-by-teleport, moved-to-*)
+  only once no daemon from before pawCwd (manager/mailbox/`paw web` whose root lacks src/persona-cwd.ts, or that started before the file appeared — a checkout's
+  `paw web` across a pull) reads it: `paw restart`
+  between stopping and starting manager+mailbox, cotald `supervise` (own space), bin/paw.ts (every space; a held one makes every
+  verb but release/restart/doctor/help exit 1 naming the pids + fix). Key name only, idempotent, under `spaces/<s>/personas.lock`
+  (also held by `setPersonaKeys`). An ambiguous file is named every run + doctor `personas.cwd`, blocks nothing else; `readCwd`
+  throws for that agent. NO reverse rewrite. `check:persona-cwd`; check-doctor A1 `DECLARED_RESTART`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)
 - **Two-writer guard** — never start an agent whose pinned session a standalone claude holds. → [agents.md#two-writer-guard](docs/notes/agents.md#two-writer-guard)
 - `src/open.ts` — `paw open`/`paw attach`: runtime-aware; tmux → real window, cmux → names the tab, pty
   → cotal's own grant-based `attach` subprocess (remote space: cwd = record root, `--server`, NO

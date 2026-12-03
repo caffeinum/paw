@@ -1016,6 +1016,15 @@ console.log("safety guard");
 }
 
 // ── A1: no manager-fingerprint input changed (restart-free) ───────────────────────────────────────
+// A branch that NEEDS a manager restart declares exactly what it changes in the manager graph; anything
+// else that moves still fails A1. beads-mz792 step 0: personas move from `cwd:` to `pawCwd:`, migrated by
+// cotald supervise and restartManager once no older daemon reads them, and read by readCwd — a full restart
+// is the point (docs/notes/cotal-dependency.md#persona-pawcwd).
+const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
+  bead: "beads-mz792",
+  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts"],
+  decls: [],
+};
 console.log("restart-free (A1)");
 {
   const fp = await import("../src/manager-fingerprint.ts");
@@ -1039,8 +1048,9 @@ console.log("restart-free (A1)");
   const diff = (x: Record<string, unknown>, y: Record<string, unknown>) => [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => JSON.stringify(x[k]) !== JSON.stringify(y[k]));
   const df = diff(a.files, b.files);
   const dd = diff(a.decls, b.decls);
-  assert(df.length === 0, `no manager-graph file differs from ${base.slice(0, 7)}`, df);
-  assert(dd.length === 0, `no launch-closure declaration differs from ${base.slice(0, 7)}`, dd);
+  const undeclared = (changed: string[], declared: string[]) => changed.filter((k) => !declared.includes(k));
+  assert(undeclared(df, DECLARED_RESTART.files).length === 0, `no manager-graph file differs from ${base.slice(0, 7)} but ${DECLARED_RESTART.bead}'s declared restart`, undeclared(df, DECLARED_RESTART.files));
+  assert(undeclared(dd, DECLARED_RESTART.decls).length === 0, `no launch-closure declaration differs from ${base.slice(0, 7)} but ${DECLARED_RESTART.bead}'s declared restart`, undeclared(dd, DECLARED_RESTART.decls));
   assert(JSON.stringify(a.pkg) === JSON.stringify(b.pkg), "package.json's dependency manifest is unchanged");
 }
 

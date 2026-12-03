@@ -204,13 +204,13 @@ export function readModel(configPath: string | undefined): string | undefined {
 }
 
 /** The folder a registered agent runs in (`pawCwd:`) — undefined for an orphaned persona (no folder).
- *  A legacy `cwd:` line left after the startup migration (src/persona-cwd.ts) is an older paw's write:
+ *  A legacy `cwd:` line (not migrated yet, ambiguous, or an older paw's write — src/persona-cwd-gate.ts) is
  *  refused, never read as the folder nor ignored. */
 export function readCwd(configPath: string | undefined): string | undefined {
   if (configPath && existsSync(resolve(configPath)) && frontmatterLines(resolve(configPath))?.some((l) => isKeyLine(l, LEGACY_CWD_KEY))) {
     throw new Error(
       `paw: ${configPath} still has a \`${LEGACY_CWD_KEY}:\` line — cotal 0.192 refuses it and paw now keeps the folder in \`${PERSONA_CWD_KEY}:\`. ` +
-        "An older paw wrote it after this one migrated; any paw command from the current release rewrites it (and names the file if it also has a different pawCwd:)",
+        "paw moves it once no daemon from an older paw reads this space, and names the file on every run if it can't — `paw doctor` says which (personas.cwd)",
     );
   }
   return scalar(configPath, PERSONA_CWD_KEY);

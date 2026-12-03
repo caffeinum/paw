@@ -99,6 +99,7 @@ export interface EnsureOpts {
 /** The single space all paw agents share unless explicitly overridden. */
 import { resolveSpace } from "./space.ts";
 import { PS_ENV } from "./ps-env.ts";
+import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "./persona-cwd-gate.ts";
 import { resolveSeatCap, seatCapArgs, seatCapOfCommands, seatCapText, MAX_SEATS_ENV } from "./seat-cap.ts";
 export { resolveSpace };
 
@@ -2307,6 +2308,18 @@ export async function withEnsuredManager<T>(
   });
 }
 
+/** The restart's persona pass (src/persona-cwd-gate.ts), its old daemons already down. Any outcome is printed and
+ *  the restart goes on: the new supervise runs the same pass, and readCwd refuses each agent left on `cwd:`. */
+function migrateBeforeStart(space: string): void {
+  try {
+    const pass = migratePersonaCwd(pawHomeDir(), { only: space });
+    reportPersonaCwd(pass, (line) => console.error(line));
+    if (pass.held.length) console.error(heldMessage(pass.held));
+  } catch (e) {
+    console.error(`paw: the restart's \`cwd:\` → \`pawCwd:\` pass failed — ${(e as Error).message}`);
+  }
+}
+
 /**
  * Force-restart the paw-owned manager under the resolved runtime — the bounce `paw restart` needs
  * that ensure()/ensureManagerUp() won't do on its own (they only restart on a runtime MISMATCH, so
@@ -2339,6 +2352,15 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
       await stopOwnedManager(space, opts.onDespawnTargets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
     }
+    // Refresh the beacon too — a restart renews the whole daemon set. A STALE beacon (old paw code or
+    // an old @cotal-ai in its long-lived memory) can hold "you" under a mismatched id (e.g. a
+    // server-minted nkey instead of the current stableHumanId), so agents reply to a "you" that
+    // `paw inbox` doesn't read → replies vanish. Kill it by SIGNATURE (all beacons, stale wrapper pid
+    // and all) so a fresh one registers under the current identity. Stopped HERE, with the manager:
+    // once neither old daemon reads the space, its personas move from `cwd:` to `pawCwd:` before the
+    // new ones start (src/persona-cwd-gate.ts).
+    await stopMailbox(space);
+    migrateBeforeStart(space);
     // A restart renews the hub too, so it runs the code the new manager's connector expects.
     let managerError: unknown;
     try {
@@ -2348,14 +2370,8 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     } catch (e) {
       managerError = e;
     }
-    // Refresh the beacon too — a restart renews the whole daemon set. A STALE beacon (old paw code or
-    // an old @cotal-ai in its long-lived memory) can hold "you" under a mismatched id (e.g. a
-    // server-minted nkey instead of the current stableHumanId), so agents reply to a "you" that
-    // `paw inbox` doesn't read → replies vanish. Kill it by SIGNATURE (all beacons, stale wrapper pid
-    // and all) so a fresh one registers under the current identity.
     // EVEN WHEN the manager failed: the beacon needs only the mesh (proved above), not the manager's
     // lease — a failed restart used to leave the OLD release's beacon running beside no manager.
-    await stopMailbox(space);
     ensureMailbox(space);
     if (managerError !== undefined) throw managerError;
   });

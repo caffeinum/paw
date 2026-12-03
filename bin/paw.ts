@@ -22,18 +22,7 @@ import { readRemoteMesh } from "../src/remote-mesh.ts";
 import { runCotalPassthrough } from "../src/cotal-tee.ts";
 import { defaultSpaceFor, noteSpaceChoice, spaceChoiceOf } from "../src/space.ts";
 import { pawHome } from "../src/chat-lookup.ts";
-import { migrateLegacyPersonaCwd, migrationLine } from "../src/persona-cwd.ts";
-
-// Before any verb reads a persona, the chat pre-shell lookup included (~3ms for ~85 files): legacy
-// `cwd:` → `pawCwd:` (src/persona-cwd.ts). An ambiguous file stops paw here, named.
-let migrated: string[];
-try {
-  migrated = migrateLegacyPersonaCwd(pawHome());
-} catch (e) {
-  console.error((e as Error).message);
-  process.exit(1);
-}
-if (migrated.length) console.error(migrationLine(migrated));
+import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
 
 // A short form (`paw a` = `paw attach`) is expanded HERE, before anything reads the verb, so the
 // mesh/manager gating, --space injection and the command lookup all see the real name.
@@ -43,6 +32,27 @@ const cmd = raw[0];
 // `paw <verb> --help` / `-h` (as a flag — see helpRequested) prints the verb's usage and exits, answered
 // below before ANY gate: nothing loads the mesh, starts, spawns or registers (#78).
 const wantsHelp = cmd !== undefined && helpRequested(cmd, raw.slice(1));
+
+/** Verbs that run while a daemon from a pre-pawCwd paw holds personas on `cwd:`: the ones that end the mix or say so. */
+const CWD_MIX_VERBS = new Set(["release", "restart", "doctor", "help", "--help", "-h"]);
+
+// Before any verb reads a persona, the chat pre-shell lookup included: legacy `cwd:` → `pawCwd:`
+// (src/persona-cwd-gate.ts), in every space no older daemon still reads. A file paw can't move is named on
+// every run and refused per agent by readCwd; a space an older daemon still reads stops every other verb.
+{
+  let pass;
+  try {
+    pass = migratePersonaCwd(pawHome());
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  reportPersonaCwd(pass, (line) => console.error(line));
+  if (pass.held.length) {
+    console.error(heldMessage(pass.held));
+    if (!(cmd === undefined || wantsHelp || CWD_MIX_VERBS.has(cmd))) process.exit(1);
+  }
+}
 
 // FAST PATH: `paw chat` on a terminal paints its skeleton frame and holds the keyboard now
 // (src/chat-preshell.ts); chat.ts adopts the frame once it has loaded. A failure to lex argv here is

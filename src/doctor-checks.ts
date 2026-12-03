@@ -53,6 +53,8 @@ import { checkSignerRoot } from "./signer-root.ts";
 import { listSleeping, scanRecords } from "./sleep-state.ts";
 import { DEFAULT_SPACE } from "./space.ts";
 import { ORIGIN, readTeleported } from "./teleport-plan.ts";
+import { legacyCwdFiles, migratePersonaCwdText } from "./persona-cwd.ts";
+import { blockersOf, endCommand, legacyCwdDaemon } from "./persona-cwd-gate.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
@@ -1516,6 +1518,41 @@ export async function checkAgentsFolder(ctx: DoctorCtx, s: string): Promise<Row[
   }];
 }
 
+/** Personas still on the legacy `cwd:` key (src/persona-cwd-gate.ts): held by an older daemon, or too ambiguous to move. */
+export function checkPersonaCwd(ctx: DoctorCtx, s: string): Row[] {
+  const files = legacyCwdFiles(spaceDir(ctx, s));
+  if (!files.length) return [];
+  const tilde = tildeOf(ctx.home);
+  const blockers = blockersOf(s, ctx.procs().flatMap((p) => legacyCwdDaemon(p.pid, p.cmd, ctx.pawHome) ?? []));
+  if (blockers.length) {
+    return [{
+      id: "personas.cwd",
+      space: s,
+      status: "fail",
+      fact: `${files.length} ${plural(files.length, "persona still says", "personas still say")} \`cwd:\` — ${blockers.length} daemon(s) from before pawCwd read ${plural(files.length, "it", "them")}`,
+      items: [...blockers.map((d) => `pid ${d.pid} (${tilde(d.root)}) — ${endCommand(d)}`), ...files.map(tilde)],
+      command: endCommand(blockers[0]!),
+    }];
+  }
+  const refused = files.flatMap((f) => {
+    try {
+      migratePersonaCwdText(readFileSync(f, "utf8"), tilde(f));
+      return [];
+    } catch (e) {
+      return [strip((e as Error).message)];
+    }
+  });
+  if (!refused.length) return [{ id: "personas.cwd", space: s, status: "warn", fact: `${files.length} ${plural(files.length, "persona still says", "personas still say")} \`cwd:\` — the next paw command moves ${plural(files.length, "it", "them")} to \`pawCwd:\``, items: files.map(tilde) }];
+  return [{
+    id: "personas.cwd",
+    space: s,
+    status: "fail",
+    fact: `${refused.length} ${plural(refused.length, "persona", "personas")} can't move from \`cwd:\` to \`pawCwd:\` — paw refuses ${plural(refused.length, "that agent", "those agents")} until fixed by hand`,
+    items: refused,
+    command: "edit each named file: keep the one folder line, as `pawCwd:`",
+  }];
+}
+
 export function checkFrozen(ctx: DoctorCtx, s: string): Row[] {
   const copies: Array<{ name: string; to: string; at?: string; folder?: string; pin?: string; written?: number }> = [];
   for (const { name, file } of personaFiles(ctx, s)) {
@@ -1652,6 +1689,7 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
     ["locks", () => checkSpaceLocks(ctx, s)],
     ["agents.folder", () => checkAgentsFolder(ctx, s)],
     ["frozen", () => checkFrozen(ctx, s)],
+    ["personas.cwd", () => checkPersonaCwd(ctx, s)],
     ["sleep", () => checkSleep(ctx, s)],
     ["chat-inboxes", () => checkChatInboxes(ctx, s)],
     ["empty", () => checkEmpty(ctx, s)],

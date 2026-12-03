@@ -34,7 +34,7 @@ import { pawConnector } from "../src/connector.ts"; // importing this self-regis
 import { kitConnector } from "../src/kit.ts";
 import { pawHermesConnector } from "../src/hermes.ts";
 import { pawHome } from "../src/chat-lookup.ts";
-import { migrateLegacyPersonaCwd, migrationLine } from "../src/persona-cwd.ts";
+import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
 import { pawAcpConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
 
 // Replace the vanilla `claude` connector (just self-registered by the connector-claude-code import) with
@@ -73,9 +73,12 @@ async function supervise(argv: string[]): Promise<void> {
   // record: paw's own setting is the one source, so nothing sticky hides in the cotal root.
   const seatCap = parseSeatCapFlag("--seat-cap", flag("--seat-cap"));
   if (!(await isReachable(server))) throw new Error(`cotald: can't reach NATS at ${server} — run \`cotal up\` first`);
-  // Before the manager loads any persona: cotal 0.192 refuses a `cwd:` agent file (src/persona-cwd.ts).
-  const migrated = migrateLegacyPersonaCwd(pawHome());
-  if (migrated.length) console.log(migrationLine(migrated));
+  // Before the manager loads any persona, THIS space only: cotal 0.192 refuses a `cwd:` agent file
+  // (src/persona-cwd-gate.ts). A file paw can't move, or a space an older daemon still reads, is logged
+  // and refused per agent by readCwd — the manager itself still serves the rest.
+  const pass = migratePersonaCwd(pawHome(), { only: space });
+  reportPersonaCwd(pass, (line) => console.error(line));
+  if (pass.held.length) console.error(heldMessage(pass.held));
 
   const mgr = new Manager({ space, servers: server, runtime, installedExtensions: false, ...(seatCap !== undefined ? { seatCap } : {}) });
   await mgr.start();

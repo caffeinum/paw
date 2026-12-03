@@ -27,24 +27,40 @@ It still keeps any unmodelled flat SCALAR key in `AgentDef.meta` (as it does `te
 now `pawCwd:`; 0.110 tolerates it (meta sweep), so the rename ships before the bump.
 
 - **One read path:** `readCwd` (src/session.ts); every writer uses `PERSONA_CWD_KEY` (src/persona-cwd.ts).
-- **Self-migration:** bin/paw.ts (every CLI verb and paw daemon) and bin/cotald.ts `supervise` (before the manager
-  loads a persona) rewrite `cwd:` → `pawCwd:` in every persona under `$PAW_HOME/spaces/*`: `personas/`,
-  `personas/archived/`, `personas/replaced-by-teleport/`, `moved-to-<t>/` (+ its stamped subdirs) — all of them come
-  back through unarchive, restore or a move back. Only the key name changes (value, CRLF, other lines, body
-  byte-for-byte; the file mode kept; atomic rename). Idempotent; both keys naming ONE folder → the `cwd:` line is
-  dropped; two folders, or two lines of either key → refused, every refused file named in one error, the rest still
-  migrated. A top-level line only: an indented `cwd:` belongs to a nested map.
-- **Leftovers:** after that a `cwd:` line is an older paw's write; `readCwd` throws naming the file.
+- **Self-migration (gated):** paw rewrites `cwd:` → `pawCwd:` in every persona of a space — `personas/`,
+  `personas/archived/`, `personas/replaced-by-teleport/`, `moved-to-<t>/` (+ its stamped subdirs), all of which come
+  back through unarchive, restore or a move back — but ONLY once no daemon from before pawCwd reads that space
+  (src/persona-cwd-gate.ts). Such a daemon (a manager, a mailbox, `paw web`: `<root>/bin/cotald.ts supervise` /
+  `<root>/bin/paw.ts mailbox|web` whose root has no `src/persona-cwd.ts`, or is gone, or that started before that file
+  appeared there — `paw web` runs from the checkout and keeps its loaded code across a `git pull`) reads only `cwd:`: a migrated
+  persona is an orphan to it (revive skips it, a handoff answers "has no folder", addressing hands the name out) and
+  its registration paths (`registerLivePeer`, `migrateRegistry`, `bindNameToFolder`) write `cwd:` back. Where it runs:
+  - `paw restart` (`restartManager`): stops the space's manager AND mailbox, migrates that space, then starts the new
+    ones. Refused before anything stops if an old `paw web` (with this `--space` or none) would still read it — a restart
+    doesn't replace it.
+  - `cotald supervise` and bin/paw.ts (every verb, and the mailbox/web daemons it starts): supervise only its own space;
+    the CLI every space nobody old reads. A held space makes every verb but `release`/`restart`/`doctor`/`help` exit 1,
+    naming each old pid and the command that ends it (`paw release && paw restart --full --space <s>`, or the web job's
+    kickstart). So pulling main under a live fleet rewrites nothing; `paw release && paw restart` per space does it.
+  - Only the key name changes (value, CRLF, other lines, body byte-for-byte; mode kept; atomic rename); idempotent;
+    both keys naming ONE folder → the `cwd:` line is dropped. One pass per space under `spaces/<s>/personas.lock`, which
+    `setPersonaKeys` also holds, so concurrent migrators run one at a time and a writer is never overwritten; a file
+    that changed under the pass is migrated again from its fresh text (another migrator's result = done).
+  - An ambiguous file (two folders, or two lines of either key) is left as it is and named on stderr on every run and
+    in `paw doctor` (`personas.cwd` ✕); it blocks nothing else — `readCwd` refuses that one agent. A top-level line
+    only: an indented `cwd:` belongs to a nested map.
+- **Leftovers:** a `cwd:` line (unmigrated, ambiguous, or an older paw's write) makes `readCwd` throw naming the file.
 - **Teleport:** protocol `paw-teleport 3` — a v2 target reads/writes `cwd:`. A persona arriving from elsewhere
   goes through the same text migration before `pawCwd:` is set.
 - **Proof (2026-12-03):** a copy of this mini's 85 personas (team2027 live + archived + replaced-by-teleport, paw
   live + moved-to-team2027): 0 load under the 0.192 `loadAgentFile` before, 85/85 after (each with `meta.pawCwd`),
   every file changed on its `cwd:` line only, a second run rewrote nothing (`PAW_PERSONA_CWD_FROM=~/.paw/spaces
   pnpm check:persona-cwd` re-runs the copy check).
-- **Rollback hazard:** there is no reverse rewrite. A paw from before `pawCwd:` (an older release, the main checkout
-  `~/.local/bin/paw` links to) reads a migrated persona as an ORPHAN: nothing is listed, revived or addressable, and its
-  registration paths would add a second `cwd:` line (which this paw then refuses). Ship the rename together with the
-  release that reads it; a rollback needs a `pawCwd:` → `cwd:` rewrite first.
+- **Rollback hazard:** there is no reverse rewrite. The forward direction is gated (above); a ROLLBACK is not: a paw
+  from before `pawCwd:` reads a migrated persona as an ORPHAN and its registration paths add a `cwd:` line (which this
+  paw then refuses). A rollback needs a `pawCwd:` → `cwd:` rewrite first.
+- **check-doctor A1:** this is a declared manager restart (`DECLARED_RESTART` in scripts/check-doctor.ts names the
+  manager-graph files it changes); any other manager-graph change still fails A1.
 
 ### The four 0.170 blockers are absent at 0.110 (proof)
 

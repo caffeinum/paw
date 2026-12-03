@@ -3,13 +3,15 @@
  * `cwd:` (and `worktree:`) in an agent file — "the working directory comes from the spawn request" — but
  * still keeps any unmodelled flat scalar in `AgentDef.meta`, as it does `teleportedCwd:`.
  *
- * Existing personas are rewritten once, by paw itself, at every composition root's start (bin/paw.ts,
- * bin/cotald.ts supervise): idempotent, every other byte kept. A file that carries both keys with
- * different values is ambiguous and refused, never guessed. After that a `cwd:` line is an older paw's
- * write, and readCwd (src/session.ts) fails loud on it.
+ * Existing personas are rewritten once, by paw itself, but only once no daemon from a pre-pawCwd paw
+ * still reads that space (src/persona-cwd-gate.ts): idempotent, every other byte kept, one space at a
+ * time under its persona lock. A file that carries both keys with different values is ambiguous and
+ * refused, never guessed; it stays as it is, named on every run, and readCwd (src/session.ts) fails loud
+ * on it — and on any `cwd:` an older paw writes later — for that one agent.
  */
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { withFileLock } from "./lock.ts";
 
 export const PERSONA_CWD_KEY = "pawCwd";
 export const LEGACY_CWD_KEY = "cwd";
@@ -49,19 +51,35 @@ export function migratePersonaCwdText(text: string, where: string): string {
   return fm[1] + head + text.slice(fm[1].length + fm[2].length);
 }
 
-/** Migrate one persona file in place (atomically, mode kept). True when it was rewritten. */
+/** Does this persona's frontmatter still carry a top-level legacy `cwd:` line? */
+export function hasLegacyCwd(text: string): boolean {
+  const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  return !!fm && fm[1].split("\n").some((l) => isKeyLine(l, LEGACY_CWD_KEY));
+}
+
+const MIGRATE_TRIES = 3;
+
+/**
+ * Migrate one persona file in place (atomically, mode kept). True when it was rewritten. A file that
+ * changed under us is migrated again from its fresh text — a concurrent migrator's result is simply
+ * done — and refused only after {@link MIGRATE_TRIES} rounds of writes racing this one.
+ */
 export function migratePersonaCwdFile(path: string): boolean {
-  const before = readFileSync(path, "utf8");
-  const after = migratePersonaCwdText(before, path);
-  if (after === before) return false;
-  const tmp = `${path}.pawcwd-${process.pid}.tmp`;
-  writeFileSync(tmp, after, { mode: statSync(path).mode & 0o777 });
-  if (readFileSync(path, "utf8") !== before) {
+  let before = readFileSync(path, "utf8");
+  for (let tries = 1; ; tries++) {
+    const after = migratePersonaCwdText(before, path);
+    if (after === before) return false;
+    const tmp = `${path}.pawcwd-${process.pid}.tmp`;
+    writeFileSync(tmp, after, { mode: statSync(path).mode & 0o777 });
+    const now = readFileSync(path, "utf8");
+    if (now === before) {
+      renameSync(tmp, path);
+      return true;
+    }
     unlinkSync(tmp);
-    throw new Error(`paw: ${path} changed while its \`${LEGACY_CWD_KEY}:\` was being migrated — run paw again`);
+    if (tries === MIGRATE_TRIES) throw new Error(`paw: ${path} kept changing while its \`${LEGACY_CWD_KEY}:\` was being migrated (${tries} tries) — run paw again`);
+    before = now;
   }
-  renameSync(tmp, path);
-  return true;
 }
 
 const mdIn = (dir: string): string[] =>
@@ -73,44 +91,65 @@ const subdirs = (dir: string): string[] =>
 /** Directories under `spaces/<s>/moved-to-<t>/` that hold move backups' own data, never a persona. */
 const MOVE_DATA_DIRS = new Set(["kit", "restarts", "unstick", "unstick-tool"]);
 
+/** Every space dir under `<pawHome>/spaces`, by name. */
+export function spaceDirs(pawHome: string): Map<string, string> {
+  return new Map(subdirs(join(pawHome, "spaces")).map((d) => [basename(d), d]));
+}
+
 /**
- * Every persona file paw keeps under `<pawHome>/spaces/*`: live ones (`personas/`), archived ones
- * (`personas/archived/`), ones a teleport --force set aside (`personas/replaced-by-teleport/`) and the
- * source copies `paw move` left (`moved-to-<t>/`, `moved-to-<t>/<stamp>/`). All of them come back
- * through unarchive, restore or a move back, so all of them are migrated.
+ * Every persona file one space dir keeps: live ones (`personas/`), archived ones (`personas/archived/`),
+ * ones a teleport --force set aside (`personas/replaced-by-teleport/`) and the source copies `paw move`
+ * left (`moved-to-<t>/`, `moved-to-<t>/<stamp>/`). All of them come back through unarchive, restore or a
+ * move back, so all of them are migrated.
  */
+export function spacePersonaFiles(space: string): string[] {
+  const personas = join(space, "personas");
+  const moved = subdirs(space).filter((d) => basename(d).startsWith("moved-to-"));
+  return [
+    ...mdIn(personas),
+    ...mdIn(join(personas, "archived")),
+    ...mdIn(join(personas, "replaced-by-teleport")),
+    ...moved.flatMap((d) => [...mdIn(d), ...subdirs(d).filter((s) => !MOVE_DATA_DIRS.has(basename(s))).flatMap(mdIn)]),
+  ];
+}
+
+/** Every persona file under `<pawHome>/spaces/*`. */
 export function personaFiles(pawHome: string): string[] {
-  return subdirs(join(pawHome, "spaces")).flatMap((space) => {
-    const personas = join(space, "personas");
-    const moved = subdirs(space).filter((d) => basename(d).startsWith("moved-to-"));
-    return [
-      ...mdIn(personas),
-      ...mdIn(join(personas, "archived")),
-      ...mdIn(join(personas, "replaced-by-teleport")),
-      ...moved.flatMap((d) => [...mdIn(d), ...subdirs(d).filter((s) => !MOVE_DATA_DIRS.has(basename(s))).flatMap(mdIn)]),
-    ];
+  return [...spaceDirs(pawHome).values()].flatMap(spacePersonaFiles);
+}
+
+/** The space's persona-write lock: the migration pass and setPersonaKeys hold it, so neither overwrites the other. */
+export function personaLockPath(space: string): string {
+  return join(space, "personas.lock");
+}
+
+/** The space's persona files that still carry a legacy `cwd:` line. Read-only. */
+export function legacyCwdFiles(space: string): string[] {
+  return spacePersonaFiles(space).filter((f) => hasLegacyCwd(readFileSync(f, "utf8")));
+}
+
+export interface SpaceMigration {
+  migrated: string[];
+  /** One message per file left as it is (ambiguous, or racing writes), naming the file. */
+  refused: string[];
+}
+
+/** Rewrite one space dir's personas from `cwd:` to `pawCwd:` under its persona lock. Never throws for one file. */
+export function migrateSpacePersonaCwd(space: string): SpaceMigration {
+  return withFileLock(personaLockPath(space), () => {
+    const out: SpaceMigration = { migrated: [], refused: [] };
+    for (const file of legacyCwdFiles(space)) {
+      try {
+        if (migratePersonaCwdFile(file)) out.migrated.push(file);
+      } catch (e) {
+        out.refused.push((e as Error).message);
+      }
+    }
+    return out;
   });
 }
 
 /** The one line a composition root prints after rewriting `files`. */
 export function migrationLine(files: string[]): string {
   return `paw: moved ${files.length} persona(s) from \`${LEGACY_CWD_KEY}:\` to \`${PERSONA_CWD_KEY}:\` (cotal 0.192 refuses \`${LEGACY_CWD_KEY}:\`): ${files.join(", ")}`;
-}
-
-/**
- * Rewrite every persona under `pawHome` from `cwd:` to `pawCwd:`. Migrates all the files it can, then
- * throws once naming every one it refused. Returns the files it rewrote.
- */
-export function migrateLegacyPersonaCwd(pawHome: string): string[] {
-  const done: string[] = [];
-  const refused: string[] = [];
-  for (const file of personaFiles(pawHome)) {
-    try {
-      if (migratePersonaCwdFile(file)) done.push(file);
-    } catch (e) {
-      refused.push((e as Error).message);
-    }
-  }
-  if (refused.length) throw new Error(`paw: ${refused.length} persona(s) could not move from \`${LEGACY_CWD_KEY}:\` to \`${PERSONA_CWD_KEY}:\`:\n  ${refused.join("\n  ")}`);
-  return done;
 }
