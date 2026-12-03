@@ -211,6 +211,9 @@ redials every 2s (+≤1s TLS jitter) — forever on cotal's serve, session-ledge
 What it does, per process:
 - **reconnects**: every connection's `reconnectDelayHandler` is replaced: exponential with full jitter above a floor,
   uniform in [1s, min(60s, 1s·2^(n-1))]; a link that drops within 30s of connecting keeps counting (a flap backs off).
+  A link that WAS up 30s+ starts its redials from the floor once: the first redial spends that stability (`okAt` is
+  cleared), so a broker that stays down sees 1s, ≤2s, ≤4s … not 1s forever (the first cut re-checked an `okAt` that only
+  a successful dial writes, so every redial of a long-lived link reset to 1s — worse than nats.js's 2s).
 - **fresh connects**: after failed connects to a server, the next `connect()` in the process waits out the same backoff
   first — cotal's endpoint rebuild loop (its own 3s→60s equal jitter stays), lease.js, one-shot CLI retries.
 - **broker not answering**: 3 timeouts in a row on subjects the broker answers itself (`$JS.`/`$KV.`/`$O.`/`$SYS.`) hold
@@ -247,7 +250,9 @@ same backoff + budget in kit itself), the acp Rust host (`cotal-acp-host`, its o
 0.192 anyway), the hermes gateway's python side (it talks to the guarded launcher, not the broker), and cotal's
 raw-socket reachability gates (`isReachable`/`probeConnect` open a TCP socket before `connect()`, one per paw CLI
 `ensure()` on a remote space).
-Paw's own retry loops moved to the same backoff: stale-forward's tail (2s flat forever → 2s..60s), dm-wait's
+Paw's own retry loops moved to the same backoff: stale-forward's tail (2s flat forever → 2s..60s) and its pending
+re-decide tick (each held seq fetched once, a failed retry waits out its own `backoffMs` before the next — was a
+`getMessage` + publish per pending DM every 2s for 30 min), dm-wait's
 `retryUntil` (1s flat → backoff, bounded by its 20s budget), chat's outbox ([1,2,4,8,15]s → each rung spread to
 [w, 2w], `spreadMs`).
 
@@ -259,7 +264,12 @@ full jitter (1s..60s); a scheduled rung cotal already chose is spread to uniform
 shorter than cotal's, only de-synchronised:
 - core `endpoint-caller.js` describe re-publish: 250ms `setInterval` → `backoffMs` chain (1s, ≤2s, ≤4s … to its deadline)
 - core `endpoint-credentials.js` failed creds refresh: 60s flat → `spreadMs` (60–120s)
-- the same two in every connector bundle paw runs (claude `mcp.cjs`, codex `host.js`/`personal.js`, hermes `launch.js`,
+- core `endpoint-presence.js` `rebindStalePresenceWatch` ("presence watch silent …, rebound"): once per TTL (~6s) for as
+  long as the watch stays silent, on every endpoint, in step across the fleet (a rebind the broker answers never times
+  out, so the guard's hold never sees it) → the next one waits `max(spreadMs(ttl), backoffMs(n))`, n = rebinds in a row
+  with no presence delivery between them (`pawRebinds`; any delivery resets to 1); `presenceRebindAt` becomes the
+  next-allowed time (a connection reset still zeroes it)
+- the same three in every connector bundle paw runs (claude `mcp.cjs`, codex `host.js`/`personal.js`, hermes `launch.js`,
   opencode `plugin/index.js`); `structured-host.cjs` (headless, refused by paw) is not patched
 - workspace `control/dial-retry.js` control dial: 1s flat ×4 → `backoffMs`; `attach/attach-seat.js` reconnect
   [1,2,5,10,30]s → spread

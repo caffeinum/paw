@@ -15,6 +15,7 @@
  *   A3 the per-process request budget: past it nothing is sent, refusals are timeouts naming the budget, one line
  *   A4 a link that flaps right after connecting redials on a growing backoff, not every 2s
  *   A5 fresh connects to a dead address back off too
+ *   A6 a link that stayed up past STABLE_MS (fake clock) and then lost its server redials on a growing backoff
  *
  * Self-isolating: its own PAW_HOME, cotal root, space (test-backoff-<pid>), nats-server and PAW_SERVER; COTAL_*
  * from the calling shell are dropped. NATS_SERVER overrides the nats-server binary.
@@ -251,10 +252,11 @@ async function partB(): Promise<void> {
 
 /** A fake NATS server: greets, answers PING, records requests; `answer` replies to them; `flapMs` drops each link. */
 async function fakeNats(o: { flapMs?: number } = {}) {
-  const state = { answer: false, requests: 0, accepts: 0, acceptedAt: [] as number[], sockets: new Set<net.Socket>() };
+  const state = { answer: false, refuse: false, requests: 0, accepts: 0, acceptedAt: [] as number[], sockets: new Set<net.Socket>() };
   const server = net.createServer((s) => {
     state.accepts++;
     state.acceptedAt.push(Date.now());
+    if (state.refuse) return void s.destroy();
     state.sockets.add(s);
     s.on("error", () => {});
     s.on("close", () => state.sockets.delete(s));
@@ -307,8 +309,9 @@ async function partA(): Promise<void> {
 
   const lines: string[] = [];
   const REQUESTS = 40;
+  let skew = 0;
   const nats = await import("@nats-io/transport-node/lib/nats-base-client.js");
-  const guard = G.installBrokerGuard(nats as unknown as Parameters<typeof G.installBrokerGuard>[0], { requestsPerMin: REQUESTS, dialsPerMin: 30, random: () => 1, log: (l) => lines.push(l) });
+  const guard = G.installBrokerGuard(nats as unknown as Parameters<typeof G.installBrokerGuard>[0], { requestsPerMin: REQUESTS, dialsPerMin: 30, random: () => 1, log: (l) => lines.push(l), now: () => Date.now() + skew });
   ok("A guard installed once per nats copy", G.installBrokerGuard(nats as unknown as Parameters<typeof G.installBrokerGuard>[0]) === guard);
   const { connect } = await import("@nats-io/transport-node");
 
@@ -359,6 +362,19 @@ async function partA(): Promise<void> {
   ok("A4 a flapping link redials on a growing backoff", flap.state.accepts <= 6 && gaps.length >= 3 && gaps.at(-1)! > 3_000, `${flap.state.accepts} dials in 20s, gaps ${gaps.map((g) => `${(g / 1000).toFixed(1)}s`).join(" ")}`);
   await fc.close().catch(() => {});
   flap.close();
+
+  const steady = await fakeNats();
+  const sc = await connect({ servers: `127.0.0.1:${steady.port}`, maxReconnectAttempts: -1 });
+  skew += G.STABLE_MS + 1_000;
+  steady.state.refuse = true;
+  const killedAt = steady.state.acceptedAt.length;
+  for (const s of steady.state.sockets) s.destroy();
+  await sleep(20_000);
+  const redials = steady.state.acceptedAt.slice(killedAt);
+  const redialGaps = redials.slice(1).map((t, i) => t - redials[i]!);
+  ok("A6 a stable link that loses its server redials on a growing backoff, not every second", redials.length <= 6 && redialGaps.length >= 3 && redialGaps.at(-1)! > 3_000, `${redials.length} redials in 20s, gaps ${redialGaps.map((g) => `${(g / 1000).toFixed(1)}s`).join(" ")}`);
+  await sc.close().catch(() => {});
+  steady.close();
 
   const dead = await freePort();
   const attempts: number[] = [];

@@ -43,7 +43,7 @@ allowBuilds:
 #   and '@cotal-ai/connector-hermes' (dist/launch.js) — the same broker guard hook (via the bundle's __require) in
 #   each bundled nats.js, and the retry-wait rewrite below. Re-key on every cotal bump with `pnpm patch`.
 # '@cotal-ai/core', '@cotal-ai/workspace', '@cotal-ai/manager' and every connector bundle above — cotal's fixed-cadence
-#   retry loops (describe re-publish 250ms, creds refresh 60s, control dial 1s, attach reconnect, static reconcile,
+#   retry loops (describe re-publish 250ms, creds refresh 60s, presence-watch rebind per TTL, control dial 1s, attach reconnect, static reconcile,
 #   run take-back, interrupted-run, renewal reconnect, chat-session retire) take their waits from paw's broker guard
 #   (`globalThis[Symbol.for("paw.brokerRetry")]`, src/broker-guard.ts RETRY_HOOK; absent = a loud throw). Paw-only.
 #   → docs/notes/cotal-dependency.md#broker-guard

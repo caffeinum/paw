@@ -36,7 +36,8 @@
 
 export const FLOOR_MS = 1_000;
 export const CAP_MS = 60_000;
-/** A connection up at least this long starts its next reconnect from the floor again. */
+/** A connection up at least this long starts its next reconnect from the floor again — once: the first redial after
+ *  the drop spends the stability, so a broker that stays down sees that connection's waits grow to the cap. */
 export const STABLE_MS = 30_000;
 /** Broker-answered timeouts in a row that hold a connection's broker requests. */
 export const OPEN_AFTER = 3;
@@ -266,7 +267,10 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   P.prototype.dial = async function (this: ProtocolLike, srv: unknown) {
     const st = conns.get(this.options);
     if (st) {
-      if (st.okAt && now() - st.okAt >= STABLE_MS) st.attempts = 0;
+      if (st.okAt && now() - st.okAt >= STABLE_MS) {
+        st.attempts = 0;
+        st.okAt = 0;
+      }
       st.attempts++;
     }
     const wait = dials.budget.reserve();
