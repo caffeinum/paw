@@ -1,8 +1,9 @@
 FROM node:24.21.0-bookworm-slim
 
-# 0.100.x is the newest line that boots this broker: from 0.101.0 `up` refuses a hostname --server
-# (cotal feedback 0eccae1d). Rehearsed 2026-11-19 on a copy of /data: boots, history intact, renewal works.
-ARG COTAL_VERSION=0.100.2
+# 0.192 boots a hostname --server that resolves only to local addresses (start.sh pins $PUBLIC_HOST to
+# 127.0.0.1). Rehearsed 2026-12-03 locally with the e55abc48b8ac fleet (cotal 0.110): issued-store
+# recreate, DMs, restarts, a broker bounce and --rotate-sys all clean.
+ARG COTAL_VERSION=0.192.0
 ARG LEGO_VERSION=5.5.2
 ARG LEGO_SHA256=2a35505089e7772c92e1e9ac144df91151ef2eca8568630db0ff91fca06d9bef
 
