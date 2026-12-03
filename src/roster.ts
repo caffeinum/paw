@@ -10,6 +10,7 @@
 import { CotalEndpoint, type Presence } from "@cotal-ai/core";
 import { standInActorFor } from "./sleep-state.ts";
 import { meshTls } from "./server.ts";
+import { presenceIsLive } from "./ux.ts";
 
 /** How recent a presence heartbeat must be to count as a running agent. cotal heartbeats every 2s; a
  *  record older than this is a process that stopped without publishing `offline`. */
@@ -47,7 +48,7 @@ export function pickRoster(space: string, roster: Presence[], want: Set<string>,
     const name = p.card.name;
     if (!want.has(name) || isStandIn(space, name, p.card.id)) continue;
     const cur = out.get(name);
-    const rank = (e: { status: string; ts: number }) => (presenceLive(e, now) ? 2 : e.status !== "offline" ? 1 : 0);
+    const rank = (e: { status: string; ts: number }) => (presenceLive(e, now) ? 2 : presenceIsLive(e.status) ? 1 : 0);
     const host = metaString(p.card.meta, "host");
     const machine = metaString(p.card.meta, "machine");
     const next = { id: p.card.id, status: p.status, ts: p.ts, ...(host ? { host } : {}), ...(machine ? { machine } : {}) };

@@ -34,6 +34,7 @@ import { lagReaderCreds, presenceProbeCreds } from "./remote-creds.ts";
 import { liveUnlistedAgents, pickRoster, presenceLive, readRosterSnapshot } from "./roster.ts";
 import { probePresenceWrites, probeRefusedLine } from "./presence-health.ts";
 import { personaGlyph } from "./personality.ts";
+import { presenceIsLive } from "./ux.ts";
 
 const tty = process.stdout.isTTY === true;
 const wrap = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -355,6 +356,7 @@ export function meshStatus(row: PsRow | undefined): { text: string; live: boolea
   const live = psRowAlive(row);
   if (row.mesh === "absent") return { text: "starting", live: true };
   if (!row.mesh || row.mesh === "offline") return { text: "offline", live: false };
+  if (row.mesh === "asleep") return { text: "asleep", live: false };
   return { text: row.mesh, live };
 }
 
@@ -1117,7 +1119,7 @@ export async function collectStatus(space: string, ctl?: ManagerControl, opts: C
       const ros = rosterByName.get(name);
       live = true; // its process is alive (listForeground self-reaps dead pids)
       rowRuntime = "fg";
-      mesh = ros && ros.status !== "offline" ? ros.status : "starting"; // roster presence, else mid-connect
+      mesh = ros && presenceIsLive(ros.status) ? ros.status : "starting"; // roster presence, else mid-connect
     } else {
       const s = meshStatus(psRow);
       // A hibernated agent (`paw sleep`) is offline on purpose and a DM wakes it — say so, not "offline".

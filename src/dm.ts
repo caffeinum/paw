@@ -48,6 +48,7 @@ import { elsewhereFiles, runsElsewhere } from "./hosted.ts";
 import { resolveSpace } from "./lifecycle.ts";
 import { humanPeer } from "./names.ts";
 import { pawServer } from "./server.ts";
+import { presenceIsLive } from "./ux.ts";
 
 /** Every target form `paw dm` resolves (resolveTarget): an agent name, a folder, a local worktree, a
  *  GitHub repo/branch (cloned on first use), a URL or a website host. One string for every usage line. */
@@ -144,7 +145,7 @@ async function resolveTarget(
   if (target.startsWith("@")) target = target.slice(1); // `@name` = that agent, like everywhere else
   const me = ep.card.id;
   const live = (name: string) =>
-    ep.getRoster().filter((p) => p.card.name.toLowerCase() === name.toLowerCase() && p.card.id !== me).find((p) => p.status !== "offline");
+    ep.getRoster().filter((p) => p.card.name.toLowerCase() === name.toLowerCase() && p.card.id !== me).find((p) => presenceIsLive(p.status));
   if (byName) return resolveByName(ep, space, server, target, model, restartLive, live, budget);
 
   // A URL / web: / gh: / github: handle, a repo@branch worktree, or a bare host → spawn-if-absent under

@@ -25,6 +25,7 @@ import { CotalEndpoint, registry, type Command, type CotalMessage, type Delivery
 import { humanEndpointAuth, startResilient } from "../addressing.ts";
 import { resolveSpace } from "../lifecycle.ts";
 import { pawServer } from "../server.ts";
+import { presenceIsLive } from "../ux.ts";
 
 /** The reserved bind protocol — re-declared locally so this module imports only @cotal-ai/core (the
  *  wire is the contract, not a shared type). Kept byte-identical to endpoint-core/src/bind.ts. */
@@ -92,7 +93,7 @@ async function waitForPeer(ep: CotalEndpoint, name: string, timeoutMs: number): 
   const want = name.toLowerCase();
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && p.status !== "offline");
+    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status));
     if (peer) return peer.card.id;
     if (Date.now() >= deadline) return undefined;
     await sleep(150);

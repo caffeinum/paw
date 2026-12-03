@@ -66,6 +66,7 @@ import { GRANT_KEY, readOptIn, shareSelection } from "./mcp-select.ts";
 import type { ManagerControl, ManagerReply } from "./control.ts";
 import { resolveSpace } from "./space.ts";
 import { seatCapRefusal } from "./seat-cap.ts";
+import { presenceIsLive } from "./ux.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -960,7 +961,7 @@ const LIVE_PRESENCE = new Set(["idle", "working", "waiting"]);
  */
 export function psRowAlive(row: PsRow): boolean {
   if (LIVE_PRESENCE.has(row.mesh ?? "")) return true;
-  return row.status !== "exited" && row.mesh !== "offline";
+  return row.status !== "exited" && (row.mesh === undefined || presenceIsLive(row.mesh));
 }
 
 /** Is this seat's PROCESS running — whatever its mesh presence says? Wider than {@link psRowAlive}: a
@@ -2042,7 +2043,7 @@ export async function waitForPeerId(ep: CotalEndpoint, name: string, timeoutMs: 
   const want = name.toLowerCase();
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && p.status !== "offline");
+    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status));
     if (peer) return peer.card.id;
     if (Date.now() >= deadline || signal?.aborted) return undefined;
     await sleep(200);

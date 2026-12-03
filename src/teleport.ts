@@ -106,6 +106,7 @@ import {
   type RepoCreated,
   type Side,
 } from "./teleport-shell.ts";
+import { presenceIsLive } from "./ux.ts";
 
 /** 2: the agents folder, remapped project dirs, `rewrite-cwd` (a v1 target can't take a moved folder).
  *  3: the persona folder key is `pawCwd:` (a v2 target reads and writes `cwd:`, which cotal 0.192 refuses). */
@@ -139,7 +140,7 @@ async function meshView(space: string, name: string): Promise<MeshView> {
 
 function presentIds(ep: CotalEndpoint, name: string, not: ReadonlySet<string> = new Set()): string[] {
   const want = name.toLowerCase();
-  return ep.getRoster().filter((p) => p.card.name.toLowerCase() === want && p.status !== "offline" && !not.has(p.card.id)).map((p) => p.card.id);
+  return ep.getRoster().filter((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status) && !not.has(p.card.id)).map((p) => p.card.id);
 }
 
 /** The destination's own agent of this name, as the probe saw it (undefined = none of its own there). */

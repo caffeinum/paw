@@ -9,6 +9,7 @@ import { humanEndpointAuth, stableHumanId } from "../addressing.ts";
 import { resolveSpace } from "../lifecycle.ts";
 import { humanPeer } from "../names.ts";
 import { pawServer } from "../server.ts";
+import { presenceIsLive } from "../ux.ts";
 
 const tty = process.stdout.isTTY === true;
 const wrap = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -53,8 +54,8 @@ export function dedupeRoster(peers: readonly Presence[]): Presence[] {
       best.set(p.card.name, p);
       continue;
     }
-    const prevLive = prev.status !== "offline";
-    const live = p.status !== "offline";
+    const prevLive = presenceIsLive(prev.status);
+    const live = presenceIsLive(p.status);
     if ((live && !prevLive) || (live === prevLive && (p.ts ?? 0) > (prev.ts ?? 0))) best.set(p.card.name, p);
   }
   return [...best.values()];
