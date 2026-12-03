@@ -121,12 +121,13 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
 
 ## chaos suite (chaos/)
 
-A weekly, seeded chaos run of paw **as shipped** (no change to `src/` or `bin/`) in docker: one `paw-host`
-container (CLI, manager, mailbox, keeper loop, stub agents, workload driver, process sampler), a pinned
-`nats:2.14.7` broker (JetStream on a volume) behind a pinned `toxiproxy`, and an **independent observer**
+A seeded chaos run of paw **as shipped** (no change to `src/` or `bin/`) in docker: one `paw-host`
+container (CLI, manager, mailbox, keeper loop, stub agents, workload driver, process sampler), a digest-pinned
+`nats:2.14.7` broker (JetStream on a volume) behind a digest-pinned `toxiproxy`, and an **independent observer**
 (`@cotal-ai/core@0.110.0` from npm, dialing nats directly so toxiproxy faults never blind it). Ten behaviours
 (B1 dm once-or-honest-no … B10 cron once + the tick ends), each a user-visible guarantee with a liveness
-pair; `vacuous` (the pair not met) is a FAIL, `not run` (filtered, or the window too short) is never a pass.
+pair; `vacuous` (the pair not met) is a FAIL, `not run` (filtered, or the window too short) is never a pass —
+and in a full `--profile ci` run (no `--only`) a behaviour the plan could not schedule is a FAIL.
 
 - **The agent is a fake `claude`** (`chaos/stub/claude.mjs`, first on PATH as `/usr/local/chaos/bin/claude`):
   the manager resolves `claude` on PATH, so paw's connector, cotal's launch spec, the pty confirm gate and the
@@ -136,47 +137,118 @@ pair; `vacuous` (the pair not met) is a FAIL, `not run` (filtered, or the window
 - **Oracles read only the event log** (`chaos/out/events/*.jsonl`): CLI argv/exit/stdout/stderr (incl.
   `--json`), observer messages + roster, stub receipts (`stub.recv`, written per delivery, never deduped), the
   process table (`ps` + `/proc/<pid>/environ` every 2s), and the pty screen of `paw chat` (user glyphs only:
-  `✕ not sent`, `◌ sending`, reply text). Never paw's state files or logs. The one sanctioned coupling is the
-  loose argv regex in `chaos/workload/proc.mjs` (`role()`), which names manager/mailbox/stub/CLI processes.
-- **A distinct message** = a receipt without cotal's redelivery (`(redelivered, delivery N…)`) or repeat
-  (`…may be a repeat.)`) marker: hook-delivered items carry no `message_id`, so that marker is the black-box
-  line between "the same message again" (counted, failed only above 2% or >2×) and "a second message" (hard
-  fail: paw's one-msg-id dedup broke).
+  `✕ not sent`, `◌ sending`, reply text). Never paw's state files or logs. Two sanctioned couplings:
+  `chaos/workload/proc.mjs` `role()` (a loose argv regex naming manager/mailbox/stub/CLI processes — guarded:
+  if it recognises a manager per space or beta's mailbox in < 80% of samples, every behaviour fails as
+  `harness-blind`, and a planned signal that matches no process is a `fault.error`), and
+  `chaos/oracles/vocab.mjs` (the refusal vocabulary below).
+- **"Once"** (`lib.notOnce`, used by every oracle that claims it): ONE distinct message (a receipt without cotal's
+  `(redelivered, delivery N…)` / `…may be a repeat.)` marker), plus at most ONE more copy that carries the marker —
+  cotal's hand-off to the agent is at-least-once and re-injects (marked) what it could not confirm. A second
+  unmarked copy, or a third copy of any kind, fails. B1 also bounds the run-wide re-delivery rate at 2%.
+- **A refusal says why** (`vocab.mjs`): a non-zero exit must use a refusal word (`not sent`, `nothing was sent`,
+  `unreachable`, `offline`, `isn't answering`, `no agent`, `unknown`, `never reached the mesh`, `did not come
+  up`, `process is gone`, `first-run`, `blocker`, `log in`) AND name the agent or the mesh/space/manager. That
+  is the CLI's contract; rewording within it stays green. A crash trace or a bare `exit 1` does not pass.
+- **What may end a live agent** (B6, process table): `restart --full`, `restart <agent>`, `stop`, `sleep`, an
+  injected kill. `paw start` and a wake (a dm to an agent with no process, the observer's DM to a sleeper, a keeper
+  tick) only START one — the copy a wake started may fail on its own. A smart `paw restart` keeps every agent
+  unless it PRINTS `restarting the manager — <why>`; it is held to what it printed. (In this stack the bursts'
+  concurrent smart restarts always find the manager not answering and say so — no run here exercises the
+  keep-manager path; a test of it would need a burst-free window.)
 
-Run locally (OrbStack/docker; `--profile local` keeps the stack under ~2.2 GB):
+Run locally (OrbStack/docker; `--profile local` keeps the stack under ~2.2 GB; `--profile ci` is the weekly fleet,
+~4.4 GB of limits):
 
 ```sh
-pnpm chaos -- --seed 123 --profile local                        # the whole suite (30m window, ~45 min wall)
-pnpm chaos -- --seed 42 --minutes 7 --only B4 --profile local   # one behaviour (~15 min wall)
-node chaos/run.mjs --check-only                                 # re-judge chaos/out without re-running
+pnpm chaos -- --seed 123 --profile local                         # every behaviour (30m window, ~45 min wall)
+pnpm chaos -- --seed 42 --minutes 11 --only B4 --profile local   # one behaviour (B4's minimum; ~20 min wall)
+node chaos/run.mjs --check-only --out <dir>                      # re-judge a saved run in ~1s (no docker)
 ```
 
-Every run prints its seed first and writes `chaos/out/` (gitignored): `plan.json` + `seed`, `events/`,
-`verdicts.json`, `report.md`, `logs/<service>.log`, `paw-logs.tgz` (humans only). The stack is always torn down
-(`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) unless `--keep`.
+**Minimum `--minutes` per behaviour** (with `--only`; the plan says `not run: …` below it), and the wall time it
+costs — chaos + settle, plus ~2-3 min setup and the image build (~1 min cached, ~8 cold). **No live run is
+under ~8 minutes**; for a sub-2-minute answer re-judge a saved out dir with `--check-only` (oracle changes), or
+re-execute its exact plan with `--plan <dir>/plan.json --no-build` (same code, see Replay).
 
-- **Replay a seed:** `node chaos/run.mjs --seed <N> --duration <D> [--only …] --profile <p>` regenerates a
-  byte-identical plan (`plan.mjs`, xoshiro128**: every step, fault window, stub knob and nonce is drawn up
-  front; nothing random at runtime). `node chaos/run.mjs --plan out/plan.json` re-executes a saved plan exactly.
-  Wall-clock interleavings still vary: `--rerun-on-fail` re-executes the same plan once and labels each failed
-  behaviour `reproduced` or `not reproduced (flaky)`.
-- **Durations:** the default window is **30m**, not the 20m first drafted: with B7's network-quiet window
-  (to 570s), the B10 broker outage (820-895s), both B5 restarts and B4's protected wake rounds exclusive, 20m (and
-  25m) left the B1 fault lane no room for every fault class (B1 then reads vacuous). B8 (hang watch: 10 calm misses over ≥10 min) and B10 (keeper
-  pause + one-shot retry) need a chaos window ≥18m; shorter runs report them `not run`. B7's 6-minute recovery bound keeps restarts (B5) and
-  the chats' faults (B3) out of a short run that includes B7 — use `--only` for short runs of those.
+| behaviour | min `--minutes` | chaos + settle |
+|---|---|---|
+| B2 replies in my inbox once · B9 named space · B6 nothing touches a live agent · B7 link drop self-heals · B5 restart revives | 4 | 6.5 (B9) · 6.8 (B2) · 8.3 (B6) · 11.8 (B7) · 12 (B5) |
+| B3 chat lines once, in order | 5 | 7.5 |
+| B1 dm once or honest no | 7 | 9.5 |
+| B4 wake honest, single, continuing | 11 | 16 |
+| B8 hung manager reported · B10 cron once, tick ends | 18 | 23.8 (B8) · 26 (B10) |
+
+Every run prints its seed first and writes `chaos/out/` (gitignored): `plan.json` (+ `provenance`) + `seed`,
+`events/`, `verdicts.json`, `report.md`, `logs/<service>.log`, `paw-logs.tgz` (humans only). The stack is always
+torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) unless `--keep`. The table and
+`report.md` give a count per rule (`1-twice ×6, 1-exit0-lost ×2`) before the sample lines.
+
+- **Replay:** `node chaos/run.mjs --seed <N> --duration <D> [--only …] --profile <p>` regenerates a
+  byte-identical PLAN (`plan.mjs`, xoshiro128**: every step, fault window, stub knob and nonce is drawn up
+  front; nothing random at runtime) — a CI seed replays only with `--profile ci` (local builds a smaller fleet
+  and so a different plan). A plan is not the run: `plan.json.provenance` records the git sha, a dirty flag, the
+  cotal version and both image ids, and `node chaos/run.mjs --plan <dir>/plan.json` REFUSES other code (check
+  out that sha, or `--force-code`) and warns when only the image ids differ. The artifact's `plan.json` is the
+  source of truth. Wall-clock interleavings still vary: `--rerun-on-fail` re-executes the same plan once and
+  labels each failed behaviour `reproduced` or `not reproduced (flaky)` — never for a harness error.
+- **Durations:** the default window is **30m**: with B7's network-quiet window (to 570s), the B10 broker outage
+  (820-895s), both B5 restarts and B4's protected wake rounds exclusive, 20m (and 25m) left the B1 fault lane no
+  room for every fault class. At 30m ~1 seed in 120 still can't fit B1's reset-bursts — a full ci run then FAILS
+  `not-planned` (loud; pick another seed), never quietly skips. B7's 6-minute recovery bound keeps restarts (B5)
+  and the chats' faults (B3) out of a short run that includes B7 — use `--only` for short runs of those.
 - **toxiproxy and SIGSTOP never overlap.** toxiproxy 2.12 adds/removes a toxic (or disables the proxy) only
   after interrupting every link of the proxy, and the link of a SIGSTOPped client never drains, so one stopped
   mailbox wedged the API for the rest of a run (a timeout toxic stuck in place, every later fault a 503). The
   plan keeps every toxiproxy fault out of SIGSTOP windows (`toxi`/`sigstop` Timeline tags, +20s drain), alpha (the
   space B8 freezes) dials nats directly, and B5's "mesh-mute" seats lose their MCP child to SIGKILL instead of
   SIGSTOP (the claude process keeps running, off the mesh — the #71/#104 shape). A fault the harness can't
-  apply is a `fault.error` and fails the run as a harness error, never a paw verdict.
+  apply is a `fault.error` and fails the run as a harness error, never a paw verdict. Faults no oracle reads
+  (`partition`, the 4s toxic) are labelled `noise`.
+- **Setup is not under test:** setup verbs run with `PAW_SPACE` = the space they name, so a named-space
+  regression turns B9 red instead of aborting every behaviour with "the chaos window never started".
 - **Add a behaviour:** add its id to `BEHAVIOURS` in `chaos/plan.mjs`, schedule its stimulus/faults in
   `makePlan` (respect the `Timeline` exclusion tags: `net`, `restart`, `chat`), give the stub a knob only if the
   stimulus needs one (keyed by `space/name` in `plan.stubs`), and write `chaos/oracles/bN.mjs`: a pure function
   of the indexed event stream returning `verdict(id, key, {violations, liveness, livenessOk})`. Register it in
-  `chaos/check.mjs`. Assert only user vocabulary; prove it goes red by breaking the stub or observer, never src.
-- **CI:** `.github/workflows/chaos.yml` — Sunday 04:00 UTC + `workflow_dispatch` (inputs `seed`, `minutes`);
-  never on push/PR. Artifacts (`chaos/out/`) kept 30 days. A failed SCHEDULED run opens or comments on ONE open
-  issue labelled `chaos` (the operator closes it).
+  `chaos/check.mjs`. Assert only user vocabulary. Then PROVE it: add a src mutant to the table below and show it
+  goes red (and the unmutated head stays green) — the suite's evidence is mutants of the shipped code, judged
+  by an unchanged harness.
+- **Mutation recipe** (re-run the table on every cotal bump): `git worktree add --detach $(mktemp -d)/wt <sha>`;
+  make ONE edit in `src/`/`bin/` there (never in `chaos/`); from that worktree run
+  `CHAOS_PAW_IMAGE=paw-chaos-paw:mut-<name> CHAOS_OBSERVER_IMAGE=paw-chaos-observer:mut-<name> node chaos/run.mjs
+  --seed <N> --only <B> --minutes <min> --profile local --out <dir>` (own tags, so `:local` isn't clobbered); run
+  the SAME command from the unmutated head as the baseline; then `docker compose ls -a | grep chaos-` must be empty,
+  `docker image rm` the mutant tags, `git worktree remove --force` the worktree.
+
+| mutant | edit | `--only` / `--minutes` | expected red | last result |
+|---|---|---|---|---|
+| link-cut | `src/dm.ts` `unicastResilient` returns on a transient publish error | B1 / 8 | B1 `1-lost` | red 2026-12-02 (seed 123) |
+| stale-link | unbounded stale-link goodbye flush (connector reconnect patch) | B7 / 6 | B7 `1-canary-silent` | red 2026-12-02 (seed 4242) |
+| dup-manager | `src/lifecycle.ts` `ensureManagerUp`: drop the running-manager check | B6,B9 / 6 | B6 `1-untouched-agent-ended`, B7 `3-restarted`, B9 `2-touched-alpha` | red 2026-12-02 (seed 4242) |
+| space-fallback | `src/dispatch.ts` `hoistAddressSpace`: `dm` drops `#space` (PAW_SPACE wins) — the gate only; setup unaffected | B9 / 4 | B9 `3-waited-on-alpha` (`1-wrong-space` when alpha answers) | red 2026-12-02 (seed 4242): `3-waited-on-alpha ×2` + vacuous |
+| dm-loss | `src/dm.ts` `unicastResilient`: 1 in 4 sends exit 0 unpublished | B1 / 7 | B1 `1-lost` | red 2026-12-02 (seed 4242): `1-lost ×27` |
+| dm-dup | `src/dm.ts`: publish twice under two ids | B4 / 11 | B4 `1-twice`, B9 `1-twice` | B4 red (review run); B9 rule added after, not re-run |
+| rail-hang | manager control rail never answers, presence alive | B4,B8 / 18 | B8 (needs the rail-only hang shape — not built) | B4 vacuous, B6/B7/B9 red (review run) |
+| untried | no-reconnect (revert the connector reconnect hunk / transport-node pin) → B7; inbox `--json` advances the cursor → B2 `2-json-moved-cursor`; chat outbox re-sends its head under a fresh id → B3 `3-twice`; restart skips a mesh-muted seat → B5 `1-not-revived`; hang watch reports every tick / never → B8; cron fires twice on concurrent ticks / doesn't collapse → B10 | B7 4 · B2 4 · B3 5 · B5 4 · B8/B10 18 | as named | not yet run |
+
+- **Baseline:** the weekly schedule is OFF (`.github/workflows/chaos.yml`) until the unmutated head has a recorded
+  all-PASS at the CI config — `node chaos/run.mjs --profile ci --minutes 30` on ≥ 3 seeds (e.g. 123, 4242, random)
+  — with anything red fixed or explicitly quarantined here. Latest clean short run (head 97423e8, seed 4242,
+  `--minutes 6 --profile local`, 2026-12-02): B2/B6/B7 PASS, B9 FAIL on a real defect (below); B1/B3/B4/B5/B8/B10
+  not run at 6m. Known red on the unmutated head — paw defects the suite found, not harness noise:
+  - `paw dm twin --wait-for 20` started 1s before the broker stopped printed only `connection refused` and gave
+    up in 1.3s (B9 `4-alpha-unnamed`; under B1 it is `3-no-reason`): no wait despite `--wait-for`, a raw library
+    string on screen.
+  - `paw dm` / `paw restart` exiting **13** with only node's "unsettled top-level await" warning (B1
+    `3-no-reason`, B5 `2-unnamed`): the CLI's event loop drains mid-await.
+  - `--wait-for 25` dms giving up after 86-89s (B1 `4-budget`), and a dm during an outage blaming an "auth-mode
+    mismatch" (B1 `3-no-reason`) — seen in the dm-loss run's unmutated paths.
+  - from the 25m seed-123 run (before this review's oracle changes): B4 round 0 `slow` boot `1-exit0-lost` (also
+    seen with the dm mutants, so a baseline failure, not a catch), B8 no hang report, B10 `2-not-resumed`, B3
+    `2-order` once — each to be traced before the schedule goes on.
+- **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
+  Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
+  separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
+  SCHEDULED run fails, is cancelled or times out (job 150 min; the run step 120, so teardown/upload still run).
+  Artifacts (`chaos/out/`) kept 30 days.

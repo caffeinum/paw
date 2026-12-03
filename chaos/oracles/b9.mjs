@@ -29,6 +29,9 @@ export function b9(ix) {
   // (3) every beta verb finishes within 90s while alpha is frozen
   for (const c of b9.filter((c) => c.space === "beta" && inFreeze(c)))
     if (c.end === null || c.killed || c.ms > 90_000) v.push({ rule: "3-beta-hung", msg: `\`paw ${c.argv.join(" ")}\` took ${c.ms ?? "∞"}ms while alpha was frozen (want ≤ 90s)`, refs: [ref(c)] });
+  // (3b) a verb aimed at beta never waits on alpha: what it says when it fails is about beta, never alpha's manager
+  for (const c of b9.filter((c) => c.space === "beta" && c.end !== null && c.exit !== 0))
+    if (/\balpha\b/.test(c.stderr ?? "")) v.push({ rule: "3-waited-on-alpha", msg: `\`paw ${c.argv.join(" ")}\` (aimed at beta, PAW_SPACE=alpha) failed on alpha: ${JSON.stringify((c.stderr ?? "").trim().slice(-300))}`, refs: [ref(c)] });
   // (4) alpha verbs during the freeze end within 120s; a refusal names alpha
   for (const c of b9.filter((c) => c.space === "alpha" && inFreeze(c))) {
     if (c.end === null || c.killed || c.ms > 120_000) v.push({ rule: "4-alpha-hung", msg: `\`paw ${c.argv.join(" ")}\` (alpha, frozen) took ${c.ms ?? "∞"}ms (want ≤ 120s)`, refs: [ref(c)] });
