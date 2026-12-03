@@ -10,6 +10,7 @@
  * NEEDS_MANAGER/NEEDS_MESH gating — pre-ensuring would boot the manager under the STALE runtime and
  * defeat the switch. `paw runtime` (no arg) is a pure local read; it needs no mesh at all.
  */
+import { addressDeps } from "../dispatch.ts";
 import { registry, type Command } from "@cotal-ai/core";
 import { existsSync } from "node:fs";
 import {
@@ -232,7 +233,22 @@ async function runtime(argv: string[]): Promise<void> {
 }
 
 async function restart(argv: string[]): Promise<void> {
-  const { space: spaceArg, runtime: r, agent: target, swap, mailbox, full } = parseArgs(argv, "restart");
+  const parsed = parseArgs(argv, "restart");
+  const { runtime: r, swap, mailbox, full } = parsed;
+  let { space: spaceArg, agent: target } = parsed;
+  // `paw restart team2027` names a SPACE, not an agent: it used to run the one-agent path, whose ensure()
+  // refused on the very hung manager the operator was trying to restart (2026-12-02). A word that is no
+  // agent here but IS a space restarts that space's manager.
+  // bin/paw.ts injects the default space as --space, so "named" means it is on the operator's own argv.
+  const spaceNamed = process.argv.some((a) => a === "--space" || a.startsWith("--space=") || /#[A-Za-z0-9_-]+$/.test(a));
+  if (target !== undefined && swap === undefined && (!spaceNamed || spaceArg === target)) {
+    const inSpace = spaceArg ?? resolveSpace();
+    if (!agentRecord(inSpace, target) && addressDeps().isKnownSpace(target)) {
+      console.log(c.dim(`  "${target}" is a space — restarting its manager`));
+      spaceArg = target;
+      target = undefined;
+    }
+  }
   const space = spaceArg ?? resolveSpace();
   // `paw restart --mailbox` — the "you" beacon + the sleep host, nothing else: the lever for a wedged or
   // outdated sleep host (stuck `.waking`, a stand-in that never yields) that touches no agent.

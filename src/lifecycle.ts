@@ -1893,7 +1893,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
       const load = loadavg()[0];
       const cores = cpus().length;
       throw new Error(
-        `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one · wait a bit, or \`paw restart\` if it's hung` +
+        `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one · wait a bit, or \`paw restart --full --space ${space}\` if it's hung` +
           (load > cores ? ` (host load ${load.toFixed(0)}/${cores})` : "") +
           keeperHangNote(space, running, Date.now()),
       );
