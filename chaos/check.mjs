@@ -49,8 +49,13 @@ export function check(out, opts = {}) {
   const events = loadEvents(out);
   const ix = index(events, plan);
   // a fault the harness could not apply or remove leaves the run's premise broken: never a paw verdict
-  const faultError = events.find((e) => e.kind === "fault.error");
-  const orchError = events.find((e) => e.kind === "phase" && e.name === "error") ?? (faultError && { error: `fault ${faultError.fid} could not be applied/removed: ${faultError.error ?? JSON.stringify(faultError)}` });
+  // (the first one by time is often a symptom: a toxic removal that hung is reported only after its retries)
+  const faultErrors = events.filter((e) => e.kind === "fault.error");
+  const faultError = faultErrors[0];
+  const moreFaults = [...new Set(faultErrors.slice(1).map((e) => e.fid))].filter((f) => f !== faultError?.fid);
+  const orchError =
+    events.find((e) => e.kind === "phase" && e.name === "error") ??
+    (faultError && { error: `fault ${faultError.fid} could not be applied/removed: ${faultError.error ?? JSON.stringify(faultError)}${moreFaults.length ? ` (+ ${moreFaults.length} more: ${moreFaults.join(", ")})` : ""}` });
   const contract = events.filter((e) => e.kind === "stub.contract");
   const results = [];
   for (const [key, id] of Object.entries(BEHAVIOURS)) {
@@ -168,7 +173,7 @@ function blindness(ix) {
   }
   const mbx = win.filter((s) => s.procs.some((p) => p.role === "mailbox" && p.space === "beta" && (p.home ?? "/p") === "/p")).length / win.length;
   if (mbx < 0.8) gaps.push(`beta's mailbox in ${Math.round(mbx * 100)}% of samples`);
-  return gaps.length ? `the process table is blind: chaos/workload/proc.mjs role() recognised ${gaps.join(" and ")} (want ≥ 80%) — fix role(), not the oracles` : null;
+  return gaps.length ? `the process table is blind: chaos/workload/proc.mjs role() recognised ${gaps.join(" and ")} (want ≥ 80%) — either role() can't see them (fix role(), not the oracles) or they were really down (a crash loop, or a broker path left broken: see the fault.errors and paw-logs.tgz manager.log)` : null;
 }
 
 function printTable(v) {

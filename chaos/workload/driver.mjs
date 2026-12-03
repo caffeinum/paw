@@ -172,6 +172,11 @@ const iptablesRun = (step, args) => {
 // paw-host ⇄ toxiproxy is dropped (no RST); when it "heals", NEW dials get through again, but the established flows of
 // the processes named by `pin` (the canary seats' links) stay dropped for good (the router forgot them). Those come
 // back only by a redial — a stale link that waits on its old flow never does.
+// What toxiproxy sends down a pinned flow is answered with a RST to toxiproxy (REJECT on INPUT; the seat's own socket
+// sees nothing — its outbound stays DROPped, so its link is as silent as before): a DROP there left toxiproxy's writer
+// to that flow blocked until the kernel's retransmission timeout (~15.5 min), and toxiproxy can't remove a toxic while
+// a link's writer is blocked, so B5's timeout toxic stayed on the broker path for the rest of the run (CI run
+// 47051004056: every beta daemon down from +737s, every behaviour `harness-blind`).
 function iptables(step) {
   const ip = toxiIp();
   if (!ip) throw new Error("chaos: can't resolve toxiproxy");
@@ -183,7 +188,7 @@ function iptables(step) {
     const pinned = flowsTo(ip).filter((f) => f.space === "beta" && (step.pin ?? []).includes(f.name));
     for (const f of pinned) {
       iptablesRun(step, ["-I", "OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(f.sport), "-j", "DROP"]);
-      iptablesRun(step, ["-I", "INPUT", "-p", "tcp", "-s", ip, "--dport", String(f.sport), "-j", "DROP"]);
+      iptablesRun(step, ["-I", "INPUT", "-p", "tcp", "-s", ip, "--dport", String(f.sport), "-j", "REJECT", "--reject-with", "tcp-reset"]);
     }
     for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-I", chain, dir, addr, "-j", "DROP"]);
     fl("fault.begin", { fid: step.fault.fid, fault: "iptables-drop", target: `paw-host→toxiproxy ${ip}`, params: { pinned }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
