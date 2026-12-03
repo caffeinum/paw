@@ -39,6 +39,9 @@ allowBuilds:
 #   And the broker guard hook (beads-mz792 step 4): the bundled nats.js's NatsConnectionImpl.connect installs
 #   paw's src/broker-guard.ts (named by PAW_BROKER_GUARD in the seat's env) — the same backoff + per-process
 #   broker budget paw's own processes get from src/broker-guard-nats.ts. → docs/notes/cotal-dependency.md#broker-guard
+# '@cotal-ai/connector-codex' (dist/host.js + dist/personal.js), '@cotal-ai/connector-opencode' (dist/plugin/index.js)
+#   and '@cotal-ai/connector-hermes' (dist/launch.js) — the same broker guard hook (via the bundle's __require) in
+#   each bundled nats.js; nothing else. Re-key on every cotal bump with `pnpm patch`.
 # '@cotal-ai/manager' — renewal-lease squat (cotal 0.110 and 0.192 alike): a manager that finds the delivery
 #   daemon ABSENT counts itself eligible and CAS-takes the space's `renewal` lease even when its store holds no
 #   delivery creds (a paw manager dialling a remote broker), then re-signs nothing and heartbeats the lease for
@@ -48,5 +51,8 @@ allowBuilds:
 verifyDepsBeforeRun: false
 patchedDependencies:
   '@cotal-ai/connector-claude-code@0.192.0': patches/@cotal-ai__connector-claude-code@0.192.0.patch
+  '@cotal-ai/connector-codex@0.192.0': patches/@cotal-ai__connector-codex@0.192.0.patch
+  '@cotal-ai/connector-hermes@0.192.0': patches/@cotal-ai__connector-hermes@0.192.0.patch
+  '@cotal-ai/connector-opencode@0.192.0': patches/@cotal-ai__connector-opencode@0.192.0.patch
   '@cotal-ai/manager@0.192.0': patches/@cotal-ai__manager@0.192.0.patch
   '@nats-io/transport-node@3.4.0': patches/@nats-io__transport-node@3.4.0.patch

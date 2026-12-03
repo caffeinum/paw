@@ -18,17 +18,9 @@ import { pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { isRemoteSpace } from "./server.ts";
 import { localHost, machineName, stampHost } from "./host-stamp.ts";
 import { readTracepaperUrl, routeTracepaperDirect } from "./tracepaper-direct.ts";
-import { DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
+import { brokerGuardEnv } from "./broker-guard-seat.ts";
 
 const BACKGROUND_PROBE = fileURLToPath(new URL("./background-scan.ts", import.meta.url));
-const BROKER_GUARD = fileURLToPath(new URL("./broker-guard.ts", import.meta.url));
-
-/** The seat's broker guard (src/broker-guard.ts, loaded by the PATCHED bundled nats.js) and the budgets this manager runs under. */
-function brokerGuardEnv(): Record<string, string> {
-  const env: Record<string, string> = { PAW_BROKER_GUARD: BROKER_GUARD };
-  for (const k of [REQUESTS_ENV, DIALS_ENV]) if (process.env[k] !== undefined) env[k] = process.env[k];
-  return env;
-}
 
 /** TLS trust a REMOTE space's seats need. cotal's launch env is an allowlist without the CA knobs, so a
  *  broker on a private CA (NODE_EXTRA_CA_CERTS on the manager) left every seat's cotal MCP unable to

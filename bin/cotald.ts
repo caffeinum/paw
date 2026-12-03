@@ -28,7 +28,7 @@ import "@cotal-ai/cmux"; // self-registers the `cmux` runtime + terminal-layout 
 import "@cotal-ai/connector-codex"; // self-registers the `codex` connector (host-mode peer over codex app-server)
 import "@cotal-ai/connector-opencode"; // self-registers the `opencode` connector (in-process plugin)
 import "@cotal-ai/connector-hermes"; // self-registers cotal's `hermes` connector (gateway + plugin), replaced below
-import { isReachable, registry } from "@cotal-ai/core";
+import { isReachable, registry, type Connector } from "@cotal-ai/core";
 import { parseSeatCapFlag } from "@cotal-ai/workspace";
 import { pawServer } from "../src/server.ts";
 import { pawConnector } from "../src/connector.ts"; // importing this self-registers the VANILLA `claude` connector (0.12) + paw's `paw`
@@ -37,6 +37,7 @@ import { pawHermesConnector } from "../src/hermes.ts";
 import { pawHome } from "../src/chat-lookup.ts";
 import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
 import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-channels.ts";
+import { withBrokerGuard } from "../src/broker-guard-seat.ts";
 import { pawAcpConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
 
 // Replace the vanilla `claude` connector (just self-registered by the connector-claude-code import) with
@@ -53,6 +54,13 @@ registry.register(pawHermesConnector);
 // `agent: acp` personas: any ACP agent (fx acp, codex-acp, …) via the cotal-connector-acp plugin (src/acp.ts).
 registry.unregister("connector", "acp");
 registry.register(pawAcpConnector);
+// codex's seat host and opencode's in-process plugin bundle their own nats.js; paw's patch hook in each installs the
+// broker guard when the seat env names it (src/broker-guard-seat.ts).
+for (const name of ["codex", "opencode"]) {
+  const c = registry.resolve<Connector>("connector", name);
+  registry.unregister("connector", name);
+  registry.register(withBrokerGuard(c));
+}
 
 /**
  * Minimal DIRECT-Manager `supervise` (installedExtensions:false → registry-only resolution) — the

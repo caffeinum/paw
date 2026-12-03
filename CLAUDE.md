@@ -173,13 +173,17 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   paw patches `@cotal-ai/manager` so a manager whose store lacks delivery creds never takes `renewal` while the daemon
   is absent. start.sh changes ship in a separate cotal-host PR (merging to main redeploys the broker).
   `check:broker-creds`. → [cotal-dependency.md#broker-cred-renewal](docs/notes/cotal-dependency.md#broker-cred-renewal)
-- `src/broker-guard.ts` + `src/broker-guard-nats.ts` — one looping client can't hammer the shared broker (the 2026-12-02
-  client flood): on every connection of every paw process (installed first in bin/cotald.ts + bin/paw.ts) and every host
-  claude seat (connector patch hook, `PAW_BROKER_GUARD`): reconnects and fresh connects back off exponentially with full
-  jitter (1s..60s, flapping links too); 3 broker-answered timeouts hold that connection's `$JS/$KV/$O/$SYS` requests
-  (unsent, failing as timeouts) but one probe per step; a hard per-process budget (6000 requests, 30 dials / 60s;
-  `PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one loud line per trip/hold and per recovery. Sandboxed seats are
-  not covered. `check:broker-backoff` (real manager, SIGSTOPped nats-server). → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
+- `src/broker-guard.ts` + `src/broker-guard-nats.ts` + `src/broker-guard-seat.ts` — one looping client can't hammer the
+  shared broker (the 2026-12-02 client flood): on every connection of every paw process (installed first in bin/cotald.ts +
+  bin/paw.ts) and every seat whose connector bundles nats.js — claude (host AND sandboxed: copied to `/paw/seat`), codex
+  host/personal, opencode plugin, hermes launcher — via paw's patch hook in each bundle (`PAW_BROKER_GUARD` in the seat
+  env); acp's node host via `--import`. Reconnects and fresh connects back off exponentially with full jitter (1s..60s,
+  flapping links too; only unreachable-server failures feed the shared per-server backoff, never a refused cred); 3
+  broker-answered timeouts hold that connection's `$JS/$KV/$O/$SYS` asks (unsent) but one probe per step; a hard
+  per-process budget: 6000 asks/60s (requests + every publish that is not an answer — cotal's endpoint calls/describe/casts
+  ride publish) — refused; 300 dials/60s — a dial WAITS, never fails (`PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one
+  loud line per trip/hold and per recovery. NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
+  acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
 
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)
 - `src/control.ts` — the ONE door to the manager: v0.4 service endpoint (`resolveService` once, invoke

@@ -9,16 +9,23 @@
  *  - RECONNECT: each connection's reconnect wait is exponential with full jitter above a floor (1s … 60s, see
  *    {@link backoffMs}); a link that drops within {@link STABLE_MS} of connecting keeps counting, so a flapping
  *    link backs off too.
- *  - FRESH CONNECT: after failed connects to a server, the next connect in this process waits out the same backoff
- *    (cotal's endpoint rebuilds, one-shot probes, CLI retries all open fresh connections).
+ *  - FRESH CONNECT: after connects to a server failed for want of the server (refused, reset, dial/TLS timeout), the
+ *    next connect in this process waits out the same backoff (cotal's endpoint rebuilds, one-shot probes, CLI retries
+ *    all open fresh connections). A refused credential or permission is that one connection's, never the server's.
  *  - NOT ANSWERING: {@link OPEN_AFTER} timeouts in a row on subjects the broker itself answers ($JS/$KV/$O/$SYS) hold
- *    that connection's broker requests: none is sent, each fails as a timeout after its own timeout, and one probe
- *    goes through per backoff step. Any answer releases them. A slow PEER (a service subject) never holds anything.
- *  - BUDGET: at most `requestsPerMin` requests and `dialsPerMin` dials in any 60s, per process. Past it a request
- *    fails as an unsent timeout and a dial fails. One loud line when a budget trips, one when it clears.
+ *    that connection's broker requests and its publishes to them that carry a reply (JetStream pulls): none is sent,
+ *    each request fails as a timeout after its own timeout, and one probe goes through per backoff step. Any answer
+ *    releases them. A slow PEER (a service subject) never holds anything.
+ *  - BUDGET: at most `requestsPerMin` asks and `dialsPerMin` dials in any 60s, per process. An ask is a request, a
+ *    requestMany, or a publish that is not itself an answer (cotal's endpoint calls, describe retries and casts publish
+ *    with their own reply subscription; JetStream pulls carry a reply). Past it a request fails as an unsent timeout,
+ *    a publish with a reply is not sent (its asker's own wait times out), any other publish throws; a dial WAITS for
+ *    the window (never fails, so it neither burns nats.js's maxReconnectAttempts nor fails a first connect). One loud
+ *    line when a budget trips, one when it clears.
  *
- * Installed by src/broker-guard-nats.ts (paw's daemons and CLI) and, in a claude seat, by the connector patch's hook
- * in the bundled nats.js (`PAW_BROKER_GUARD` names this file). A leaf: node builtins only, nothing imported.
+ * Installed by src/broker-guard-nats.ts (paw's daemons and CLI) and, in every seat whose connector bundles its own
+ * nats.js (claude incl. sandboxed, codex host + personal, opencode plugin, hermes launcher), by paw's patch hook in
+ * that bundle's `NatsConnectionImpl.connect` (`PAW_BROKER_GUARD` names this file). A leaf: nothing imported.
  * → docs/notes/cotal-dependency.md#broker-guard
  */
 
@@ -32,13 +39,19 @@ export const WINDOW_MS = 60_000;
 /** 100/s sustained. A manager at rest sends ~50/min (liveness + renewal lease, presence); a fleet revive and every
  *  agent's `paw status` against it are the bursts this leaves room for. A tight retry loop meets it within a second. */
 export const DEFAULT_REQUESTS_PER_MIN = 6_000;
-/** A manager holds ~5 connections; a CLI one or two. */
-export const DEFAULT_DIALS_PER_MIN = 30;
+/** A process cap, not a pace: each connection's own redials are paced by its reconnect backoff (≥1s, doubling). The
+ *  mailbox holds the most — a watch connection and a stand-in endpoint per sleeper (~33 in team2027), the beacon,
+ *  ledger, relays and one-shot forwards — and redials them all at once on a start or a broker blip. */
+export const DEFAULT_DIALS_PER_MIN = 300;
+/** The seat env var naming this file for a connector bundle's patch hook. */
+export const BROKER_GUARD_ENV = "PAW_BROKER_GUARD";
 export const REQUESTS_ENV = "PAW_BROKER_REQUESTS_PER_MIN";
 export const DIALS_ENV = "PAW_BROKER_DIALS_PER_MIN";
 
 /** Subjects the broker answers itself (JetStream API and acks, KV, object store, system). */
 const BROKER_SUBJECT = /^\$(JS|KV|O|SYS)\./;
+/** Publishes that answer something (a reply inbox, a JetStream ack): never an ask, never counted. */
+const ANSWER_SUBJECT = /^(_INBOX[._]|\$JS\.ACK\.)/;
 
 /** The wait before attempt `attempt` (1-based) after failures: 0 for none, else uniform in [floor, min(cap, floor·2^(attempt-1))]. */
 export function backoffMs(attempt: number, random: () => number = Math.random): number {
@@ -69,15 +82,26 @@ export class WindowBudget {
   take(): boolean {
     const t = this.now();
     if (t - this.at[this.next] < WINDOW_MS) return false;
-    this.at[this.next] = t;
-    this.next = (this.next + 1) % this.limit;
+    this.claim(t);
     return true;
+  }
+  /** Claim the next free slot, now or later: the ms until it is free (0 = now). Waiters queue in claim order. */
+  reserve(): number {
+    const t = this.now();
+    const at = Math.max(t, this.at[this.next] + WINDOW_MS);
+    this.claim(at);
+    return at - t;
+  }
+  private claim(at: number) {
+    this.at[this.next] = at;
+    this.next = (this.next + 1) % this.limit;
   }
 }
 
 type Options = { servers?: string | string[]; reconnectDelayHandler?: () => number };
 interface ProtocolLike {
   options: Options;
+  _closed?: boolean;
 }
 interface ProtocolClass {
   connect(this: unknown, options: Options, publisher: unknown): Promise<unknown>;
@@ -87,8 +111,13 @@ interface ConnLike {
   options: Options;
 }
 type RequestFn = (this: ConnLike, subject: string, data?: unknown, opts?: { timeout?: number }) => Promise<unknown>;
+type PublishFn = (this: ConnLike, subject: string, data?: unknown, opts?: { reply?: string }) => void;
 interface ConnClass {
-  prototype: { request: RequestFn; requestMany: (this: ConnLike, subject: string, data?: unknown, opts?: unknown) => Promise<unknown> };
+  prototype: {
+    request: RequestFn;
+    requestMany: (this: ConnLike, subject: string, data?: unknown, opts?: unknown) => Promise<unknown>;
+    publish: PublishFn;
+  };
 }
 /** The nats.js classes every connection of one nats-core copy goes through. */
 export interface NatsClasses {
@@ -137,6 +166,9 @@ interface Trip {
 
 const INSTALLED = Symbol.for("paw.brokerGuard");
 const isTimeout = (e: unknown): boolean => (e as Error | undefined)?.name === "TimeoutError";
+/** A connect that failed for want of the server (refused, reset, unreachable, dial or TLS-handshake timeout — nats.js
+ *  wraps every transport failure as ConnectionError). Auth/permission refusals are the credential's, not the server's. */
+const serverUnreachable = (e: unknown): boolean => ["ConnectionError", "TimeoutError"].includes((e as Error | undefined)?.name ?? "");
 const serverOf = (o: Options): string => [o.servers ?? []].flat().join(",");
 
 /** Wrap one nats-core copy's classes. Idempotent per copy: a second call returns the first guard. */
@@ -154,7 +186,7 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   };
   const who = `pid ${process.pid} (${process.argv.slice(1, 3).map((a) => a.split("/").slice(-2).join("/")).join(" ")})`;
   const requests: Trip = { what: "request", unit: "requests", budget: new WindowBudget(guard.requestsPerMin, now), refused: 0 };
-  const dials: Trip = { what: "dial", unit: "dials", budget: new WindowBudget(guard.dialsPerMin, now), refused: 0 };
+  const dials = { budget: new WindowBudget(guard.dialsPerMin, now), waited: 0 };
   const conns = new WeakMap<Options, ConnState>();
   const servers = new Map<string, ServerState>();
 
@@ -194,8 +226,10 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
       fresh.fails = 0;
       return h;
     } catch (e) {
-      fresh.fails++;
-      fresh.lastFailAt = now();
+      if (serverUnreachable(e)) {
+        fresh.fails++;
+        fresh.lastFailAt = now();
+      }
       throw e;
     }
   };
@@ -207,7 +241,16 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
       if (st.okAt && now() - st.okAt >= STABLE_MS) st.attempts = 0;
       st.attempts++;
     }
-    if (!take(dials, `dialing ${serverOf(this.options)}`)) throw new Error(`paw broker guard: dial refused — ${dials.budget.limit} dials in the last 60s from this process`);
+    const wait = dials.budget.reserve();
+    if (wait > 0) {
+      if (!dials.waited++)
+        log(`paw broker guard: ✕ dial budget spent — ${dials.budget.limit} dials to the broker in the last 60s from ${who}; later dials wait for the window (this one ${Math.round(wait / 1000)}s, dialing ${serverOf(this.options)}). A loop here is hammering the broker; its own log names it`);
+      await new Promise((r) => setTimeout(r, wait));
+      if (this._closed) throw new Error(`paw broker guard: the connection to ${serverOf(this.options)} closed while its dial waited for the dial budget`);
+    } else if (dials.waited) {
+      log(`paw broker guard: ✓ the dial budget clears — ${dials.waited} dials waited for it (${who})`);
+      dials.waited = 0;
+    }
     await dial.call(this, srv);
     if (st) {
       st.okAt = now();
@@ -243,6 +286,16 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   };
 
   const C = nats.NatsConnectionImpl.prototype;
+  /** request/requestMany publish through C.publish: counted once, as the request. */
+  let inAsk = false;
+  const asking = <T>(send: () => T): T => {
+    inAsk = true;
+    try {
+      return send();
+    } finally {
+      inAsk = false;
+    }
+  };
   const request = C.request;
   C.request = function (this: ConnLike, subject: string, data?: unknown, opts?: { timeout?: number }) {
     const timeoutMs = opts?.timeout || 1000;
@@ -256,14 +309,26 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
       if (probe && st) st.probing = false;
       return unsent(timeoutMs, `the request budget (${requests.budget.limit}/min) is spent (${subject})`);
     }
-    const p = request.call(this, subject, data, opts);
+    const p = asking(() => request.call(this, subject, data, opts));
     if (st) p.then(() => answered(st), (e: unknown) => (isTimeout(e) ? timedOut(st, subject, probe) : answered(st)));
     return p;
   };
   const requestMany = C.requestMany;
   C.requestMany = function (this: ConnLike, subject: string, data?: unknown, opts?: unknown) {
     if (!take(requests, `last ${subject}`)) return unsent((opts as { maxWait?: number } | undefined)?.maxWait || 1000, `the request budget (${requests.budget.limit}/min) is spent (${subject})`);
-    return requestMany.call(this, subject, data, opts);
+    return asking(() => requestMany.call(this, subject, data, opts));
+  };
+  const publish = C.publish;
+  C.publish = function (this: ConnLike, subject: string, data?: unknown, opts?: { reply?: string }) {
+    if (inAsk || (!opts?.reply && ANSWER_SUBJECT.test(subject))) return publish.call(this, subject, data, opts);
+    if (opts?.reply) {
+      const st = BROKER_SUBJECT.test(subject) ? conns.get(this.options) : undefined;
+      if (st?.openUntil) return;
+      if (!take(requests, `last ${subject}`)) return;
+      return publish.call(this, subject, data, opts);
+    }
+    if (!take(requests, `last ${subject}`)) throw new Error(`paw broker guard: publish to ${subject} refused — the broker budget (${requests.budget.limit}/min, per process) is spent`);
+    return publish.call(this, subject, data, opts);
   };
 
   host[INSTALLED] = guard;

@@ -35,6 +35,7 @@ import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import { assertCotalPlugin, claudeDirs, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, preparePluginCache } from "./cotal-plugin.ts";
+import { BROKER_GUARD_ENV, DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
 import { collectSandboxSkills, readSandboxSkills, SANDBOX_SKILLS_MOUNT, type SandboxSkillSet, type SkillSelection } from "./sandbox-skills.ts";
 
 /** Where the agent's claude config dir is mounted inside the VM (the image's CLAUDE_CONFIG_DIR). */
@@ -520,6 +521,9 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
   const credsTarget = dirname(creds);
   copyIn("NODE_EXTRA_CA_CERTS", "node-extra-ca.pem");
   copyIn("SSL_CERT_FILE", "ssl-cert.pem");
+  // The broker guard the patched plugin runtime loads: a VM seat talks to the shared remote broker like any other.
+  if (!seatEnv[BROKER_GUARD_ENV]) throw new Error(`paw: the claude launch carries no ${BROKER_GUARD_ENV} — a sandboxed seat would dial the shared broker unguarded`);
+  copyIn(BROKER_GUARD_ENV, "broker-guard.ts");
   const root = seatEnv.COTAL_WORKSPACE_ROOT;
   if (root) {
     const events = join(root, ".cotal", "events");
@@ -541,6 +545,7 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
   const passed = [
     ...Object.keys(seatEnv).filter((k) => k.startsWith("COTAL_") && !HOST_ONLY_COTAL.has(k)),
     ...PASS_ENV.filter((k) => k === "CLAUDE_CODE_OAUTH_TOKEN" || seatEnv[k] !== undefined),
+    ...[BROKER_GUARD_ENV, REQUESTS_ENV, DIALS_ENV].filter((k) => seatEnv[k] !== undefined),
   ];
 
   const name = containerName(o.space, o.name, o.suffix);

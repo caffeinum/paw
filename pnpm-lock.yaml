@@ -6,6 +6,9 @@ settings:
 
 patchedDependencies:
   '@cotal-ai/connector-claude-code@0.192.0': ed97d19811eeea06cb8cf085654580b9ba260acbf36e915890634ee0da556f32
+  '@cotal-ai/connector-codex@0.192.0': 878041db86c19b0cdabfc1fe351699434d0e4285c0980e08e73e4a41e83f934a
+  '@cotal-ai/connector-hermes@0.192.0': 162369c2675df0d98763e013749825d44622b5befe101d706a949b8e590bc1ba
+  '@cotal-ai/connector-opencode@0.192.0': a19260d2b0c6d8ef8680dec0f1ee78bb2fc3c36f9c99e790f942aa973af51596
   '@cotal-ai/manager@0.192.0': f721a9c97dc202b5bafc6cd4b968377c13598d75b64655aada1bb1f8084103d1
   '@nats-io/transport-node@3.4.0': ede15edbd9f8a1316e377cfd578eabd75f247211c205eb756a7d4b6edcb4217e
 
@@ -24,13 +27,13 @@ importers:
         version: 0.192.0(patch_hash=ed97d19811eeea06cb8cf085654580b9ba260acbf36e915890634ee0da556f32)(@cotal-ai/core@0.192.0)
       '@cotal-ai/connector-codex':
         specifier: 0.192.0
-        version: 0.192.0(@cotal-ai/core@0.192.0)
+        version: 0.192.0(patch_hash=878041db86c19b0cdabfc1fe351699434d0e4285c0980e08e73e4a41e83f934a)(@cotal-ai/core@0.192.0)
       '@cotal-ai/connector-hermes':
         specifier: 0.192.0
-        version: 0.192.0(@cotal-ai/core@0.192.0)
+        version: 0.192.0(patch_hash=162369c2675df0d98763e013749825d44622b5befe101d706a949b8e590bc1ba)(@cotal-ai/core@0.192.0)
       '@cotal-ai/connector-opencode':
         specifier: 0.192.0
-        version: 0.192.0(@cotal-ai/core@0.192.0)
+        version: 0.192.0(patch_hash=a19260d2b0c6d8ef8680dec0f1ee78bb2fc3c36f9c99e790f942aa973af51596)(@cotal-ai/core@0.192.0)
       '@cotal-ai/core':
         specifier: 0.192.0
         version: 0.192.0
@@ -756,15 +759,15 @@ snapshots:
     dependencies:
       '@cotal-ai/core': 0.192.0
 
-  '@cotal-ai/connector-codex@0.192.0(@cotal-ai/core@0.192.0)':
+  '@cotal-ai/connector-codex@0.192.0(patch_hash=878041db86c19b0cdabfc1fe351699434d0e4285c0980e08e73e4a41e83f934a)(@cotal-ai/core@0.192.0)':
     dependencies:
       '@cotal-ai/core': 0.192.0
 
-  '@cotal-ai/connector-hermes@0.192.0(@cotal-ai/core@0.192.0)':
+  '@cotal-ai/connector-hermes@0.192.0(patch_hash=162369c2675df0d98763e013749825d44622b5befe101d706a949b8e590bc1ba)(@cotal-ai/core@0.192.0)':
     dependencies:
       '@cotal-ai/core': 0.192.0
 
-  '@cotal-ai/connector-opencode@0.192.0(@cotal-ai/core@0.192.0)':
+  '@cotal-ai/connector-opencode@0.192.0(patch_hash=a19260d2b0c6d8ef8680dec0f1ee78bb2fc3c36f9c99e790f942aa973af51596)(@cotal-ai/core@0.192.0)':
     dependencies:
       '@cotal-ai/core': 0.192.0
 

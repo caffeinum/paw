@@ -18,6 +18,7 @@ import { acpConnector } from "cotal-connector-acp";
 import type { Connector, LaunchOpts, LaunchSpec } from "@cotal-ai/core";
 import { resolveAcpHost } from "./acp-host.ts";
 import { beadsDir } from "./beads-dir.ts";
+import { BROKER_GUARD_IMPORT } from "./broker-guard-seat.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
 import { niced, remoteTlsEnv } from "./connector.ts";
 import { briefWhere } from "./names.ts";
@@ -62,7 +63,8 @@ function tsHostEntry(): string {
  * The seat host. A launch option `host` always wins (the plugin reads it before the persona). Unset, the
  * default is paw's Rust binary. `acpHost: ts` cannot reach the plugin as is (it accepts only an absolute
  * executable, and would refuse "ts"), so paw shadows it with `host = node` and then adds the node host's
- * entry — exactly the spec the plugin builds when no host is set.
+ * entry — exactly the spec the plugin builds when no host is set — behind `--import` of paw's broker guard (the node
+ * host loads @cotal-ai/core unbundled, so the guard goes on that one nats-core copy). The Rust host is its own client.
  */
 function launchOnHost(opts: LaunchOpts): LaunchSpec {
   if (opts.launchOptions?.host !== undefined) return acpConnector.buildLaunch(opts);
@@ -73,7 +75,7 @@ function launchOnHost(opts: LaunchOpts): LaunchSpec {
   if (host.kind === "default") return spec;
   if (spec.command !== process.execPath || (spec.args ?? []).length !== 0)
     throw new Error(`paw: acpHost: ts — the plugin built an unexpected launch (${spec.command} ${JSON.stringify(spec.args)})`);
-  return { ...spec, args: [tsHostEntry()] };
+  return { ...spec, args: ["--import", BROKER_GUARD_IMPORT, tsHostEntry()] };
 }
 
 export const pawAcpConnector: Connector = {

@@ -29,6 +29,7 @@ import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hermesConnector } from "@cotal-ai/connector-hermes";
+import { brokerGuardEnv } from "./broker-guard-seat.ts";
 import { loadAgentFile, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 import { beadsDir } from "./beads-dir.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
@@ -223,6 +224,7 @@ export function hermesLaunch(opts: LaunchOpts, persona: HermesPersona, inner: Co
       TMPDIR: tmp,
       BEADS_DIR: beadsDir(),
       BEADS_ACTOR: opts.name,
+      ...brokerGuardEnv(),
     },
   };
 }

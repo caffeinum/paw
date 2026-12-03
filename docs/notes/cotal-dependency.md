@@ -193,9 +193,14 @@ The team2027 broker (cotal-host on Fly, `up --no-manager`; `cotal-ai@0.100.2` un
 ### Broker guard
 
 2026-12-03, beads-mz792 step 4. `src/broker-guard.ts`, installed on the one nats-core copy of every paw process
-(`src/broker-guard-nats.ts`, imported by bin/cotald.ts and bin/paw.ts before anything dials) and of every host claude
-seat (the connector patch's hook in the bundled nats.js `NatsConnectionImpl.connect`, `PAW_BROKER_GUARD` = the guard's
-path in the seat env, like `PAW_BACKGROUND_PROBE`).
+(`src/broker-guard-nats.ts`, imported by bin/cotald.ts and bin/paw.ts before anything dials) and on the bundled nats.js
+of every seat that carries one: paw's patch hook in `NatsConnectionImpl.connect` of claude's `dist/mcp.cjs`, codex's
+`dist/host.js` + `dist/personal.js`, opencode's `dist/plugin/index.js` (runs inside opencode, bun) and hermes'
+`dist/launch.js` (one patch per package, `pnpm patch`), loading the file `PAW_BROKER_GUARD` names in the seat env
+(`src/broker-guard-seat.ts`: the claude connector, `paw`'s hermes wrapper, and codex/opencode re-registered by
+bin/cotald.ts through `withBrokerGuard`). A sandboxed claude seat gets the guard copied into its `/paw/seat` (ro) and
+`PAW_BROKER_GUARD` + the budget vars passed into the VM (src/sandbox.ts; a launch without it is refused). The acp node
+host (`acpHost: ts`) imports @cotal-ai/core unbundled, so it runs under `node --import src/broker-guard-nats.ts`.
 
 Why: the 2026-12-02 23:20Z–02:29Z team2027 outage was a client-side flood, not the broker (it never restarted, CPU and
 memory fine): ~12 clients/min dropped TCP before their TLS handshake, the mini's manager logged ~40 request timeouts/min,
@@ -212,16 +217,31 @@ What it does, per process:
   that connection's broker requests: nothing is sent, each fails as nats.js's own `TimeoutError` (cause names the
   guard) after its own timeout, so callers pace and classify exactly as on a real timeout; one probe per backoff step;
   any answer or a reconnect releases. A slow peer (a service subject) never holds anything.
-- **hard budget**: ≤6000 requests (`request`/`requestMany`, which carries every JetStream API call and KV op) and ≤30
-  dials in any 60s (`PAW_BROKER_REQUESTS_PER_MIN` / `PAW_BROKER_DIALS_PER_MIN`, anything but a positive integer throws;
-  the manager passes its values to its seats). Past it a request fails as an unsent timeout, a dial fails.
+- **hard budget**: ≤6000 asks in any 60s — `request`/`requestMany` (every JetStream API call and KV op) AND every
+  `publish` that is not an answer (`_INBOX…` replies and `$JS.ACK.` acks are free): cotal 0.192's endpoint layer sends
+  manager control-rail calls, hangwatch probes, the describe loop (re-published every 250ms to its deadline), casts and
+  session-rail frames with `nc.publish` + its own reply subscription; JetStream pulls publish with a reply. Past it a
+  request fails as an unsent timeout, a publish with a reply is not sent (its asker's own wait times out, as on a
+  request), any other publish throws (cotal's call sites settle a sync publish failure as `unavailable`). A request's own
+  publish counts once. While a connection is held, its reply-carrying publishes to broker subjects are not sent either.
+- **dials**: ≤300 in any 60s per process (`PAW_BROKER_DIALS_PER_MIN`), a cap, not a pace — each connection's redials are
+  paced by its own reconnect backoff. Past it a dial WAITS for its slot in the window (queued in order) and never fails:
+  a refused dial would make nats.js drop the server on a first connect or burn `maxReconnectAttempts`, and the mailbox
+  (a watch connection + a stand-in endpoint per sleeper, ~33 in team2027, plus beacon, ledger, relays, one-shot
+  forwards) redials all of them on a start or a blip — 30/min (the first cut) would have left sleepers unwakeable.
+  Both env knobs: anything but a positive integer throws; the manager passes its values to its seats.
+- **per-server fresh-connect backoff** counts only failures that mean the server is unreachable (nats.js
+  `ConnectionError` — refused, reset, TLS — and `TimeoutError`); an auth/permission refusal is that credential's and
+  never slows the process's other connects.
 - Loud: `paw broker guard: ✕ … budget spent …` once per trip and `✓ … clears` after; `⚠ … holding this connection's
   broker requests` once per hold and `✓ … answers again` / `reconnected` after — in manager.log, the mailbox log, the
   CLI's stderr, the seat's MCP log.
 
-Not covered: sandboxed seats (the VM gets only `COTAL_*` + PASS_ENV, so no `PAW_BROKER_GUARD`; their bundled nats.js
-runs cotal's cadences), kit/hermes/acp-host processes (their own clients), and cotal's raw-socket reachability gates
-(`isReachable`/`probeConnect` open a TCP socket before `connect()`, one per paw CLI `ensure()` on a remote space).
+Not covered: kit (Go, its own NATS client — every `agent: kit` seat and `paw hire --agent kit|grok|codex`; needs the
+same backoff + budget in kit itself), the acp Rust host (`cotal-acp-host`, its own client; acp seats are refused under
+0.192 anyway), the hermes gateway's python side (it talks to the guarded launcher, not the broker), and cotal's
+raw-socket reachability gates (`isReachable`/`probeConnect` open a TCP socket before `connect()`, one per paw CLI
+`ensure()` on a remote space).
 Paw's own retry loops moved to the same backoff: stale-forward's tail (2s flat forever → 2s..60s), dm-wait's
 `retryUntil` (1s flat → backoff, bounded by its 20s budget). `check:broker-backoff`: a real manager behind a counting
 proxy on a private nats-server that is SIGSTOPped for 4 min (rate falls off, stays under budget, recovers after
