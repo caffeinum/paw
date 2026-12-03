@@ -43,8 +43,11 @@ export function role(p) {
   const a = p.argv;
   let m;
   if (/^claude\b/.test(a) && /chaos\/stub\/claude\.mjs/.test(a)) return { role: "stub" };
-  if ((m = /\bcotald(?:\.ts|\.js)?\b.*\bsupervise\b.*--space[ =](\S+)/.exec(a))) return { role: "manager", space: m[1] };
-  if ((m = /\bpaw(?:\.ts|\.mjs)?\b\s+mailbox\b.*--space[ =](\S+)/.exec(a))) return { role: "mailbox", space: m[1], home: /--home[ =](\S+)/.exec(a)?.[1] ?? null };
+  // a daemon is a node/tsx/bun process: paw's own `pgrep -f "cotald\.ts supervise --space beta --server|…"` names the
+  // same words and once read as a manager for space "beta(" (CI run 47070884803, B8 + B9 false positives)
+  const runtime = /^(?:\S*\/)?(?:node|tsx|bun)\s/.test(a);
+  if (runtime && (m = /\bcotald(?:\.ts|\.js)?\b.*\bsupervise\b.*--space[ =](\S+)/.exec(a))) return { role: "manager", space: m[1] };
+  if (runtime && (m = /\bpaw(?:\.ts|\.mjs)?\b\s+mailbox\b.*--space[ =](\S+)/.exec(a))) return { role: "mailbox", space: m[1], home: /--home[ =](\S+)/.exec(a)?.[1] ?? null };
   if (/connector-claude-code\/dist\/mcp\.cjs/.test(a)) return { role: "mcp" };
   if ((m = /\/app\/bin\/paw\.mjs\s+(\S+)/.exec(a)) || (m = /\bbin\/paw\.ts\s+(\S+)/.exec(a))) return { role: "cli", verb: m[1] };
   return null;
