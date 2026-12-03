@@ -178,7 +178,9 @@ The team2027 broker (cotal-host on Fly, `up --no-manager`; `cotal-ai@0.100.2` un
 - The 2026-12-02 23:20Z incident's root cause is NOT established by this; manager.log shows the step-4 client flood
   (manager endpoint timeouts), no daemon-cred failure on the mini.
 - **doctor** (remote spaces, never --offline): `broker.renewal` reads `renewal` + `lease.0` with a paw-signed
-  60s cred that may only `STREAM.MSG.GET` those two streams — a holder other than `doctor:*` fails (the squat), no
+  60s cred that may only `STREAM.MSG.GET` those two streams — on a self-renewing broker (record `flyApp`: a
+  `--no-manager` box whose start.sh renews) a holder other than `doctor:*` fails (the squat); elsewhere a manager on the
+  broker's machine owns the renewal and its holder is shown as a fact; no
   `lease.0` fails (daemon down/looping), a daemon up <10 min or not ready warns. `broker.creds` runs the box's read-only
   `cotal doctor auth --json` over `fly ssh` (needs `paw mesh set <s> --fly-app <app>`, else a warn naming it; fly
   missing/not logged in = fail): one line per cred (last re-sign, life left); a 24h cred >15 min past its renewal

@@ -68,23 +68,25 @@ console.log("lease rows");
 const healthyDelivery = { holder: "UDLV", acquiredAt: NOW - 2 * D, since: NOW - 1000, ready: true };
 console.log("broker.renewal verdicts");
 {
-  let v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery });
+  let v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery }, true);
   assert(v.status === "ok" && v.fact === "delivery daemon up 2d, renewal lease free", "a live daemon and a free lease", v);
-  v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery, renewal: { instanceId: "doctor:abc:123", since: NOW - 2000 } });
+  v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery, renewal: { instanceId: "doctor:abc:123", since: NOW - 2000 } }, true);
   assert(v.status === "ok" && v.fact === "delivery daemon up 2d, renewal lease held by the broker renewer", "the broker's own doctor pass may hold it", v);
-  v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery, renewal: { instanceId: "mgr-macbook-1", since: NOW - 2000 } });
+  v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery, renewal: { instanceId: "mgr-macbook-1", since: NOW - 2000 } }, true);
   assert(
     v.status === "fail" && v.fact === "mgr-macbook-1 holds the broker's renewal lease — the broker's own renewer (doctor auth --fix) is refused while it does" && !!v.command,
     "any other holder squats the lease: fail with the command",
     v,
   );
-  v = bc.judgeLeases("t", NOW, {});
+  v = bc.judgeLeases("t", NOW, { delivery: healthyDelivery, renewal: { instanceId: "mgr-mini-1", since: NOW - 2000 } }, false);
+  assert(v.status === "ok" && v.fact === "delivery daemon up 2d, renewal lease held by mgr-mini-1" && v.items!.some((i) => i.startsWith("renewal lease: mgr-mini-1")), "a broker its own machine's manager renews: the holder is a fact, never a squat", v);
+  v = bc.judgeLeases("t", NOW, {}, true);
   assert(v.status === "fail" && v.fact === "no delivery daemon holds the space (lease.0 gone >30s) — the broker's daemon is down or restart-looping", "no delivery lease row fails", v);
-  v = bc.judgeLeases("t", NOW, { delivery: { ...healthyDelivery, acquiredAt: NOW - 3 * 60_000 } });
+  v = bc.judgeLeases("t", NOW, { delivery: { ...healthyDelivery, acquiredAt: NOW - 3 * 60_000 } }, true);
   assert(v.status === "warn" && v.fact === "the delivery daemon restarted 3m ago", "a just-restarted daemon warns", v);
-  v = bc.judgeLeases("t", NOW, { delivery: { ...healthyDelivery, ready: false } });
+  v = bc.judgeLeases("t", NOW, { delivery: { ...healthyDelivery, ready: false } }, true);
   assert(v.status === "warn" && v.fact === "the delivery daemon holds the space but is not ready", "a not-ready daemon warns", v);
-  v = bc.judgeLeases("t", NOW, { renewal: { instanceId: "mgr-x", since: NOW } });
+  v = bc.judgeLeases("t", NOW, { renewal: { instanceId: "mgr-x", since: NOW } }, true);
   assert(v.status === "fail" && v.items!.some((i) => i.includes("mgr-x holds")) && v.fact.startsWith("no delivery daemon"), "two failures: one leads, the other is an item", v);
 }
 

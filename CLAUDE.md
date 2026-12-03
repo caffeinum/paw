@@ -167,7 +167,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   vetted value. Kept out of src/server.ts (manager graph). `cotal web`'s admin-only reads are upstream. → [remote-mesh.md#participant-credentials-142](docs/notes/remote-mesh.md#participant-credentials-142)
 
 - `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
-  holder other than the broker's `doctor:` pass = the squat, no `lease.0` = daemon down) and `broker.creds` (the box's
+  holder other than the broker's `doctor:` pass = the squat only on a self-renewing `flyApp` broker, else a fact, no `lease.0` = daemon down) and `broker.creds` (the box's
   read-only `cotal doctor auth --json` over `fly ssh`, record `flyApp` via `paw mesh set <s> --fly-app`: last re-sign +
   life per cred, overdue/<1h/expired fail). The broker renews its own 24h daemon creds (start.sh `doctor auth --fix`);
   paw patches `@cotal-ai/manager` so a manager whose store lacks delivery creds never takes `renewal` while the daemon

@@ -1525,7 +1525,7 @@ export async function checkBrokerRenewal(ctx: DoctorCtx, s: string, rec: RemoteM
   }
   if (!r.done) return [{ id: "broker.renewal", space: s, status: "fail", fact: `the broker's lease rows are unreadable (no answer in ${capWord(ctx.capMs)})` }];
   const { judgeLeases } = await import("./broker-creds.ts");
-  return [{ id: "broker.renewal", space: s, ...judgeLeases(s, ctx.now, r.value) }];
+  return [{ id: "broker.renewal", space: s, ...judgeLeases(s, ctx.now, r.value, rec.flyApp !== undefined) }];
 }
 
 /** A remote broker's own daemon creds: last re-sign and remaining life, read on the box over `fly ssh`. */

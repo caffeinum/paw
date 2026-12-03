@@ -10,7 +10,8 @@
  *
  * Two reads, both on demand only:
  *  - the mesh KV, with a paw-signed cred that may GET exactly two rows: `renewal` in `cotal_manager_<s>` (who holds
- *    the renewal lease; anything but the broker's own `doctor:` pass there blocks the broker's renewer) and
+ *    the renewal lease; on a self-renewing broker (record `flyApp`) anything but its own `doctor:` pass there blocks
+ *    the broker's renewer, elsewhere the holder is the renewing manager) and
  *    `lease.0` in `cotal_delivery_<s>` (is a delivery daemon live, and since when).
  *  - `cotal doctor auth --json` on the broker box over `fly ssh` (read-only without --fix; a ~100MB node process on
  *    the box, so never from a poll loop): each cred's issue time, renewal point and expiry, and the last renewal pass.
@@ -223,8 +224,12 @@ export function durationText(ms: number): string {
 
 const worst = (a: Status, b: Status): Status => (a === "fail" || b === "fail" ? "fail" : a === "warn" || b === "warn" ? "warn" : "ok");
 
-/** The `broker.renewal` row: who holds the renewal lease, and is a delivery daemon live. */
-export function judgeLeases(space: string, now: number, l: BrokerLeases): Verdict {
+/**
+ * The `broker.renewal` row: who holds the renewal lease, and is a delivery daemon live. `brokerRenewsItself` = the
+ * record names the broker's Fly app (a `--no-manager` cotal-host box whose start.sh renews): only there is a
+ * non-`doctor:` holder a squat. Elsewhere a manager on the broker's machine owns the renewal, and its holder is a fact.
+ */
+export function judgeLeases(space: string, now: number, l: BrokerLeases, brokerRenewsItself: boolean): Verdict {
   const items: string[] = [];
   const problems: Array<{ status: Status; fact: string; command?: string }> = [];
   if (!l.delivery) {
@@ -241,14 +246,14 @@ export function judgeLeases(space: string, now: number, l: BrokerLeases): Verdic
   else {
     const r = l.renewal;
     items.push(`renewal lease: ${r.instanceId} (last written ${durationText(now - r.since)} ago)`);
-    if (!DOCTOR_HOLDER.test(r.instanceId))
+    if (brokerRenewsItself && !DOCTOR_HOLDER.test(r.instanceId))
       problems.push({
         status: "fail",
         fact: `${r.instanceId} holds the broker's renewal lease — the broker's own renewer (doctor auth --fix) is refused while it does`,
         command: `on that machine: upgrade paw (cotal 0.192 manager patch) and \`paw restart --full --space ${space}\`, or stop its manager`,
       });
   }
-  if (!problems.length) return { status: "ok", fact: `delivery daemon up${l.delivery?.acquiredAt !== undefined ? ` ${durationText(now - l.delivery.acquiredAt)}` : ""}, renewal lease ${l.renewal ? "held by the broker renewer" : "free"}`, items };
+  if (!problems.length) return { status: "ok", fact: `delivery daemon up${l.delivery?.acquiredAt !== undefined ? ` ${durationText(now - l.delivery.acquiredAt)}` : ""}, renewal lease ${!l.renewal ? "free" : brokerRenewsItself ? "held by the broker renewer" : `held by ${l.renewal.instanceId}`}`, items };
   const status = problems.reduce<Status>((s, p) => worst(s, p.status), "ok");
   const lead = problems.find((p) => p.status === status)!;
   return { status, fact: lead.fact, items: [...problems.filter((p) => p !== lead).map((p) => p.fact), ...items], ...(lead.command ? { command: lead.command } : {}) };
