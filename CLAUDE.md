@@ -32,27 +32,25 @@ This file is the INDEX. The full design notes, incident narratives and rationale
 - **`ensure()` never switches the manager runtime implicitly** — only `paw runtime <r>` / explicit
   `PAW_RUNTIME` (a switch despawns the whole fleet; 802ad0d).
 
-## cotal 0.110.0 (2026-11-19)
-Pinned **0.110.0** (all `@cotal-ai/*` exact; published 2026-10-27, past the 7-day age gate, so
-pnpm-workspace.yaml carries NO `minimumReleaseAgeExclude`). It is the last cotal before three breaks paw
-can't take yet (0.111 issued-store retention refusal, 0.145 declared-`cotal`-server launch refusal, 0.165
-persona `cwd:` refusal — paw's folder key is now `pawCwd:`, below) — the 0.170 migration is drafted in caffeinum/paw#138 (its notes list what
-0.111–0.170 need). pnpm patches re-keyed every
-bump and REGENERATED for 0.110's dist (stale hunk offsets fail `pnpm install` with ERR_PNPM_PATCH_FAILED):
-the core patch (meta-validator perf + agent/observer/admin/supervisor CONSUMER.DELETE on the
-presence/channels(/membership) KV streams, reversing #691 there, + the presence-rebind consumer delete;
-`check:kv-consumer-perms`, [cotal-dependency.md#kv-watch-consumer-delete-patch](docs/notes/cotal-dependency.md#kv-watch-consumer-delete-patch))
-and the connector's bundled-nats reconnect patch + Stop-hook background report (+ `@nats-io/transport-node@3.4.0`:
-a stale link with a backed-up write buffer never redialed; `check:nats-reconnect`,
-[sandbox.md#mesh-reconnect](docs/notes/sandbox.md#mesh-reconnect)). Since 0.109.14 the claude launch also
-carries `confirmBlockers`, refused without `confirm` like `confirmBefore`/`confirmReady` — headless launches
-drop all four. Since 0.101 a Cotal home reached through a symlink (macOS `/var`, `/tmp`) is refused, so tests realpath their
-temp dirs. Since 0.95 the embedded cotal CLI sends opt-out usage telemetry (`COTAL_TELEMETRY_DISABLED=1`; paw
-leaves it to the operator; since 0.109.4 the opt-out also reaches spawned agents). #1629's self-exec guard is
-unchanged (under `PAW_AUTH=1` cotal's delivery daemon still can't start via cotald). Since 0.84 `pawConnector`
-passes `mcpServersExclusive: true`; a manager SIGTERM spares its agents, so `stopOwnedManager` despawns every
-agent first. → [cotal-dependency.md#cotal-01100](docs/notes/cotal-dependency.md#cotal-01100), older bumps
-(0.100.0, 0.84.0, 0.81.1…) in the same note; [sleep.md](docs/notes/sleep.md)
+## cotal 0.192.0 (2026-12-03)
+Pinned **0.192.0** (all `@cotal-ai/*` exact; `@nats-io/transport-node`/`jetstream` exact 3.4.0, as every 0.192
+package pins). Patches: the core patch is DROPPED (meta Ajv + rebind consumer delete upstream; the KV
+CONSUMER.DELETE grants stay refused upstream but 0.192 intercepts the own-watch delete client-side, #4123 —
+`check:kv-consumer-perms` still asserts the old grants); the connector patch is RE-PORTED to 0.192's one-line
+minified `dist/mcp.cjs` (goodbye-flush bound + PAW_BACKGROUND_PROBE on Stop/StopFailure/interrupt-idle; regenerate
+with `pnpm patch`, never hand-edit); `@nats-io/transport-node@3.4.0` unchanged. API delta: `loadCotalConfig(root,
+isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint.version`, `probeConnect`
+`tls-unsupported`, presence `asleep`, seat process `dist/seat.cjs`, control env `COTAL_CONTROL_KEY`+`_VERSION`
+(`COTAL_CONTROL_TOKEN` refused), control socket only in a private 0700 dir (sandbox: `/tmp/cotal-control/ctl.sock`).
+Open: 0.145's declared-`cotal`-server refusal of every managed claude launch with a cwd (the plugin channel replaces
+the dev flag); 0.111's issued-store retention refusal on `paw`/`team2027` (stop-the-world recreate; the 0.100.2 broker
+can't run it). Persona folder key is `pawCwd:` (0.165 refuses `cwd:`, below). Since 0.109.14 the claude launch carries
+`confirmBlockers`, refused without `confirm` like `confirmBefore`/`confirmReady` — headless launches drop all four.
+Since 0.101 a Cotal home reached through a symlink (macOS `/var`, `/tmp`) is refused, so tests realpath their temp
+dirs. Since 0.95 the embedded cotal CLI sends opt-out usage telemetry (`COTAL_TELEMETRY_DISABLED=1`). Since 0.84
+`pawConnector` passes `mcpServersExclusive: true`; a manager SIGTERM spares its agents, so `stopOwnedManager` despawns
+every agent first. → [cotal-dependency.md#cotal-01920](docs/notes/cotal-dependency.md#cotal-01920), older bumps in the
+same note; [sleep.md](docs/notes/sleep.md)
 
 ## Layout
 Each entry: what it is + the most load-bearing rule. Full notes behind the link.
@@ -511,7 +509,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 | [docs/notes/lifecycle.md](docs/notes/lifecycle.md) | lifecycle.ts, releases, cotal root, node/tsx, manager failures, env hygiene, locks, full Env knobs (cmux socket gate), full Dev |
 | [docs/notes/remote-mesh.md](docs/notes/remote-mesh.md) | remote spaces: records, routing, ensure(), human identity, cotal gaps, e2e |
 | [docs/notes/control-rail.md](docs/notes/control-rail.md) | the manager control rail (src/control.ts) |
-| [docs/notes/cotal-dependency.md](docs/notes/cotal-dependency.md) | cotal 0.110 and every bump back to 0.9; the 0.170 migration's blockers (#138) |
+| [docs/notes/cotal-dependency.md](docs/notes/cotal-dependency.md) | cotal 0.192 and every bump back to 0.9 |
 | [docs/notes/agents.md](docs/notes/agents.md) | connector, cwd, paw claude, foreground, open/attach, waking |
 | [docs/notes/cron.md](docs/notes/cron.md) | paw cron: interface, store, keeper-tick firing, catch-up, tests |
 | [docs/notes/sleep.md](docs/notes/sleep.md) | paw sleep / sleep host |

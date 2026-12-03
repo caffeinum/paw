@@ -2,6 +2,56 @@
 
 Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUDE.md)
 
+## cotal 0.192.0
+
+**Bumped 0.110.0 → 0.192.0 on 2026-12-03** (bead beads-mz792; operator's pick). All ten `@cotal-ai/*` deps exact
+at 0.192.0, plus two new transitive packages (`@cotal-ai/owner-session`, `@cotal-ai/seat`). Published 2026-12-01:
+pnpm 11's own release-age default let it through, so pnpm-workspace.yaml still carries no `minimumReleaseAgeExclude`
+(the operator had approved one for exactly these packages). `@nats-io/transport-node` + `@nats-io/jetstream` are
+now pinned EXACT at 3.4.0 — every 0.192 package pins 3.4.0, and a dedupe to 3.5.0 would silently un-key the patch.
+
+**Patches.**
+- `@cotal-ai/core` — DROPPED whole. The meta-validator Ajv (schema-profile.js `sharedMeta`) and the presence-watch
+  consumer delete on rebind (endpoint-connection.js `retireKvWatch`, #3914) are upstream. The CONSUMER.DELETE grants
+  on KV/CHKV/MEMKV/PKV stay refused upstream (provision-permissions.js, #691), but 0.192 intercepts nats.js's
+  predecessor delete for a connection's OWN watch consumers when its claims lack the grant
+  (`trackRequestDenials`/`ungrantedOwnWatchDelete`, #4123): no request, no broker Publish Violation; the consumer
+  lingers to the 5-minute inactive threshold. `scripts/check-kv-consumer-perms.ts` still asserts the old patched
+  grants and drives raw nats.js `reset()` (bypassing the interception) — it needs a rewrite or retirement.
+- `@cotal-ai/connector-claude-code@0.192.0` — RE-PORTED. 0.192's `dist/mcp.cjs` is minified to one line, so both
+  hunks are whole-line replacements (≈590KB patch; regenerate with `pnpm patch`, the replacements are
+  exact-match-once). (a) the bundled transport's goodbye flush bounded to 1s; (b) PAW_BACKGROUND_PROBE: Stop,
+  StopFailure AND the new interrupt-watch idle path (`endInterruptedTurn`) report `working` + `background: …`
+  through `idleOrBackground`; UserPromptSubmit, a prompt-less PreToolUse turn start and SessionEnd clear it.
+  `structured-host.cjs` bundles the same transport; paw runs no structured seats, so it is left unpatched.
+  In PLUGIN-channel launches (step 2) claude runs the plugin cache's own mcp.cjs, not node_modules', so these hunks
+  reach only node_modules seats (hub, sandbox) — upstream them.
+- `@nats-io/transport-node@3.4.0` — unchanged (3.5.0 skips the flush on stale/internal closes but still awaits an
+  explicit `close()` unbounded).
+
+**API delta paw had to follow.** `loadCotalConfig(root, trusted)` — paw passes `isTrustedProject` from
+`@cotal-ai/workspace`, the manager's own predicate, so the share selection reads what the spawn reads.
+`createManagerInstanceIdentity(root, space, mint)` takes a thunk. `LaunchSpec.control` is a `ControlEndpoint`
+`{path, token, version}`. `probeConnect` adds `tls-unsupported` (a remote space refuses it by name).
+`PresenceStatus` gains `asleep` (+ `sleep: {at}`): who/chat badges and `presenceWord` say it. The seat process is
+`node … dist/seat.cjs` (it loads mcp.cjs in-process): fleet.ts matches both. The control exchange refuses
+`COTAL_CONTROL_TOKEN` — fixtures use `COTAL_CONTROL_KEY` + `COTAL_CONTROL_VERSION=1` and talk through
+`controlCall`; the socket must sit in an existing 0700 dir owned by the user, so a sandboxed seat's socket moved
+from `/tmp/cotal-control.sock` to `/tmp/cotal-control/ctl.sock`, made by the VM command (`SANDBOX_SEAT_SH`) before it
+execs claude.
+
+**Not fixed by the bump (handed on).**
+- `claudeConnector.buildLaunch` with `opts.cwd` (the 0.192 manager always passes it) throws unless
+  `~/.claude.json` or `<cwd>/.mcp.json` declares an MCP server `cotal` (`assertChannelServerDeclared`, 0.145) — the
+  dev-flag `server:cotal` channel. paw never writes that user-scope entry; the plugin-channel launch replaces the
+  dev-flag path. Until then every managed claude spawn is refused LOUDLY by cotal (never a deaf seat).
+- 0.111+ refuses issued-authority stores created without `allow_msg_ttl` (IssuedStoreBeforeRetentionError) — every
+  space a 0.100/0.110 manager ran (`paw`, `team2027`). The remedy (`cotal up --recreate-issued-stores <backup>` with
+  every manager in the space stopped) can't run on the team2027 broker (cotal-ai 0.100.2) and invalidates every
+  live generation. Check read-only first: `nats stream info KV_cotal_issued_<s>`.
+- The team2027 broker stays on cotal-ai 0.100.2 (cotal-host/Dockerfile): 0.192 clients against 0.100.2 delivery
+  daemons are untested; prove it in the gate.
+
 ## cotal 0.110.0
 
 **Bumped 0.100.0 → 0.110.0 on 2026-11-19** (operator's pick). 0.110.0 was published 2026-10-27, past the
