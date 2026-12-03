@@ -176,7 +176,9 @@ const iptablesRun = (step, args) => {
 // sees nothing — its outbound stays DROPped, so its link is as silent as before): a DROP there left toxiproxy's writer
 // to that flow blocked until the kernel's retransmission timeout (~15.5 min), and toxiproxy can't remove a toxic while
 // a link's writer is blocked, so B5's timeout toxic stayed on the broker path for the rest of the run (CI run
-// 47051004056: every beta daemon down from +737s, every behaviour `harness-blind`).
+// 47051004056: every beta daemon down from +737s, every behaviour `harness-blind`). The pinned OUTPUT DROP spares RST
+// segments, or it would swallow REJECT's own RST (it leaves with the pinned source port; CI run 47059538086). A seat
+// sends a RST only when it aborts that socket — it has given the flow up by then, so its view is unchanged.
 function iptables(step) {
   const ip = toxiIp();
   if (!ip) throw new Error("chaos: can't resolve toxiproxy");
@@ -187,7 +189,7 @@ function iptables(step) {
   if (step.op === "drop") {
     const pinned = flowsTo(ip).filter((f) => f.space === "beta" && (step.pin ?? []).includes(f.name));
     for (const f of pinned) {
-      iptablesRun(step, ["-I", "OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(f.sport), "-j", "DROP"]);
+      iptablesRun(step, ["-I", "OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(f.sport), "--tcp-flags", "RST", "NONE", "-j", "DROP"]);
       iptablesRun(step, ["-I", "INPUT", "-p", "tcp", "-s", ip, "--dport", String(f.sport), "-j", "REJECT", "--reject-with", "tcp-reset"]);
     }
     for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-I", chain, dir, addr, "-j", "DROP"]);
