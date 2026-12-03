@@ -41,7 +41,7 @@ const QUIET = `quiet-${process.pid}`;
 const HERE = "aleks-mac-mini";
 const folder = join(home, "work");
 mkdirSync(folder, { recursive: true });
-const persona = (space: string, name: string, extra = "") => writeFileSync(personaFilePath(space, name), `---\nname: ${name}\ncwd: ${folder}\n${extra}---\nbody\n`);
+const persona = (space: string, name: string, extra = "") => writeFileSync(personaFilePath(space, name), `---\nname: ${name}\npawCwd: ${folder}\n${extra}---\nbody\n`);
 writeRemoteMesh({ space: REMOTE, server: "tls://127.0.0.1:14999", root: home, human: HERE, ts: new Date().toISOString() } as never);
 for (const n of ["lizard", "paw", "mcpc", "evals-intern"]) persona(REMOTE, n, `machine: ${HERE}\nhost: mini.local\n`);
 persona(REMOTE, "fly-hello", "machine: aleks-macbook\n");

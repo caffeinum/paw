@@ -267,7 +267,7 @@ export function assertSandboxable(space: string, name: string, configPath: strin
     throw new Error(`paw: "${name}" is headless, which needs the cotal hub's host socket — a sandboxed agent can't reach it; drop one of headless:/sandbox:`);
   assertSandboxSpace(space, name);
   const cwd = readCwd(configPath);
-  if (!cwd) throw new Error(`paw: "${name}" is sandboxed but its persona has no cwd: — the folder is the only thing the VM may change`);
+  if (!cwd) throw new Error(`paw: "${name}" is sandboxed but its persona has no pawCwd: — the folder is the only thing the VM may change`);
   if (!existsSync(cwd)) throw new Error(`paw: "${name}"'s folder ${cwd} does not exist`);
   assertSandboxHomeOwner(space, name);
   return cwd;

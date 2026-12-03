@@ -160,7 +160,7 @@ export const pawConnector: Connector = {
     const tpUrl = sandboxed ? undefined : readTracepaperUrl(opts.space);
     if (tpUrl) {
       const cwd = readCwd(opts.configPath);
-      if (!cwd) throw new Error(`paw: tracepaper direct needs "${opts.name}"'s folder (persona cwd:) to pick its canvas — none in ${opts.configPath}`);
+      if (!cwd) throw new Error(`paw: tracepaper direct needs "${opts.name}"'s folder (persona pawCwd:) to pick its canvas — none in ${opts.configPath}`);
       routeTracepaperDirect(args, tpUrl, cwd);
     }
 

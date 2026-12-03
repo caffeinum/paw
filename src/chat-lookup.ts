@@ -35,7 +35,7 @@ function readJsonObject(path: string): Record<string, unknown> {
 }
 
 /**
- * The folder `name` is registered at in `space`, from the files alone: its persona's `cwd:` — or, in a
+ * The folder `name` is registered at in `space`, from the files alone: its persona's `pawCwd:` — or, in a
  * space whose legacy registry (folders.json / agents.json) has not been migrated yet, that registry.
  * Mirrors addressing.ts `folderForName` without writing anything (the pre-shell must not migrate).
  */

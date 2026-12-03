@@ -36,9 +36,9 @@ const folders = join(home, "folders");
 const persona = (space: string, name: string, fields: Record<string, string>) => {
   const dir = join(home, "spaces", space, "personas");
   mkdirSync(dir, { recursive: true });
-  const folder = fields.cwd ?? join(folders, name);
+  const folder = fields.pawCwd ?? join(folders, name);
   mkdirSync(folder, { recursive: true });
-  const fm = Object.entries({ cwd: folder, ...fields }).map(([k, v]) => `${k}: ${v}`);
+  const fm = Object.entries({ pawCwd: folder, ...fields }).map(([k, v]) => `${k}: ${v}`);
   writeFileSync(join(dir, `${name}.md`), `---\n${fm.join("\n")}\n---\n${name}\n`);
   return folder;
 };
@@ -66,8 +66,8 @@ const hostAgent = persona(SPACE, "host", {});
 const ghostDir = persona(SPACE, "ghost", {});
 rmSync(ghostDir, { recursive: true });
 const shared = join(folders, "shared");
-persona(SPACE, "twin-a", { sandbox: "container", cwd: shared });
-persona(SPACE, "twin-b", { sandbox: "container", cwd: shared });
+persona(SPACE, "twin-a", { sandbox: "container", pawCwd: shared });
+persona(SPACE, "twin-b", { sandbox: "container", pawCwd: shared });
 const otherSpace = persona("test-other", "fly", {});
 
 // 1 + 2: delivery

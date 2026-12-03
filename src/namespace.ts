@@ -59,7 +59,7 @@ export function classify(p: PersonaFact): Where {
 }
 
 /** Pure: a persona counts as an identity when it names a folder or carries the teleport marker
- *  (the origin copy teleport leaves has no `cwd:`). An orphan persona is nobody. */
+ *  (the origin copy teleport leaves has no `pawCwd:`). An orphan persona is nobody. */
 const counts = (p: PersonaFact): boolean => p.cwd !== undefined || p.teleported !== undefined;
 
 const identity = (space: string, p: PersonaFact): Identity => ({

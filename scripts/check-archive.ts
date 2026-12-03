@@ -344,7 +344,7 @@ console.log("5. unarchive");
   ok(!existsSync(wt1) && S.listArchived(space).length === 1, "…and nothing changed (no worktree re-added, still archived)");
   rmSync(personaFilePath(space, "bead-1"));
 
-  setPersonaKeys(space, "thief", { resume: PIN, cwd: squat });
+  setPersonaKeys(space, "thief", { resume: PIN, pawCwd: squat });
   ok((await throwsLike(() => A.runUnarchive(["bead-1", "--space", space], () => {}), /session 1111.* is pinned by thief#archtest/)) === "", "its session pinned by another agent since is refused");
   rmSync(personaFilePath(space, "thief"));
 
@@ -432,7 +432,7 @@ console.log("6. the verb");
 
   ok((await throwsLike(() => A.runArchive(args("bead-1"), deps({}, { restartInFlight: () => true })), /restart is in flight/)) === "", "a restart in flight is refused (it would revive it)");
   ok((await throwsLike(() => A.runArchive(args(), deps({})), /needs an agent outside one/)) === "", "no name outside an agent fails loud");
-  setPersonaKeys(space, "away", { cwd: otherFolder, "paw-extra": "true", teleported: "ssh:mini" });
+  setPersonaKeys(space, "away", { pawCwd: otherFolder, "paw-extra": "true", teleported: "ssh:mini" });
   const before = readFileSync(personaFilePath(space, "away"), "utf8");
   ok((await throwsLike(() => A.runArchive(args("away"), deps({})), /frozen copy; archive it there/)) === "" && readFileSync(personaFilePath(space, "away"), "utf8") === before, "a teleported record is refused, untouched (assertMutableByName)");
   mkdirSync(join(process.env.PAW_HOME!, "global"), { recursive: true });

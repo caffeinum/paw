@@ -319,7 +319,7 @@ paw mcp rm <name> --to <agent>[#space]
 ### tracepaper direct (2026-10-05)
 `src/tracepaper-direct.ts`: when `$PAW_HOME/spaces/<s>/tracepaper-url` holds tracepaper's MCP url (e.g.
 `http://127.0.0.1:4321/mcp`), the connector rewrites each launch's `tracepaper` entry from the per-agent
-stdio bridge (~17MB each) to `{type:"http", url, headers:{x-tracepaper-cwd:<persona cwd>}}` — the server
+stdio bridge (~17MB each) to `{type:"http", url, headers:{x-tracepaper-cwd:<persona pawCwd>}}` — the server
 (≥0.10.3) picks the canvas from the folder. Cutover order: (1) a KeepAlive `tracepaper serve` ≥0.10.3 owns
 the port, (2) stop the agent-hosted 0.10.0 server, (3) write the url file, (4) restart agents. Out of order,
 an old server ignores the header and frames land on "default". `rm` the file to go back to bridges.

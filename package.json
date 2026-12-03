@@ -75,6 +75,7 @@
     "check:trust": "node scripts/check-trust.ts",
     "check:kit": "node scripts/check-kit.ts",
     "check:personality": "node scripts/check-personality.ts",
+    "check:persona-cwd": "node scripts/check-persona-cwd.ts",
     "check:stale-forward": "node scripts/check-stale-forward.ts",
     "check:hermes": "node scripts/check-hermes.ts",
     "check:presence-latch": "node scripts/check-presence-latch.ts",

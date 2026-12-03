@@ -36,7 +36,7 @@ This file is the INDEX. The full design notes, incident narratives and rationale
 Pinned **0.110.0** (all `@cotal-ai/*` exact; published 2026-10-27, past the 7-day age gate, so
 pnpm-workspace.yaml carries NO `minimumReleaseAgeExclude`). It is the last cotal before three breaks paw
 can't take yet (0.111 issued-store retention refusal, 0.145 declared-`cotal`-server launch refusal, 0.165
-persona `cwd:` refusal) — the 0.170 migration is drafted in caffeinum/paw#138 (its notes list what
+persona `cwd:` refusal — paw's folder key is now `pawCwd:`, below) — the 0.170 migration is drafted in caffeinum/paw#138 (its notes list what
 0.111–0.170 need). pnpm patches re-keyed every
 bump and REGENERATED for 0.110's dist (stale hunk offsets fail `pnpm install` with ERR_PNPM_PATCH_FAILED):
 the core patch (meta-validator perf + agent/observer/admin/supervisor CONSUMER.DELETE on the
@@ -221,7 +221,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   Secret handoff FROM a VM (`src/handoff-relay.ts`, in the mailbox): `handoff --to` in a VM drops a request in its own
   folder's `.handoff/.outbox/`; the mailbox resolves the recipient on the host, stores it 0600, answers with a receipt;
   value never on the mesh or in logs. `check:handoff-relay`. → [sandbox.md#handoff](docs/notes/sandbox.md#handoff)
-- `src/session.ts` — `readResumeId`, `transcriptExists`; leaf module. → [agents.md#srcsessionts](docs/notes/agents.md#srcsessionts)
+- `src/session.ts` — `readResumeId`, `transcriptExists`, `readCwd`; leaf module. → [agents.md#srcsessionts](docs/notes/agents.md#srcsessionts)
+- `src/persona-cwd.ts` — the persona folder key is `pawCwd:` (cotal 0.192 refuses `cwd:`; a flat scalar stays in
+  `AgentDef.meta`). bin/paw.ts and cotald `supervise` rewrite every legacy `cwd:` under `$PAW_HOME/spaces/*` (live, archived,
+  replaced-by-teleport, moved-to-*) at start, before any persona is read: key name only, idempotent; both keys with two
+  folders → refused, naming every such file; a later `cwd:` makes `readCwd` throw. NO reverse rewrite: a pre-`pawCwd:` paw
+  sees migrated personas as orphans. `check:persona-cwd`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)
 - **Two-writer guard** — never start an agent whose pinned session a standalone claude holds. → [agents.md#two-writer-guard](docs/notes/agents.md#two-writer-guard)
 - `src/open.ts` — `paw open`/`paw attach`: runtime-aware; tmux → real window, cmux → names the tab, pty
   → cotal's own grant-based `attach` subprocess (remote space: cwd = record root, `--server`, NO
@@ -238,7 +243,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   CLAUDE.md; logins never copied; refuses on any blocker; persona `teleported:` makes every wake path refuse;
   failed start there restarts it here. Folder there: `<PAW_HOME>/agents/<name>` (no repo) or the paw clone
   `<PAW_HOME>/repos/<owner>/<repo>` (+ branch worktree); sessions move to its slug, `cwd` rewritten.
-  Target paw must answer `paw __teleport probe` = `paw-teleport 2`. `--beads` moves its ASSIGNED open beads (bd export→import, ids kept,
+  Target paw must answer `paw __teleport probe` = `paw-teleport 3` (3 = persona `pawCwd:`). `--beads` moves its ASSIGNED open beads (bd export→import, ids kept,
   collisions refused), source copies closed "teleported to <where>" only after the cutover. Memory comes from
   Claude Code's real key (canonical git root — worktrees share it) + its sessions'/worktrees' dirs, merged, clashes
   block. `--folder` moves a non-git cwd's tree (modes kept); `--env` (opt-in) its named secrets; missing commands/
@@ -283,7 +288,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `renaming.json` marks it mid-rename);
   grok = kit `grok-4.7`, codex = kit provider codex (kit's default model). `check:hire`. → [cli.md#paw-hire](docs/notes/cli.md#paw-hire)
 - `src/move.ts` — `paw move <a>#<from> --to-space <to> [--as <n>]`: another space, SAME machine — persona, kit dir, restart/unstick state, paw-owned hermes profile; source copies kept in `spaces/<from>/moved-to-<to>/`; session + beads stay (`--as` reassigns open beads); wake-gate consent, rollback on failure. → [addressing.md#paw-move](docs/notes/addressing.md#paw-move)
-- `src/relocate.ts` — `paw relocate <a>[#<s>] <new-folder> [--all]`: its folder moved (or paw `rename(2)`s it, same fs only); re-points persona `cwd:` + legacy registry, COPIES the session chain (cwd rewritten) + memory (git-root key) to the new slug — originals kept, a differing file blocks; other agents under the folder need `--all`; live = consent, stop → start resumes; self-relocate hands off to a detached child (lifecycle `spawnDetachedHandoff`, shared with self-adopt); `--archive-old` sets a clashing old folder aside; a defaulted space yields to the one space holding the agent. → [addressing.md#paw-relocate](docs/notes/addressing.md#paw-relocate)
+- `src/relocate.ts` — `paw relocate <a>[#<s>] <new-folder> [--all]`: its folder moved (or paw `rename(2)`s it, same fs only); re-points persona `pawCwd:` + legacy registry, COPIES the session chain (cwd rewritten) + memory (git-root key) to the new slug — originals kept, a differing file blocks; other agents under the folder need `--all`; live = consent, stop → start resumes; self-relocate hands off to a detached child (lifecycle `spawnDetachedHandoff`, shared with self-adopt); `--archive-old` sets a clashing old folder aside; a defaulted space yields to the one space holding the agent. → [addressing.md#paw-relocate](docs/notes/addressing.md#paw-relocate)
 - `src/rm.ts` — forget an agent; transcript always kept. → [addressing.md#paw-rm](docs/notes/addressing.md#paw-rm)
 - `src/archive.ts` (+ `archive-store.ts`, `archive-worktree.ts`) — `paw archive [<name>]` / `--list` / `paw unarchive <name>`: retire a
   done agent; no name inside an agent = itself via a detached child keyed `archive.<name>` that waits (≤30m, never mid-turn) for the

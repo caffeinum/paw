@@ -39,6 +39,7 @@ import {
   transcriptPath,
   transcriptRoots,
 } from "./session.ts";
+import { PERSONA_CWD_KEY } from "./persona-cwd.ts";
 
 export const WHAT = ["session", "repo", "folder", "skills", "memory", "claude-md", "beads", "env"] as const;
 export type What = (typeof WHAT)[number];
@@ -593,7 +594,7 @@ export function buildManifest(o: { space: string; name: string; personaFile: str
   const { space, name, personaFile, what } = o;
   if (!existsSync(personaFile)) throw new Error(`paw: no agent "${name}" in space "${space}" (no persona at ${personaFile})`);
   const cwd = readCwd(personaFile);
-  if (!cwd) throw new Error(`paw: "${name}" has no folder (\`cwd:\` in ${personaFile}) — an orphan persona has nothing to run in`);
+  if (!cwd) throw new Error(`paw: "${name}" has no folder (\`pawCwd:\` in ${personaFile}) — an orphan persona has nothing to run in`);
   const agentType = readAgentType(personaFile);
   const agent = isClaudeHarness(agentType) ? "claude" : agentType!;
   if (!(TELEPORT_AGENTS as readonly string[]).includes(agent))
@@ -876,7 +877,7 @@ export function replacementOf(m: Pick<Manifest, "name" | "space">, d: DestFacts,
   const scalar = (k: string) =>
     fm.split("\n").find((l) => l.trimStart().startsWith(`${k}:`))?.split(":").slice(1).join(":").trim().replace(/^["']|["']$/g, "") || undefined;
   const pin = scalar("resume");
-  const cwd = scalar("cwd");
+  const cwd = scalar(PERSONA_CWD_KEY);
   return {
     persona: join(d.pawHome, "spaces", m.space, "personas", `${m.name}.md`),
     backup: replacedPersonaPath(d.pawHome, m.space, m.name, stamp),
@@ -907,7 +908,7 @@ export function teleportBlockers(m: Manifest, c: PlanCtx): string[] {
   const there = d.label;
   if (!d.paw) out.push(`${there} has no \`paw\` on PATH — install paw there first`);
   else if (!d.teleportSupport)
-    out.push(`${there}'s paw predates this \`paw teleport\` (paw-teleport 2) — it would not honour the marker, take a moved folder, or serve --back; update paw there (agents-host: redeploy)`);
+    out.push(`${there}'s paw predates this \`paw teleport\` (paw-teleport 3) — it would not honour the marker, take a moved folder, read a \`pawCwd:\` persona, or serve --back; update paw there (agents-host: redeploy)`);
   if (!d.spaceRecord && !c.back)
     out.push(`${there}'s paw does not join space "${m.space}" (no ${d.pawHome}/spaces/${m.space}/remote-mesh.json) — \`paw mesh add ${m.space} --server … --root …\` there`);
   if (destHasOwnAgent(d) && !c.force)
@@ -1035,7 +1036,7 @@ export function replacePlanLines(r: Replacement, there: string, name: string): s
     `  replace    --force: ${there}'s own "${name}" (${r.agent}, not a teleported copy) is replaced:`,
     `             persona  ${r.persona} → moved to ${r.backup} (never deleted)`,
     `             session  ${r.pin ? `resume: ${r.pin} — its transcript stays where it is there` : "(no resume: pin)"}`,
-    `             folder   ${r.cwd ?? "(no cwd:)"}`,
+    `             folder   ${r.cwd ?? "(no pawCwd:)"}`,
     `             live     ${live}`,
   ];
 }

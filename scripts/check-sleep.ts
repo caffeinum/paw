@@ -239,7 +239,7 @@ ok("B an agent with no sleep record keeps the immediate zombie restart", calls[0
 // B: `paw sleep` proves the seat is gone before it records the agent asleep.
 const { seatLingers, sleepAgent } = await import("../src/sleep.ts");
 ensurePersonaFile("s", "z");
-setPersonaKeys("s", "z", { cwd: "/x" });
+setPersonaKeys("s", "z", { pawCwd: "/x" });
 const sleepCtl = (stays: boolean) => {
   let gone = false;
   return {
@@ -337,7 +337,7 @@ const mkAgent = (space: string, name: string, keys: Record<string, string>) => {
   const folder = mkdtempSync(join(tmpdir(), `pawsleep-${name}-`));
   setFolderName(space, folder, name);
   ensurePersonaFile(space, name);
-  setPersonaKeys(space, name, { cwd: folder, resume: `PIN-${name}`, ...keys });
+  setPersonaKeys(space, name, { pawCwd: folder, resume: `PIN-${name}`, ...keys });
   return folder;
 };
 mkAgent("sb", "vm1", { hibernate: "60m", sandbox: "container" });
@@ -596,7 +596,7 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   const SL = await import("../src/sleep.ts");
   const { personaFilePath: pfp } = await import("../src/addressing.ts");
   mkdirSync(join(pfp(sp, "vercel"), ".."), { recursive: true });
-  writeFileSync(pfp(sp, "vercel"), "---\ncwd: /v\n---\n");
+  writeFileSync(pfp(sp, "vercel"), "---\npawCwd: /v\n---\n");
   SS.writeWakingRecord(sp, { name: "vercel", folder: "/v", since: 1, cursorSeq: 5601, reason: "idle", forwarded: [5610] });
   let psCalls = 0;
   const vCtl = {

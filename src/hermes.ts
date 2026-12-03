@@ -34,6 +34,7 @@ import { beadsDir } from "./beads-dir.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
 import { hermesHomeFor, hermesProfileId, hermesRoot, hermesVenv } from "./hermes-profile.ts";
 import { briefWhere } from "./names.ts";
+import { readCwd } from "./session.ts";
 import { voiceLineFor } from "./personality.ts";
 
 export { HERMES_AGENT } from "./hermes-profile.ts";
@@ -61,7 +62,7 @@ export function readHermesPersona(configPath: string | undefined, space: string,
   const meta = def.meta ?? {};
   const adopted = meta.hermesHome?.trim();
   const body = def.persona?.trim() ?? "";
-  const cwd = meta.cwd?.trim() || undefined;
+  const cwd = readCwd(configPath);
   if (adopted) {
     if (!isAbsolute(adopted)) throw new Error(`paw: hermesHome: in ${configPath} is "${adopted}" — it must be an absolute path to a Hermes profile`);
     for (const k of ["provider", "baseUrl"] as const) {

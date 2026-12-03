@@ -22,8 +22,8 @@ OPT-IN: `--all`, `--no-<one>` and the checklist's preselection leave it out (`--
   beside it, `<clone>.worktrees/<repo>-<branch slug>` (the layout `github.com/…/tree/<branch>` addressing
   makes, src/address.ts). A branch already checked out in a third worktree blocks.
 - `<PAW_HOME>/agents` and `<PAW_HOME>/repos` are paw-managed (src/cwd.ts): allowed under any PAW_ROOT.
-- `--back` returns it to the folder it left from (this machine's persona keeps `cwd:` while marked).
-- The persona's `cwd:` on the destination names the new folder. Session and memory files move into THAT
+- `--back` returns it to the folder it left from (this machine's persona keeps `pawCwd:` while marked).
+- The persona's `pawCwd:` on the destination names the new folder. Session and memory files move into THAT
   folder's project dir (`.claude/projects/<slug of the new path>/`, kit's store likewise), and the `cwd`
   field of every moved transcript line is rewritten (`rewriteCwdText`: the field only, `from` or a folder
   under it; message text, a sibling prefix and other paths are untouched; idempotent), on the destination
@@ -203,7 +203,7 @@ or stale repo all still block. `--back --force` is refused.
 1. Preflight — source: persona, folder, harness (claude/kit/acp), not foreground, not already teleported,
    the space is a REMOTE mesh (an agent on the local `paw` space is refused: only this Mac serves it), not
    running on a third machine (roster + this machine's manager ps). Target (its HOME/PAW_HOME first, which
-   fix the folder; then one probe script): paw on PATH, `paw __teleport probe` answers `paw-teleport 2`
+   fix the folder; then one probe script): paw on PATH, `paw __teleport probe` answers `paw-teleport 3` (3 = persona `pawCwd:`; a v2 paw there reads `cwd:`)
    (its paw honours the marker, takes a moved folder and serves `--back`), a
    record for the space, no different agent of that name, logins, fly root-fs (see below), the repo's
    clone/worktree state there and the agents in it, CLAUDE.md/skill hashes, free disk.

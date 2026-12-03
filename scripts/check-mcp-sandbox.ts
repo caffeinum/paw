@@ -50,7 +50,7 @@ function persona(space: string, name: string, cwd: string, sandboxed: boolean): 
   const dir = join(process.env.PAW_HOME!, "spaces", space, "personas");
   mkdirSync(dir, { recursive: true });
   mkdirSync(cwd, { recursive: true });
-  writeFileSync(join(dir, `${name}.md`), `---\nname: ${name}\ncwd: ${cwd}\n${sandboxed ? "sandbox: container\n" : ""}---\n`);
+  writeFileSync(join(dir, `${name}.md`), `---\nname: ${name}\npawCwd: ${cwd}\n${sandboxed ? "sandbox: container\n" : ""}---\n`);
 }
 const folder = join(home, "work", "neon");
 persona(SPACE, "neon", folder, true);

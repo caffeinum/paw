@@ -5,10 +5,11 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { isKeyLine, LEGACY_CWD_KEY, PERSONA_CWD_KEY } from "./persona-cwd.ts";
 
 /**
  * The raw value of one frontmatter `key:` line in an agent file, or undefined when the key (or the
- * frontmatter) is absent. The persona is paw's whole per-agent record — name, folder (`cwd:`), pin,
+ * frontmatter) is absent. The persona is paw's whole per-agent record — name, folder (`pawCwd:`), pin,
  * harness, flags — so every reader goes through this one parse. Throws if the file is unreadable.
  */
 export function personaValue(configPath: string, key: string): string | undefined {
@@ -202,9 +203,17 @@ export function readModel(configPath: string | undefined): string | undefined {
   return scalar(configPath, "model");
 }
 
-/** The folder a registered agent runs in (`cwd:`) — undefined for an orphaned persona (no folder). */
+/** The folder a registered agent runs in (`pawCwd:`) — undefined for an orphaned persona (no folder).
+ *  A legacy `cwd:` line left after the startup migration (src/persona-cwd.ts) is an older paw's write:
+ *  refused, never read as the folder nor ignored. */
 export function readCwd(configPath: string | undefined): string | undefined {
-  return scalar(configPath, "cwd");
+  if (configPath && existsSync(resolve(configPath)) && frontmatterLines(resolve(configPath))?.some((l) => isKeyLine(l, LEGACY_CWD_KEY))) {
+    throw new Error(
+      `paw: ${configPath} still has a \`${LEGACY_CWD_KEY}:\` line — cotal 0.192 refuses it and paw now keeps the folder in \`${PERSONA_CWD_KEY}:\`. ` +
+        "An older paw wrote it after this one migrated; any paw command from the current release rewrites it (and names the file if it also has a different pawCwd:)",
+    );
+  }
+  return scalar(configPath, PERSONA_CWD_KEY);
 }
 /** Claude Code's own transcript store: `~/.claude/projects/<slug of cwd>/<id>.jsonl`. */
 export function claudeProjectsRoot(): string {

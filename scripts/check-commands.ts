@@ -90,9 +90,9 @@ assert(throws(() => resolveStopName(space, "no/such/path")), "resolveStopName: a
 // A folder whose only agent is an EXTRA (a worktree opened with --name) resolves to that extra; two
 // extras and no default fail loud naming both, never a guess.
 const extraDir = realpathSync(mkdtempSync(join(tmpdir(), "paw-commands-extra-")));
-setPersonaKeys(space, "solo-extra", { cwd: extraDir, "paw-extra": "true" });
+setPersonaKeys(space, "solo-extra", { pawCwd: extraDir, "paw-extra": "true" });
 assert(resolveStopName(space, extraDir) === "solo-extra", "resolveStopName: a folder whose one agent is an extra resolves to it");
-setPersonaKeys(space, "second-extra", { cwd: extraDir, "paw-extra": "true" });
+setPersonaKeys(space, "second-extra", { pawCwd: extraDir, "paw-extra": "true" });
 let twoExtras = "";
 try { resolveStopName(space, extraDir); } catch (e) { twoExtras = (e as Error).message; }
 assert(/2 agents and no default/.test(twoExtras) && twoExtras.includes("@solo-extra") && twoExtras.includes("@second-extra"), `resolveStopName: two extras and no default throw naming both (got: ${twoExtras})`);

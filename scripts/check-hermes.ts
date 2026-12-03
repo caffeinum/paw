@@ -61,7 +61,7 @@ ok("paw's profile lives under $PAW_HOME/hermes/profiles", hermesHomeFor(undefine
 ok("hermesHome: in the persona wins", hermesHomeFor(persona("agent: hermes\nhermesHome: /x/profiles/mesh"), "paw", "hermes") === "/x/profiles/mesh");
 
 // ── readHermesPersona ─────────────────────────────────────────────────────────────────────────
-const full = persona("agent: hermes\nprovider: xai-oauth\nmodel: grok-4.7\ncwd: /w");
+const full = persona("agent: hermes\nprovider: xai-oauth\nmodel: grok-4.7\npawCwd: /w");
 const p = readHermesPersona(full, "s1", "herm");
 ok("persona: owned profile, provider, body, cwd", p.owned && p.provider === "xai-oauth" && p.body === "You watch the deploys." && p.cwd === "/w" && p.home === join(hermesRoot(), "profiles", "s1-herm"), JSON.stringify(p));
 ok("persona without provider throws", throws(() => readHermesPersona(persona("agent: hermes\nmodel: m"), "s1", "herm"), /no `provider:`/));

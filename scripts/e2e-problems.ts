@@ -43,7 +43,7 @@ try {
   mkdirSync(personas, { recursive: true });
   for (const n of ["ghost1", "ghost2", "sleeper", "corrupt"]) {
     mkdirSync(join(home, "w", n), { recursive: true });
-    writeFileSync(join(personas, `${n}.md`), `---\nname: ${n}\ncwd: ${join(home, "w", n)}\n---\n`);
+    writeFileSync(join(personas, `${n}.md`), `---\nname: ${n}\npawCwd: ${join(home, "w", n)}\n---\n`);
   }
   rmSync(join(home, "w", "ghost2"), { recursive: true });
   writeFileSync(join(home, "spaces", space, "live.json"), JSON.stringify({ space, bootAt: 0, at: new Date().toISOString(), names: ["ghost1", "ghost2"] }));

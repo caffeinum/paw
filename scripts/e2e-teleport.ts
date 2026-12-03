@@ -238,7 +238,7 @@ try {
     [
       "---",
       "name: tele",
-      `cwd: ${repo}`,
+      `pawCwd: ${repo}`,
       "agent: acp",
       `acpCommand: '["/usr/bin/env","node","${agentBin}/fake-acp-agent.mjs"]'`,
       "acpHost: ts",
@@ -283,7 +283,7 @@ try {
   writeFileSync(join(work, "bin", "ssh"), `#!/bin/sh\nexec /usr/bin/ssh -F ${join(work, "ssh_config")} "$@"\n`);
   chmodSync(join(work, "bin", "ssh"), 0o755);
   const hello = run("ssh", ["-o", "BatchMode=yes", host, "paw __teleport probe"], base);
-  ok("ssh reaches the target's paw", /paw-teleport 2/.test(hello.stdout), tail(out(hello), 3));
+  ok("ssh reaches the target's paw", /paw-teleport 3/.test(hello.stdout), tail(out(hello), 3));
 
   // ── 1. the agent runs here; a dry run ────────────────────────────────────────────────────────────
   const start = paw(["start", "tele", "--space", R]);
@@ -302,7 +302,7 @@ try {
   ok(`teleport succeeds (${Math.round((Date.now() - t0) / 1000)}s)`, tele.status === 0 && /✓ teleported tele: this machine → ssh:/.test(out(tele)));
   ok("the repo lands in the target's paw clone (repos/e2e/repo, not the source path), same branch + HEAD (the unpushed commit came as a bundle)", there(`git -C ${repoThere} rev-parse HEAD`).stdout.trim() === head && there(`git -C ${repoThere} symbolic-ref --short HEAD`).stdout.trim() === "main");
   ok("…clean, tracking origin/main", there(`git -C ${repoThere} status --porcelain`).stdout.trim() === "" && there(`git -C ${repoThere} rev-parse --abbrev-ref main@{upstream}`).stdout.trim() === "origin/main");
-  ok("the persona there points at the paw clone", new RegExp(`^cwd: ${repoThere}$`, "m").test(remotePersona()));
+  ok("the persona there points at the paw clone", new RegExp(`^pawCwd: ${repoThere}$`, "m").test(remotePersona()));
   ok("memory (in the clone's project dir), skill and CLAUDE.md landed under the target's HOME", /e2e memory/.test(thereText(`/root/.claude/projects/${slugOf(repoThere)}/memory/MEMORY.md`)) && /hello/.test(thereText("/root/.claude/skills/e2e-skill/SKILL.md")) && /e2e global/.test(thereText("/root/.claude/CLAUDE.md")));
   ok("the persona there carries no teleport marker", /^agent: acp$/m.test(remotePersona()) && !/teleported/.test(remotePersona()));
   ok("this persona is marked teleported (where, when, what)", new RegExp(`^teleported: ssh:${host}$`, "m").test(persona()) && /^teleportedAt: \d{4}-/m.test(persona()) && /^teleportedWhat: repo,skills,memory,claude-md$/m.test(persona()));
@@ -335,7 +335,7 @@ try {
   console.log(`    ${out(back).trim().split("\n").join("\n    ")}`);
   ok("--back succeeds", back.status === 0 && /✓ teleported tele: ssh:.* → this machine/.test(out(back)));
   ok("it runs here again", whereHere() === "here", whereHere());
-  ok("this persona lost the marker and is back in its own folder", !/teleported/.test(persona()) && /^agent: acp$/m.test(persona()) && new RegExp(`^cwd: ${repo}$`, "m").test(persona()));
+  ok("this persona lost the marker and is back in its own folder", !/teleported/.test(persona()) && /^agent: acp$/m.test(persona()) && new RegExp(`^pawCwd: ${repo}$`, "m").test(persona()));
   ok("the target's copy is marked teleported: origin", /^teleported: origin$/m.test(remotePersona()));
   const startThere = there(`paw start tele --space ${R}`);
   ok("the target's own paw start refuses its copy", /skipped:.*tele \(paw: "tele" was teleported back to the machine it came from/.test(out(startThere)), tail(out(startThere), 2));
@@ -358,7 +358,7 @@ try {
   mkdirSync(join(home, ".claude", "projects", slugOf(big), "memory"), { recursive: true });
   writeFileSync(join(home, ".claude", "projects", slugOf(big), "memory", "MEMORY.md"), "- tele2 memory\n");
   const p2 = join(pawHome, "spaces", R, "personas", "tele2.md");
-  writeFileSync(p2, readFileSync(personaPath, "utf8").replace(/^name: tele$/m, "name: tele2").replace(/^cwd: .*$/m, `cwd: ${big}`).replace("You are tele,", "You are tele2,"));
+  writeFileSync(p2, readFileSync(personaPath, "utf8").replace(/^name: tele$/m, "name: tele2").replace(/^pawCwd: .*$/m, `pawCwd: ${big}`).replace("You are tele,", "You are tele2,"));
   const persona2 = () => readFileSync(p2, "utf8");
   const remote2 = () => thereText(`/root/.paw/spaces/${R}/personas/tele2.md`);
   const agentsThere = "/root/.paw/agents/tele2";
@@ -372,9 +372,9 @@ try {
   console.log(`    ${out(tele2).trim().split("\n").join("\n    ")}`);
   ok("no-repo teleport succeeds", tele2.status === 0 && /✓ teleported tele2/.test(out(tele2)));
   ok("the agents folder exists there, and nothing of the source folder came along", there(`test -d ${agentsThere} && ! test -e ${agentsThere}/data.bin`).status === 0);
-  ok("the persona there points at it", new RegExp(`^cwd: ${agentsThere}$`, "m").test(remote2()));
+  ok("the persona there points at it", new RegExp(`^pawCwd: ${agentsThere}$`, "m").test(remote2()));
   ok("memory is in its project dir there (not the source slug)", /tele2 memory/.test(thereText(`/root/.claude/projects/${slugOf(agentsThere)}/memory/MEMORY.md`)) && there(`test -e /root/.claude/projects/${slugOf(big)}`).status !== 0);
-  ok("this persona keeps its own folder, marked", new RegExp(`^cwd: ${big}$`, "m").test(persona2()) && /^teleported: ssh:/m.test(persona2()));
+  ok("this persona keeps its own folder, marked", new RegExp(`^pawCwd: ${big}$`, "m").test(persona2()) && /^teleported: ssh:/m.test(persona2()));
   const st2 = there(`paw status --space ${R} --json`);
   ok("the target runs it (paw-managed folder, under any PAW_ROOT)", (() => {
     try {
@@ -385,7 +385,7 @@ try {
   })());
   const back2 = paw(["teleport", "tele2", "--back", "--yes", "--space", R]);
   console.log(`    ${out(back2).trim().split("\n").join("\n    ")}`);
-  ok("no-repo --back succeeds, back in the folder it left from", back2.status === 0 && new RegExp(`^cwd: ${big}$`, "m").test(persona2()) && !/teleported/.test(persona2()));
+  ok("no-repo --back succeeds, back in the folder it left from", back2.status === 0 && new RegExp(`^pawCwd: ${big}$`, "m").test(persona2()) && !/teleported/.test(persona2()));
   ok("…its memory back in the original project dir", /tele2 memory/.test(readFileSync(join(home, ".claude", "projects", slugOf(big), "memory", "MEMORY.md"), "utf8")) && !existsSync(join(home, ".claude", "projects", slugOf(agentsThere))));
   ok("the folder it left is untouched", readFileSync(join(big, "data.bin"), "utf8") === "stays here\n");
   paw(["stop", "tele2", "--space", R]);
@@ -405,7 +405,7 @@ try {
   writeFileSync(join(pd, `${Q}.jsonl`), jl({ type: "user", sessionId: Q, cwd: t27, message: { role: "user", content: "go on" } }) + jl({ type: "assistant", sessionId: Q, cwd: `${t27}/evals`, message: { role: "assistant", content: "ok" } }));
   writeFileSync(join(pd, Q, "subagents", "agent-1.jsonl"), jl({ type: "user", sessionId: Q, cwd: t27 }));
   writeFileSync(join(pd, "memory", "MEMORY.md"), "- intern memory\n");
-  writeFileSync(join(pawHome, "spaces", R, "personas", "intern.md"), ["---", "name: intern", `cwd: ${t27}`, `resume: ${Q}`, "subscribe: [general]", 'allowSubscribe: [">"]', 'allowPublish: [">"]', "---", "You are intern.", ""].join("\n"));
+  writeFileSync(join(pawHome, "spaces", R, "personas", "intern.md"), ["---", "name: intern", `pawCwd: ${t27}`, `resume: ${Q}`, "subscribe: [general]", 'allowSubscribe: [">"]', 'allowPublish: [">"]', "---", "You are intern.", ""].join("\n"));
   const dirty = paw(["teleport", "intern", "--to", `ssh:${host}`, "--all", "--dry-run", "--space", R]);
   console.log(`    ${out(dirty).trim().split("\n").join("\n    ")}`);
   const listed = out(dirty).split("\n").filter((l) => /^  \?\? /.test(l)).length;

@@ -21,6 +21,19 @@ import { downSpace, explicitServer, explicitSpace, expandEqFlags, expandShortFor
 import { readRemoteMesh } from "../src/remote-mesh.ts";
 import { runCotalPassthrough } from "../src/cotal-tee.ts";
 import { defaultSpaceFor, noteSpaceChoice, spaceChoiceOf } from "../src/space.ts";
+import { pawHome } from "../src/chat-lookup.ts";
+import { migrateLegacyPersonaCwd, migrationLine } from "../src/persona-cwd.ts";
+
+// Before any verb reads a persona, the chat pre-shell lookup included (~3ms for ~85 files): legacy
+// `cwd:` → `pawCwd:` (src/persona-cwd.ts). An ambiguous file stops paw here, named.
+let migrated: string[];
+try {
+  migrated = migrateLegacyPersonaCwd(pawHome());
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}
+if (migrated.length) console.error(migrationLine(migrated));
 
 // A short form (`paw a` = `paw attach`) is expanded HERE, before anything reads the verb, so the
 // mesh/manager gating, --space injection and the command lookup all see the real name.

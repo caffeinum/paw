@@ -1117,7 +1117,7 @@ async function main(): Promise<void> {
     const personas = join(home!, "spaces", space!, "personas");
     mkdirSync(personas, { recursive: true });
     const echoPersona = join(personas, "echo.md");
-    writeFileSync(echoPersona, `---\nname: echo\ncwd: ${join(home!, "no-such-folder-echo")}\n---\n`);
+    writeFileSync(echoPersona, `---\nname: echo\npawCwd: ${join(home!, "no-such-folder-echo")}\n---\n`);
     try {
       await startChat(30);
       key("Down");
@@ -1351,7 +1351,7 @@ async function main(): Promise<void> {
     const personas = join(home!, "spaces", space!, "personas");
     mkdirSync(personas, { recursive: true });
     const long = Array.from({ length: 6 }, (_, i) => join(personas, `long-agent-name-x${i}.md`));
-    long.forEach((f, i) => writeFileSync(f, `---\nname: long-agent-name-x${i}\ncwd: ${join(home!, "no-such-folder-aw")}\n---\n`));
+    long.forEach((f, i) => writeFileSync(f, `---\nname: long-agent-name-x${i}\npawCwd: ${join(home!, "no-such-folder-aw")}\n---\n`));
     try {
       await startChat(24, { cols: 44 });
       await says("AW1");

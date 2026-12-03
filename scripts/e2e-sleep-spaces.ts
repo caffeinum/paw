@@ -32,7 +32,7 @@ const optIn = (space: string, name: string) => {
   folders.push(folder);
   setFolderName(space, folder, name);
   ensurePersonaFile(space, name);
-  setPersonaKeys(space, name, { cwd: folder, hibernate: "60m" });
+  setPersonaKeys(space, name, { pawCwd: folder, hibernate: "60m" });
 };
 
 try {

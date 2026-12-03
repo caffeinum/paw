@@ -49,6 +49,7 @@ import { HERMES_AGENT } from "./hermes-profile.ts";
 import { ACP_AGENT } from "./acp-agent.ts";
 import { resolveAcpHost } from "./acp-host.ts";
 import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime } from "./session.ts";
+import { PERSONA_CWD_KEY } from "./persona-cwd.ts";
 import { assertSandboxable, assertSandboxHostReady, sandboxSpawnFields } from "./sandbox.ts";
 import { assertSandboxKitReady } from "./sandbox-kit.ts";
 import { defaultTmuxEnv, managerLogPath, readRuntimeMarker } from "./lifecycle.ts";
@@ -131,9 +132,9 @@ export type AgentRecord = { name: string; folder: string; extra: boolean };
  * cotal's manager loads at spawn (`config`), carrying its name, `resume:` pin, `agent:` harness and
  * flags. It used to live beside two side-tables (folders.json: folder → default name, agents.json:
  * extra name → folder), and three stores for one fact is three places for it to disagree. The folder
- * now rides IN the persona as `cwd:` (cotal keeps unmodelled keys verbatim in `AgentDef.meta`), an extra
+ * now rides IN the persona as `pawCwd:` (cotal keeps unmodelled scalar keys in `AgentDef.meta`; it refuses `cwd:`), an extra
  * carries `paw-extra: true`, and the filename is the name — so global name-uniqueness is the
- * filesystem's, and forgetting an agent is deleting one file. A persona without `cwd:` is an ORPHAN
+ * filesystem's, and forgetting an agent is deleting one file. A persona without `pawCwd:` is an ORPHAN
  * (`paw rm` can still remove it by name, nothing addresses it). The manager itself cannot be the store:
  * it comes up empty after a restart and never knew the session id.
  */
@@ -296,7 +297,7 @@ function claimLocalTwin(space: string, canonical: string, away: string): string 
   if (!nameFree(space, twin, canonical, true)) {
     throw new Error(`paw: "${away}" in space ${space} is a frozen copy and "${twin}" (this machine's name for the folder's agent) is already taken — pick a name with --name`);
   }
-  setPersonaKeys(space, twin, { cwd: canonical, "paw-extra": "true" });
+  setPersonaKeys(space, twin, { [PERSONA_CWD_KEY]: canonical, "paw-extra": "true" });
   return twin;
 }
 
@@ -313,7 +314,7 @@ function claimName(space: string, canonical: string, base: string, extra: boolea
   if (!nameFree(space, name, canonical, extra)) {
     throw new Error(`paw: could not derive a unique agent name for ${canonical} ("${name}" already in use)`);
   }
-  setPersonaKeys(space, name, { cwd: canonical, "paw-extra": extra ? "true" : undefined });
+  setPersonaKeys(space, name, { [PERSONA_CWD_KEY]: canonical, "paw-extra": extra ? "true" : undefined });
   return name;
 }
 
@@ -329,7 +330,7 @@ export function setFolderName(space: string, canonical: string, desired: string)
     // `teleport --back` clears the marker, and lookups would pick between them alphabetically.
     const extra = previous === undefined && teleportedDefaultAt(space, canonical) !== undefined;
     const name = claimName(space, canonical, cleaned, extra);
-    if (previous && previous !== name) setPersonaKeys(space, previous, { cwd: undefined });
+    if (previous && previous !== name) setPersonaKeys(space, previous, { [PERSONA_CWD_KEY]: undefined });
     return { name, previous };
   });
 }
@@ -351,17 +352,17 @@ export function registerInstance(space: string, canonical: string, name: string)
       const self = holder.folder === canonical ? " (this folder's own default agent)" : "";
       throw new Error(`paw: agent name "${cleaned}" is already ${what} for ${holder.folder}${self}; pick a different --name`);
     }
-    setPersonaKeys(space, cleaned, { cwd: canonical, "paw-extra": "true" });
+    setPersonaKeys(space, cleaned, { [PERSONA_CWD_KEY]: canonical, "paw-extra": "true" });
     return cleaned;
   });
 }
 
 /**
  * Bind an EXPLICIT name (`paw claude --name <n>`) to the folder it is launched from, before the spawn:
- * `cwd:` in its persona, plus `paw-extra: true` unless the name is the one the folder's default would
+ * `pawCwd:` in its persona, plus `paw-extra: true` unless the name is the one the folder's default would
  * get. Without it the agent ran in the folder but chat/log/status said "no registered folder" (eas-relay,
  * 2026-10-27). Idempotent for the same folder; a name already bound to ANOTHER folder fails loud — never
- * a silent rebind. An orphan persona (no `cwd:`) is simply given this one.
+ * a silent rebind. An orphan persona (no `pawCwd:`) is simply given this one.
  */
 export function bindNameToFolder(space: string, canonical: string, name: string): void {
   if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`paw: --name "${name}" is not an agent name (allowed: letters, digits, _ and -)`);
@@ -373,7 +374,7 @@ export function bindNameToFolder(space: string, canonical: string, name: string)
       return;
     }
     const extra = name !== (lookupOwnedFolderName(space, canonical) ?? sanitizeAgentName(canonical));
-    setPersonaKeys(space, name, { cwd: canonical, "paw-extra": extra ? "true" : undefined });
+    setPersonaKeys(space, name, { [PERSONA_CWD_KEY]: canonical, "paw-extra": extra ? "true" : undefined });
   });
 }
 
@@ -458,9 +459,9 @@ export function registerLivePeer(space: string, row: PsRow): string | undefined 
   const own = session?.agentFile && existsSync(session.agentFile) ? readFileSync(session.agentFile, "utf8").replace(/\r\n/g, "\n").match(/^---\n[\s\S]*?\n---\n?([\s\S]*)$/)?.[1] : undefined;
   if (own?.trim() && !existsSync(persona)) writeFileSync(persona, `---\n---\n${own}`);
   if (existsSync(persona) && readResumeId(persona)) {
-    setPersonaKeys(space, row.name, { cwd: row.cwd }); // an orphaned paw persona: keep its own pin
+    setPersonaKeys(space, row.name, { [PERSONA_CWD_KEY]: row.cwd }); // an orphaned paw persona: keep its own pin
   } else {
-    setPersonaKeys(space, row.name, { cwd: row.cwd, resume: session?.sessionId, agent: claude ? undefined : row.agent, model: row.model });
+    setPersonaKeys(space, row.name, { [PERSONA_CWD_KEY]: row.cwd, resume: session?.sessionId, agent: claude ? undefined : row.agent, model: row.model });
   }
   return row.cwd;
 }
@@ -477,7 +478,7 @@ export async function resolveAgentFolder(ctl: ManagerControl, space: string, nam
 
 /**
  * One-time migration from the pre-persona registry: fold every folders.json / agents.json entry into its
- * persona as `cwd:` (+ `paw-extra`), creating an unborn persona where none existed, then drop a
+ * persona as `pawCwd:` (+ `paw-extra`), creating an unborn persona where none existed, then drop a
  * `registry.v2` marker so the side-tables are never read again. The legacy files are LEFT in place on
  * purpose: daemons run from an immutable release (`paw web`) that still reads them until the next
  * `paw release`, and deleting them under it would empty its roster. Idempotent — only fills a persona
@@ -500,7 +501,7 @@ function migrateRegistry(space: string): void {
     }
     for (const [key, value] of Object.entries(map as Record<string, string>)) {
       const [folder, name] = extra ? [value, key] : [key, value];
-      if (!readCwd(personaFilePath(space, name))) setPersonaKeys(space, name, { cwd: folder, "paw-extra": extra ? "true" : undefined });
+      if (!readCwd(personaFilePath(space, name))) setPersonaKeys(space, name, { [PERSONA_CWD_KEY]: folder, "paw-extra": extra ? "true" : undefined });
     }
   }
   writeFileSync(join(dir, "registry.v2"), `personas are the registry (migrated ${new Date().toISOString()})\n`);

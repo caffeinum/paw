@@ -234,7 +234,7 @@ export function moveBlockers(d: MoveDisk, l: MoveLive | undefined, o: { yes: boo
   if (d.from === d.to && d.newName === d.name) out.push(`"${d.name}" is already in space "${d.to}" — nothing to move (\`paw rename\` relabels it in place)`);
   else if (d.from === d.to) out.push(`--to-space is its own space "${d.from}" — to relabel it in place: paw rename ${at} ${d.newName}`);
   else if (!d.toKnown) out.push(`unknown space "${d.to}" — known: ${addressDeps().knownSpaces().join(", ")} (\`paw mesh add\` registers a remote one)`);
-  if (!d.cwd) out.push(`"${d.name}" in "${d.from}" has no \`cwd:\` in ${d.personaFrom} — an orphan persona has no folder to run in there; \`paw rm ${at}\` it instead`);
+  if (!d.cwd) out.push(`"${d.name}" in "${d.from}" has no \`pawCwd:\` in ${d.personaFrom} — an orphan persona has no folder to run in there; \`paw rm ${at}\` it instead`);
   if (d.teleported) out.push(`"${d.name}" was teleported to ${d.teleported.to}${d.teleported.at ? ` at ${d.teleported.at}` : ""} — it runs there now; \`paw teleport ${d.name} --back\` first`);
   if (d.foregroundPid !== undefined) out.push(`"${d.name}" is a foreground \`paw claude\` (pid ${d.foregroundPid}) in a terminal here — close it first`);
   if (d.sleep) out.push(`"${d.name}" is ${d.sleep} (paw sleep) — its stand-in holds DMs for it on "${d.from}"'s mesh; wake it (\`paw start ${at}\`) or \`paw stop ${at}\` first`);

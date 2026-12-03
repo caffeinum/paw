@@ -908,7 +908,7 @@ assert(!inferBusy("idle", true, BUSY_NOW + 5_000, BUSY_NOW), "an mtime in the FU
     mkdirSync(pdir, { recursive: true });
     for (const n of ["ex", "om", "ok", "unlisted"]) {
       mkdirSync(join(home, "seat", n), { recursive: true });
-      writeFileSync(join(pdir, `${n}.md`), `---\nname: ${n}\ncwd: ${join(home, "seat", n)}\n---\n`);
+      writeFileSync(join(pdir, `${n}.md`), `---\nname: ${n}\npawCwd: ${join(home, "seat", n)}\n---\n`);
     }
     const ps = new Map([
       ["ex", { name: "ex", status: "exited", mesh: "offline" }],

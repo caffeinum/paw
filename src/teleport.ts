@@ -31,6 +31,7 @@ import { resolveSpace, withEnsuredManager } from "./lifecycle.ts";
 import { liveSessionProcs } from "./named.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { readCwd, readResumeId, readSandbox } from "./session.ts";
+import { migratePersonaCwdText, PERSONA_CWD_KEY } from "./persona-cwd.ts";
 import { pawServer } from "./server.ts";
 import {
   BEADS_SIDE_SH,
@@ -106,8 +107,9 @@ import {
   type Side,
 } from "./teleport-shell.ts";
 
-/** 2: the agents folder, remapped project dirs, `rewrite-cwd` (a v1 target can't take a moved folder). */
-export const TELEPORT_PROTOCOL = "paw-teleport 2";
+/** 2: the agents folder, remapped project dirs, `rewrite-cwd` (a v1 target can't take a moved folder).
+ *  3: the persona folder key is `pawCwd:` (a v2 target reads and writes `cwd:`, which cotal 0.192 refuses). */
+export const TELEPORT_PROTOCOL = "paw-teleport 3";
 const PRESENT_MS = 180_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const log = (s: string) => console.log(s);
@@ -463,7 +465,7 @@ type Cutover = {
   there: ThereState;
   /** `--back`: put this machine's persona (and its marker) back if the start here fails. */
   restoreDestPersona?: () => void;
-  /** `--back`: the folder it left from (this persona's `cwd:`). */
+  /** `--back`: the folder it left from (this persona's `pawCwd:`). */
   original?: string;
 };
 
@@ -624,7 +626,7 @@ async function cutover(c: Cutover, transport: Transport): Promise<void> {
       }
     }
 
-    const text = withPersonaKey(destPersona(after, what, facts).text, "cwd", folder.cwd);
+    const text = withPersonaKey(migratePersonaCwdText(destPersona(after, what, facts).text, `${name}'s persona from ${c.source.side.label}`), PERSONA_CWD_KEY, folder.cwd);
     const written = await c.dest.writePersona(text, folder.how === "agents" ? folder.cwd : undefined);
     log(`→ starting ${name} on ${c.dest.side.label} in ${folder.cwd} …`);
     try {
@@ -656,7 +658,7 @@ async function cutover(c: Cutover, transport: Transport): Promise<void> {
     log("");
     log(`✓ teleported ${name}: ${c.source.side.label} → ${c.dest.side.label} (present on the mesh as ${id})`);
     log(`  written on ${c.dest.side.label}:`);
-    log(`    persona   ${written}${moved ? `  (cwd: ${folder.cwd})` : ""}`);
+    log(`    persona   ${written}${moved ? `  (pawCwd: ${folder.cwd})` : ""}`);
     const rep = c.there.replaced;
     if (rep)
       log(
@@ -790,7 +792,7 @@ export async function teleport(a: TeleportArgs): Promise<void> {
         force: false,
         there: {},
         restoreDestPersona: () => writeFileAtomic(file, original),
-        original: readCwd(file) ?? fail(`paw: ${file} has no \`cwd:\` — where it came from is unknown, so --back has nowhere to put it`),
+        original: readCwd(file) ?? fail(`paw: ${file} has no \`pawCwd:\` — where it came from is unknown, so --back has nowhere to put it`),
       },
       transport,
     );

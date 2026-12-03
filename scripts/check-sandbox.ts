@@ -90,7 +90,7 @@ writeFileSync(agentCreds, "-----BEGIN NATS USER JWT----- smoke-v1", { mode: 0o60
 writeFileSync(join(credsDir, "sibling.uid2.creds"), "SIBLING-CREDS", { mode: 0o600 });
 const persona = (name: string, extra = "") => {
   const f = join(personas, `${name}.md`);
-  writeFileSync(f, `---\nname: ${name}\ncwd: ${folder}\nresume: 11111111-2222-3333-4444-555555555555\nsandbox: container\n${extra}---\n`);
+  writeFileSync(f, `---\nname: ${name}\npawCwd: ${folder}\nresume: 11111111-2222-3333-4444-555555555555\nsandbox: container\n${extra}---\n`);
   return f;
 };
 
@@ -278,7 +278,7 @@ console.log("~/.bashrc is honored by every bash in the VM (real bash, fake HOME)
   writeRemoteMesh({ space: otherSpace, server: "tls://192.168.64.1:4222", root, ts: new Date().toISOString() });
   mkdirSync(join(home, ".paw", "spaces", otherSpace, "personas"), { recursive: true });
   const otherPersona = join(home, ".paw", "spaces", otherSpace, "personas", "smoke.md");
-  writeFileSync(otherPersona, `---\nname: smoke\ncwd: ${folder}\nsandbox: container\n---\n`);
+  writeFileSync(otherPersona, `---\nname: smoke\npawCwd: ${folder}\nsandbox: container\n---\n`);
   assert(
     throwsLike(() => pawConnector.buildLaunch({ space: otherSpace, name: "smoke", configPath: otherPersona, workspaceRoot: root, servers: "tls://x:1", creds: agentCreds }), /home of sandboxed "smoke" on space "sbxremote"/),
     "a second space's sandboxed agent of the same name is refused (it would share the first's secrets)",
@@ -400,7 +400,7 @@ console.log("refusals");
     pawConnector.buildLaunch({ space, name, configPath: persona(name, extra), workspaceRoot: root, servers: "tls://x:1", creds: agentCreds });
   assert(throwsLike(() => sbx.assertSandboxSpace("paw", "x"), /LOCAL space.*127\.0\.0\.1/), "a local space is refused (its broker is 127.0.0.1-only)");
   mkdirSync(join(home, ".paw", "spaces", "localsp", "personas"), { recursive: true });
-  writeFileSync(join(home, ".paw", "spaces", "localsp", "personas", "l.md"), `---\nname: l\ncwd: ${folder}\nsandbox: container\n---\n`);
+  writeFileSync(join(home, ".paw", "spaces", "localsp", "personas", "l.md"), `---\nname: l\npawCwd: ${folder}\nsandbox: container\n---\n`);
   assert(
     throwsLike(() => pawConnector.buildLaunch({ space: "localsp", name: "l", configPath: join(home, ".paw", "spaces", "localsp", "personas", "l.md"), workspaceRoot: root }), /LOCAL space/),
     "…and the manager-side buildLaunch refuses it too",
@@ -411,8 +411,8 @@ console.log("refusals");
   assert(throwsLike(() => launch("hl", SPACE, "headless: true\n"), /headless/), "headless is refused (the hub's host socket)");
   writeFileSync(join(personas, "nocwd.md"), "---\nname: nocwd\nsandbox: container\n---\n");
   assert(
-    throwsLike(() => pawConnector.buildLaunch({ space: SPACE, name: "nocwd", configPath: join(personas, "nocwd.md"), workspaceRoot: root }), /no cwd:/),
-    "no cwd: in the persona is refused",
+    throwsLike(() => pawConnector.buildLaunch({ space: SPACE, name: "nocwd", configPath: join(personas, "nocwd.md"), workspaceRoot: root }), /no pawCwd:/),
+    "no pawCwd: in the persona is refused",
   );
   chmodSync(tokenFile, 0o644);
   assert(throwsLike(() => launch("tok1"), /readable by others/), "a token file readable by others is refused");

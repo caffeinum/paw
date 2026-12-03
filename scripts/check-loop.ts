@@ -16,13 +16,20 @@ import { ensure, stop } from "../src/lifecycle.ts";
 import { HUMAN_PEER } from "../src/names.ts";
 import { pawServer } from "../src/server.ts";
 
+// It boots a mesh + mailbox from the checkout, and the checkout's paw rewrites every persona of its home at
+// start (src/persona-cwd.ts) — so never against the operator's ~/.paw (2026-12-03: a suite run migrated
+// the live fleet's personas under a release that still read `cwd:`).
+const isolatedHome = process.env.PAW_HOME?.trim();
+if (!isolatedHome || isolatedHome === join(homedir(), ".paw")) {
+  throw new Error("check:loop refuses to run against the default ~/.paw — run it as: PAW_HOME=$(mktemp -d) pnpm check:loop");
+}
 const space = "pawloopprobe";
 process.env.PAW_SPACE = space;
 // Run the daemons from the CHECKOUT (src/release.ts): this check exercises the mesh loop, and
 // snapshotting a release here would write into the operator's REAL ~/.paw/releases and could move
 // the `current` pointer their live daemons resolve through — a test must never cut over production.
 process.env.PAW_RELEASE = "dev";
-const spaceDir = join(process.env.PAW_HOME?.trim() || join(homedir(), ".paw"), "spaces", space);
+const spaceDir = join(isolatedHome, "spaces", space);
 const text = (m: CotalMessage) => m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
 
 await ensure({ needMesh: true, space });

@@ -94,7 +94,7 @@ try {
     const folder = join(base, "work", name);
     mkdirSync(folder, { recursive: true });
     setFolderName(space, folder, name);
-    writeFileSync(personaFilePath(space, name), `---\nname: ${name}\ncwd: ${folder}\n---\nstub\n`);
+    writeFileSync(personaFilePath(space, name), `---\nname: ${name}\npawCwd: ${folder}\n---\nstub\n`);
   }
   await ensure({ needMesh: true, needManager: true, space });
   const server = pawServer(space);

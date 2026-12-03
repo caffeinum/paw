@@ -219,7 +219,7 @@ git(["commit", "-q", "-m", "two (unpushed)"], cwd);
 
 const space = "tele-test";
 const name = "proj";
-setPersonaKeys(space, name, { cwd, resume: C });
+setPersonaKeys(space, name, { pawCwd: cwd, resume: C });
 writeFileSync(personaFilePath(space, name), readFileSync(personaFilePath(space, name), "utf8") + "You are proj.\n");
 const personaFile = personaFilePath(space, name);
 
@@ -273,9 +273,9 @@ console.log("dirty repo");
 
 console.log("harness");
 {
-  setPersonaKeys(space, "hermy", { cwd, agent: "hermes" });
+  setPersonaKeys(space, "hermy", { pawCwd: cwd, agent: "hermes" });
   throws(() => plan.buildManifest({ space, name: "hermy", personaFile: personaFilePath(space, "hermy"), what: [] }), /moves claude, kit and acp/, "hermes refused in v1");
-  setPersonaKeys(space, "acpy", { cwd, agent: "acp", acpCommand: `'["/bin/true"]'` });
+  setPersonaKeys(space, "acpy", { pawCwd: cwd, agent: "acp", acpCommand: `'["/bin/true"]'` });
   throws(() => plan.buildManifest({ space, name: "acpy", personaFile: personaFilePath(space, "acpy"), what: ["session"] }), /without --session/, "acp: no session to move");
   assert(plan.kitProvider('---\nkitArgs: ["-m","grok/grok-4.7"]\n---\n') === "grok", "kit provider from -m provider/model");
   assert(plan.kitProvider('---\nprovider: codex\nkitArgs: ["-P","grok"]\n---\n') === "codex", "persona provider: wins");
@@ -289,7 +289,7 @@ const probeOut = (extra: string[]) =>
     "home\t/data/home",
     "pawhome\t/data/home/.paw",
     "paw\t/usr/local/bin/paw",
-    "teleport\tpaw-teleport 2",
+    "teleport\tpaw-teleport 3",
     "allowany\t",
     `record\t${b64(JSON.stringify({ space, server: "tls://h:4222", root: "/r" }))}`,
     `claude\t${b64('{\n  "loggedIn": true,\n  "authMethod": "claude.ai"\n}')}`,
@@ -319,16 +319,16 @@ const probeOut = (extra: string[]) =>
     "box",
     probeOut([
       "pawroot\t/data/repos",
-      `persona\t${b64("---\nname: proj\ncwd: /x\n---\nbody\n")}`,
+      `persona\t${b64("---\nname: proj\npawCwd: /x\n---\nbody\n")}`,
       "claudemd\tdeadbeef",
       "skill\techo cafe",
       "repoexists\t1",
       "isrepo\t1",
       "repourl\thttps://elsewhere/x.git",
-    ]).replace("teleport\tpaw-teleport 2", "teleport\tpaw-teleport 1").replace(b64('{\n  "loggedIn": true,\n  "authMethod": "claude.ai"\n}'), b64('{"loggedIn": false}')).replace("mount\t/data", "mount\t/").replace("lsremote\tok", `lsremote\t${b64("fatal: could not read Username")}`),
+    ]).replace("teleport\tpaw-teleport 3", "teleport\tpaw-teleport 1").replace(b64('{\n  "loggedIn": true,\n  "authMethod": "claude.ai"\n}'), b64('{"loggedIn": false}')).replace("mount\t/data", "mount\t/").replace("lsremote\tok", `lsremote\t${b64("fatal: could not read Username")}`),
   );
   const bl = plan.teleportBlockers(m, ctx(bad)).join("\n");
-  assert(/predates this `paw teleport` \(paw-teleport 2\)/.test(bl), "a v1 paw there (no agents folder / rewrite-cwd)");
+  assert(/predates this `paw teleport` \(paw-teleport 3\)/.test(bl), "a v1 paw there (no agents folder / rewrite-cwd)");
   assert(/already has an agent "proj"/.test(bl), "a different agent of that name there");
   assert(/claude is not logged in.*claude auth login/.test(bl), "no claude login → the command to run there");
   assert(plan.teleportBlockers(m, { ...ctx(bad), folder: { cwd: "/Users/x/proj", how: "original" }, back: true }).some((b) => /PAW_ROOT=\/data\/repos/.test(b)), "--back to a folder outside PAW_ROOT blocks");
@@ -477,7 +477,7 @@ console.log("scripts, for real between two HOMEs");
   git(["reset", "-q", "--hard", "HEAD~1"], clone);
   // another agent works in the clone, which is behind the source: moving it would change its files
   mkdirSync(join(dstEnv.pawHome, "spaces", "other", "personas"), { recursive: true });
-  writeFileSync(join(dstEnv.pawHome, "spaces", "other", "personas", "neighbour.md"), `---\nname: neighbour\ncwd: ${clone}\n---\n`);
+  writeFileSync(join(dstEnv.pawHome, "spaces", "other", "personas", "neighbour.md"), `---\nname: neighbour\npawCwd: ${clone}\n---\n`);
   git(["reset", "-q", "--hard", "HEAD~1"], clone);
   assert((await look(m)).blockers.some((b) => /other\/neighbour runs in .*would change their files/.test(b)), "another agent in a clone that would move blocks");
   git(["merge", "-q", "--ff-only", m.repo!.head], clone);
@@ -602,8 +602,8 @@ console.log("the folder moves (no --repo, other HOMEs)");
   const changed = plan.rewriteCwdFiles(dstHome, rels, mv.cwd, folder.cwd);
   const cwds = readFileSync(join(newDir, `${C}.jsonl`), "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { cwd?: string }).cwd);
   assert(changed === 2 && cwds[0] === folder.cwd, `cwd fields now name the new folder (${changed} changed)`);
-  const w = await shell.run(at(dstHome), shell.writePersonaScript(space, name, folder.cwd), plan.withPersonaKey(mv.persona, "cwd", folder.cwd));
-  assert(w.code === 0 && existsSync(folder.cwd) && /^cwd: .*\.paw\/agents\/proj$/m.test(readFileSync(w.stdout.toString().trim(), "utf8")), "the agents folder is created and the persona points at it");
+  const w = await shell.run(at(dstHome), shell.writePersonaScript(space, name, folder.cwd), plan.withPersonaKey(mv.persona, "pawCwd", folder.cwd));
+  assert(w.code === 0 && existsSync(folder.cwd) && /^pawCwd: .*\.paw\/agents\/proj$/m.test(readFileSync(w.stdout.toString().trim(), "utf8")), "the agents folder is created and the persona points at it");
 
   const env = await shell.probeEnv(at(dstHome));
   const lines = plan.formatPlan(mv, { what: ["session", "memory"], dest: { ...shell.parseProbe("x", probeOut([])), home: env.home, pawHome: env.pawHome, memory: dmem }, folder, back: false, from: "this machine" }).join("\n");
@@ -616,7 +616,7 @@ console.log("the folder moves (no --repo, other HOMEs)");
 console.log("force");
 {
   const pin2 = "11111111-2222-3333-4444-555555555555";
-  const theirs = `---\nname: proj\nagent: claude\ncwd: /data/home/work/proj\nresume: ${pin2}\n---\nbody\n`;
+  const theirs = `---\nname: proj\nagent: claude\npawCwd: /data/home/work/proj\nresume: ${pin2}\n---\nbody\n`;
   const own = (extra: string[] = []) => shell.parseProbe("box", probeOut([`persona\t${b64(theirs)}`, ...extra]));
   const what = plan.WHAT.filter((w) => w !== "beads" && w !== "env");
   const folderF = plan.destFolder(m, what, { home: "/data/home", pawHome: "/data/home/.paw" });
@@ -796,7 +796,7 @@ console.log("folder (not a git checkout) + what it needs there");
   mkdirSync(apd, { recursive: true });
   const bash = (command: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
   writeFileSync(join(apd, `${apin}.jsonl`), [bash("psql -c 'select 1' | head"), bash("FOO=1 aws s3 ls && search foo"), bash("cd x; ./local.sh"), bash("nonexistent-zzz-cmd --x"), JSON.stringify({ type: "user", message: { content: "psst: run zzz-in-user-text" } })].join("\n") + "\n");
-  setPersonaKeys(space, "arena", { cwd: arena, resume: apin });
+  setPersonaKeys(space, "arena", { pawCwd: arena, resume: apin });
   const apf = personaFilePath(space, "arena");
   throws(() => plan.buildManifest({ space, name: "arena", personaFile: apf, what: ["repo"] }), /not in a git repo/, "--repo alone on a non-git folder still refuses");
   const am = plan.buildManifest({ space, name: "arena", personaFile: apf, what: ["session", "repo", "folder"] });

@@ -116,7 +116,7 @@ writeFileSync(join(credsDir, "sibling.uid2.creds"), "SIBLING-CREDS", { mode: 0o6
 const PIN = "11111111-2222-3333-4444-555555555555";
 const persona = (name: string, extra = "") => {
   const f = join(personas, `${name}.md`);
-  writeFileSync(f, `---\nname: ${name}\ncwd: ${folder}\nresume: ${PIN}\nsandbox: container\n${extra}---\nYou deploy to neon.\n`);
+  writeFileSync(f, `---\nname: ${name}\npawCwd: ${folder}\nresume: ${PIN}\nsandbox: container\n${extra}---\nYou deploy to neon.\n`);
   return f;
 };
 const linuxKit = join(home, ".paw", "bin", "linux-arm64", "kit");
@@ -338,7 +338,7 @@ console.log("swap guard: a swap that can't launch never writes (paw restart <san
   // a sandboxed agent on a LOCAL space: the swap is refused before writing (the VM can't reach a local broker)
   mkdirSync(join(home, ".paw", "spaces", "localsp", "personas"), { recursive: true });
   const lp = join(home, ".paw", "spaces", "localsp", "personas", "loc.md");
-  writeFileSync(lp, `---\nname: loc\ncwd: ${folder}\nresume: ${PIN}\nsandbox: container\n---\n`);
+  writeFileSync(lp, `---\nname: loc\npawCwd: ${folder}\nresume: ${PIN}\nsandbox: container\n---\n`);
   const lb = readFileSync(lp, "utf8");
   assert(/LOCAL space/.test(errOf(() => applySwap("localsp", "loc", { agent: "kit", kitArgs: ["-m", "grok-4.7"] }, () => {}))) && readFileSync(lp, "utf8") === lb, "a sandboxed agent on a local space: refused, untouched");
 }

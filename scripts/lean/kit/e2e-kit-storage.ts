@@ -207,7 +207,7 @@ try {
   const cp = personaFilePath(space, "chatty");
   ok(
     "…born as agent: kit, provider fake:codex, shareTools none, its own pin + folder",
-    readAgentType(cp) === "kit" && personaValue(cp, "provider") === "fake:codex" && readShareTools(cp) === "none" && !!readResumeId(cp) && personaValue(cp, "cwd") === chatDir,
+    readAgentType(cp) === "kit" && personaValue(cp, "provider") === "fake:codex" && readShareTools(cp) === "none" && !!readResumeId(cp) && personaValue(cp, "pawCwd") === chatDir,
     existsSync(cp) ? readFileSync(cp, "utf8").split("---")[1] : "no persona",
   );
   ok("…and runs on kit", !!kitProc("chatty"));

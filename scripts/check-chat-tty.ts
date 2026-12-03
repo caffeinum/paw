@@ -673,7 +673,7 @@ try {
     mkdirSync(dir, { recursive: true });
     const persona = join(home, "spaces", space, "personas", "nearcat.md");
     mkdirSync(join(home, "spaces", space, "personas"), { recursive: true });
-    writeFileSync(persona, `---\nname: nearcat\ncwd: ${dir}\nteleported: ssh:mini\nteleportedAt: 2026-10-24T08:56:07.077Z\n---\n`);
+    writeFileSync(persona, `---\nname: nearcat\npawCwd: ${dir}\nteleported: ssh:mini\nteleportedAt: 2026-10-24T08:56:07.077Z\n---\n`);
     const nearDms: string[] = [];
     let near: CotalEndpoint | undefined;
     try {
