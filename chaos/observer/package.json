@@ -1,0 +1,15 @@
+{
+  "name": "paw-chaos-observer",
+  "private": true,
+  "type": "module",
+  "description": "The chaos suite's independent observer peer: @cotal-ai/core from npm, never paw's code. nkeys pinned to 2.0.3 as paw pins it (2.1 drops the ./lib/codec.js export core imports).",
+  "dependencies": {
+    "@cotal-ai/core": "0.110.0",
+    "@nats-io/nkeys": "2.0.3"
+  },
+  "overrides": {
+    "@cotal-ai/core": {
+      "@nats-io/nkeys": "2.0.3"
+    }
+  }
+}

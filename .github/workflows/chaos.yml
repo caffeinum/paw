@@ -1,0 +1,132 @@
+# The chaos suite (chaos/): paw as shipped, in docker, under seeded faults; oracles read only what a user or a
+# peer can observe. On demand — never on push or pull_request. A failed (or timed-out) SCHEDULED run opens (or
+# comments on) ONE issue labelled `chaos`; closing it is the operator's call. Dispatch runs never touch issues.
+#
+# The weekly schedule stays OFF until the unmutated suite has a recorded all-PASS baseline at this config
+# (`node chaos/run.mjs --profile ci --minutes 30` on ≥3 seeds — docs/notes/testing.md, "Baseline"): until then a
+# Sunday run would open the issue on pre-existing failures, not regressions. Turning it on = uncommenting `schedule`.
+name: chaos
+
+on:
+  # schedule:
+  #   - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "u32 seed (empty = random; printed first and stored in the artifact)"
+        required: false
+        default: ""
+        type: string
+      minutes:
+        description: "chaos window in minutes (30 fits every behaviour; B8/B10 need 18+; settle adds up to 8)"
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chaos
+  cancel-in-progress: false
+
+jobs:
+  chaos:
+    runs-on: ubuntu-24.04
+    # build (~8) + setup (~3) + one execution (30 chaos + ≤8 settle ≈ 41) + the same-plan rerun a behaviour
+    # failure triggers (≈ 41) + collect/teardown ≈ 95; 150 leaves the run step's own limit room to end first
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build the paw image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: chaos/Dockerfile.paw
+          tags: paw-chaos-paw:local
+          load: true
+          cache-from: type=gha,scope=chaos-paw
+          cache-to: type=gha,mode=max,scope=chaos-paw
+
+      - name: Build the observer image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: chaos
+          file: chaos/Dockerfile.observer
+          tags: paw-chaos-observer:local
+          load: true
+          cache-from: type=gha,scope=chaos-observer
+          cache-to: type=gha,mode=max,scope=chaos-observer
+
+      - name: Run the chaos suite
+        # below the job's limit, so a wedged run still leaves time to tear down, upload and report
+        timeout-minutes: 120
+        env:
+          SEED: ${{ inputs.seed }}
+          MINUTES: ${{ inputs.minutes || '30' }}
+          CHAOS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node chaos/run.mjs --no-build --seed "$SEED" --minutes "$MINUTES" --profile ci --rerun-on-fail
+
+      - name: Tear down
+        if: always()
+        run: |
+          for p in $(docker compose ls -a --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s||"[]"))if(p.Name.startsWith("chaos-"))console.log(p.Name)})'); do
+            docker compose -p "$p" -f chaos/compose.yml down -v --remove-orphans -t 3 || true
+          done
+
+      - name: Write a report if the run left none
+        if: always()
+        run: |
+          mkdir -p chaos/out
+          test -s chaos/out/report.md || echo "the chaos run ended (failed, cancelled or timed out) before writing a report — see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > chaos/out/report.md
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chaos-${{ github.run_id }}
+          path: chaos/out/
+          retention-days: 30
+          if-no-files-found: warn
+
+  # The only job that can write issues: it runs no repo code, only reads the uploaded report.
+  report:
+    needs: chaos
+    if: always() && github.event_name == 'schedule' && needs.chaos.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Fetch the report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: chaos-${{ github.run_id }}
+          path: out
+
+      - name: Open or update the chaos issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.chaos.result }}
+        run: |
+          test -s out/report.md || { mkdir -p out; echo "the chaos job ended '$RESULT' with no report — see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > out/report.md; }
+          gh label create chaos --color B60205 --description "weekly chaos run failing" --force
+          n=$(gh issue list --label chaos --state open --limit 1 --json number -q '.[0].number')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body-file out/report.md
+          else
+            gh issue create --title "chaos: weekly run failing ($RESULT)" --label chaos --body-file out/report.md
+          fi
