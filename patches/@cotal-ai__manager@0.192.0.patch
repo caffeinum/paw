@@ -1,0 +1,33 @@
+diff --git a/dist/credential-renewal.js b/dist/credential-renewal.js
+index 58c441daceb7c1d564238ce998f3aee0adbbc1d7..06328f7ad9dcadfefe42261d62daa740e1c67cf9 100644
+--- a/dist/credential-renewal.js
++++ b/dist/credential-renewal.js
+@@ -1,7 +1,7 @@
+ import { existsSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { accountFromCreds, credsClaims, credsRenewalDelayMs, DEFAULT_SERVER, divergentSecretStoreNotice, EpEnvelopeError, inspectCredHealth, mintCreds, parseDaemonStoreAnswer, parseSecretStoreIdentity, rejectionText, REMOTE_MANAGER_IDENTITY_NAMES, requestSafeReconnect, sameSecretStoreIdentity, serveIssuanceGateKv, STANDING_RENEWABLE_TTL_SEC } from "@cotal-ai/core";
+-import { agentSecretKeyForFile, DAEMON_ENDPOINT_BOOTSTRAPS, DELIVERY_CREDS_KIND, getSpaceAuth, MEMBERSHIP_RW_CREDS_KIND, readDaemonEndpointInstanceId, remintDaemonCreds, renewDaemonEndpoint, spaceMaterialKey, SYSTEM_CREDS_FILES, writeRenewalRecord } from "@cotal-ai/workspace";
++import { agentSecretKeyForFile, DAEMON_ENDPOINT_BOOTSTRAPS, DELIVERY_CREDS_KIND, getSpaceAuth, MEMBERSHIP_RW_CREDS_KIND, readDaemonEndpointInstanceId, remintDaemonCreds, renewDaemonEndpoint, segmentedKey, spaceMaterialKey, SYSTEM_CREDS_FILES, writeRenewalRecord } from "@cotal-ai/workspace";
+ import { credsAuthenticator, RequestError } from "@nats-io/transport-node";
+ import { isUnansweredDeliveryAdmin, untilDeliveryAdminAnswers } from "./endpoint-evict.js";
+ import { STATIC_RECONCILE_RETRY_DELAYS_MS } from "./managed-static-lifecycle.js";
+@@ -290,6 +290,19 @@ export class CredentialRenewal {
+             this.daemonRenewalOwner = false;
+             throw e;
+         }
++        // paw patch: an ABSENT daemon makes only a manager whose store holds the daemon's creds eligible. A
++        // manager on another machine (a remote broker's client) would otherwise CAS-take the space's renewal
++        // lease whenever the daemon is down, re-sign nothing (its store has no delivery creds) and heartbeat
++        // the lease for the whole pass, so the broker's own `doctor auth --fix` is refused LIFECYCLE_BLOCKED
++        // while the daemon's creds run out.
++        if (relation === "absent" && (await this.config.secrets.get(segmentedKey(DELIVERY_CREDS_KIND, this.config.space))) === undefined) {
++            if (this.daemonRenewalOwner)
++                await this.ep.releaseDaemonRenewalLease();
++            this.daemonRenewalOwner = false;
++            this.daemonRenewalEligible = false;
++            console.error(`! not the daemon-credential renewal owner for space "${this.config.space}": no delivery daemon answers and this manager's store holds no delivery creds - the renewal lease is left to the broker's own renewer`);
++            return;
++        }
+         this.daemonRenewalEligible = relation !== "divergent";
+         if (relation === "divergent") {
+             // Not our daemon's store: drop any lease we hold rather than sit on it, so the manager that

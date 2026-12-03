@@ -139,6 +139,54 @@ that enables nothing (a plain session loads no cotal) and keeps paw's patched ca
 claude accepting the mounted marketplace. Chaos (`chaos/`): `chaos/stub/seed-plugin.mjs` pins the marketplace in the image
 from the connector's own plugin; the stub claude parses `--channels`/`--settings`, runs the seat and hooks from the cache.
 
+### Broker cred renewal
+
+2026-12-03, beads-mz792 step 3.
+
+The team2027 broker (cotal-host on Fly, `cotal-ai@0.100.2`, `up --no-manager`) renews its OWN daemon creds; no manager
+anywhere owns them. Checked against the 0.100.2 (what the box runs), 0.110 and 0.192 sources — the path is the same:
+
+| cred | where | TTL | renewed by |
+|---|---|---|---|
+| `delivery.creds`, `membership-rw.creds` | broker `/data/cotal/.cotal/space.<hex>/` | 24h | start.sh's renewer: `cotal doctor auth --fix` just past 75% |
+| `membership-observer`, `connection-evictor` ($SYS) | broker, same dir | 30d | only `cotal up --rotate-sys` on a stopped broker (start.sh at boot / daily self-SIGTERM under 10 days) |
+| agent seat creds | each manager's root (mini: `~/.cotal-team2027/root`) | 24h | that paw manager's managed renewal |
+| manager `endpoint-serve` | manager root | 24h | the manager's own 75% timer |
+| `cotal_manager_<s>` `lease.<id>` / `renewal` | KV, TTL 10s | 2.5s heartbeat | each manager / the renewal owner |
+| `cotal_delivery_<s>` `lease.0` | KV, TTL 30s | daemon heartbeat | the delivery daemon |
+
+- `doctor auth --fix` re-signs only rows at ≥75% (or expired), holding the space's `renewal` lease for the pass
+  (`doctor:<host>:<pid>`) when the broker answers, `authority: offline` when it doesn't. It never sends `reloadCreds`:
+  the daemons adopt the new file on their own 75% timer, retried every 60s, each adoption preflight-proven.
+- Log lines: `creds refresh failed (… the renewal owner has not re-signed it)` (and the membership feed's `rw creds
+  refresh failed`) = a daemon's 75% timer found the file unchanged. The renewer wakes 30s after that point, so ONE such
+  line per daemon per ~18h cycle is EXPECTED (adopted on the 60s retry); one every 60s = the renewer is not landing.
+  `the creds source returned an already-expired credential` = renewal was missed: the daemon exits 1 at exp and `up`
+  restarts it every 30s (each ~100MB node) until a re-sign — the restart loop. `presence watch silent ~7s, rebound` is
+  broker latency / a client flood, not creds.
+- **Squat (fixed by a paw patch on `@cotal-ai/manager` 0.192, `patches/@cotal-ai__manager@0.192.0.patch`):** a manager
+  whose store challenge finds the delivery daemon ABSENT (no responder + holderless `lease.0`, i.e. the daemon is down)
+  counted itself eligible and CAS-took `renewal`, then re-signed nothing (no delivery creds in a remote client's store)
+  and heartbeat the lease for the whole 6h pass, so the broker's own `doctor auth --fix` got `LIFECYCLE_BLOCKED`
+  (swallowed by start.sh) while the daemon's creds ran out — and every later pass read "absent" again. Patched:
+  "absent" is eligible only when the manager's own store holds the space's delivery creds; otherwise it releases,
+  stays ineligible and logs one line. Propose upstream; re-key on every bump. The mini never held it (no
+  `renewal.*.json` in its root); the MacBook could not be checked.
+- 0.110's managed-seat near-miss (a pass every 6h judging "now", so seats minted just after a pass get re-signed 1–3
+  min before exp and can drop off presence): fixed by 0.192's next-tick judging (credential-renewal.js:529).
+- The 2026-12-02 23:20Z incident's root cause is NOT established by this; manager.log shows the step-4 client flood
+  (manager endpoint timeouts), no daemon-cred failure on the mini.
+- **doctor** (remote spaces, never --offline): `broker.renewal` reads `renewal` + `lease.0` with a paw-signed
+  60s cred that may only `STREAM.MSG.GET` those two streams — a holder other than `doctor:*` fails (the squat), no
+  `lease.0` fails (daemon down/looping), a daemon up <10 min or not ready warns. `broker.creds` runs the box's read-only
+  `cotal doctor auth --json` over `fly ssh` (needs `paw mesh set <s> --fly-app <app>`, else a warn naming it; fly
+  missing/not logged in = fail): one line per cred (last re-sign, life left); a 24h cred >15 min past its renewal
+  point, <1h left or expired fails; $SYS <10d warns, <3d fails. The fly read starts a ~100MB node on the 2GB box:
+  on demand only. `check:broker-creds`.
+- start.sh's renewer (loud failures, a 10-min bound per pass, read-back of iat/exp, CRITICAL under 1h, the renewer
+  supervised) is a SEPARATE unmerged cotal-host PR (branch `feat/cotal-host-renewal`): merging to main redeploys
+  the broker.
+
 ## cotal 0.110.0
 
 **Bumped 0.100.0 → 0.110.0 on 2026-11-19** (operator's pick). 0.110.0 was published 2026-10-27, past the

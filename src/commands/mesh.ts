@@ -3,11 +3,14 @@
  *
  *   paw mesh [ls] [--json]                                   list remote records
  *   paw mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--force]
- *   paw mesh set <space> --as <name>                          your mesh name on that space
+ *   paw mesh set <space> [--as <name>] [--fly-app <app>]      your mesh name there / the Fly app running its broker
  *   paw mesh rm <space>
  *
  * `--as` is the operator's mesh name on the space (src/names.ts `humanPeer`) — default `you`. On a
  * SHARED broker every operator's mailbox would otherwise register as `you`; pick a distinct one.
+ *
+ * `--fly-app` names the Fly app that runs the space's broker, so `paw doctor` (broker.creds) can read the broker's
+ * own daemon creds over `fly ssh`. Never derived from the server's hostname.
  *
  * `--root` is a directory whose `.cotal/auth/auth.json` is the space's account signer — the file
  * `cotal auth signer --out` (before cotal 0.100: `cotal mint --signer`) writes on the box that runs the broker. It is a bearer secret: paw checks it
@@ -17,13 +20,13 @@
 import { registry, type Command } from "@cotal-ai/core";
 import { HUMAN_PEER } from "../names.ts";
 import { DEFAULT_SPACE } from "../space.ts";
-import { checkHumanName, checkRemoteServer, checkSpaceName, listRemoteMeshes, readRemoteMesh, removeRemoteMesh, writeRemoteMesh } from "../remote-mesh.ts";
+import { checkFlyApp, checkHumanName, checkRemoteServer, checkSpaceName, listRemoteMeshes, readRemoteMesh, removeRemoteMesh, writeRemoteMesh } from "../remote-mesh.ts";
 import { writeJson } from "../stdout.ts";
 import { checkSignerRoot } from "../signer-root.ts";
 
 export { checkSignerRoot };
 
-const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--force] | mesh set <space> --as <name> | mesh rm <space>";
+const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space>";
 
 export interface MeshArgs {
   verb: "ls" | "add" | "set" | "rm";
@@ -32,6 +35,8 @@ export interface MeshArgs {
   root?: string;
   /** `--as`: the operator's mesh name on this space (validated by checkHumanName). */
   human?: string;
+  /** `--fly-app`: the Fly app running this space's broker (validated by checkFlyApp). */
+  flyApp?: string;
   force: boolean;
   json: boolean;
 }
@@ -51,6 +56,7 @@ export function parseMeshArgs(argv: string[]): MeshArgs {
     if (a === "--server") out.server = value();
     else if (a === "--root") out.root = value();
     else if (a === "--as") out.human = checkHumanName(value());
+    else if (a === "--fly-app") out.flyApp = checkFlyApp(value());
     else if (a === "--space") flagSpace = value();
     else if (a === "--force") out.force = true;
     else if (a === "--json") out.json = true;
@@ -64,7 +70,8 @@ export function parseMeshArgs(argv: string[]): MeshArgs {
   out.space = pos[0] ?? (verb === "ls" ? undefined : flagSpace);
   if (verb !== "add" && (out.server || out.root || out.force)) throw new Error(`paw: --server/--root/--force belong to \`paw mesh add\` — ${USAGE}`);
   if (out.human !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --as belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
-  if (verb === "set" && out.human === undefined) throw new Error(`paw: \`paw mesh set\` needs --as <name> — ${USAGE}`);
+  if (out.flyApp !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --fly-app belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
+  if (verb === "set" && out.human === undefined && out.flyApp === undefined) throw new Error(`paw: \`paw mesh set\` needs --as <name> and/or --fly-app <app> — ${USAGE}`);
   return out;
 }
 
@@ -74,7 +81,7 @@ async function mesh(argv: string[]): Promise<void> {
     const all = listRemoteMeshes();
     if (args.json) return writeJson(all);
     if (!all.length) return console.log("no remote meshes — every space is on the local broker. add one: paw mesh add <space> --server tls://host:port --root <dir>");
-    for (const r of all) console.log(`${r.space.padEnd(20)} ${r.server.padEnd(36)} as ${(r.human ?? HUMAN_PEER).padEnd(16)} ${r.root}`);
+    for (const r of all) console.log(`${r.space.padEnd(20)} ${r.server.padEnd(36)} as ${(r.human ?? HUMAN_PEER).padEnd(16)} ${r.root}${r.flyApp ? `  fly:${r.flyApp}` : ""}`);
     return;
   }
   const space = args.space;
@@ -89,12 +96,22 @@ async function mesh(argv: string[]): Promise<void> {
   }
   if (args.verb === "set") {
     const existing = readRemoteMesh(space);
-    if (!existing) throw new Error(`paw: space "${space}" has no remote record — \`paw mesh add ${space} --server … --root … --as ${args.human}\` first (local spaces are always "${HUMAN_PEER}")`);
-    const { human: _old, ...rest } = existing;
-    writeRemoteMesh({ ...rest, ...(args.human !== HUMAN_PEER ? { human: args.human } : {}), ts: new Date().toISOString() });
-    console.log(`✓ you are "${args.human}" on "${space}" (was "${existing.human ?? HUMAN_PEER}")`);
-    console.log(`  running daemons keep the old name until restarted — \`paw restart --full --space ${space}\` (mailbox + manager, revives live agents with the new brief)`);
-    console.log(`  your identity (nkey, unread inbox) is unchanged: a DM inbox is keyed by id, not name`);
+    if (!existing) throw new Error(`paw: space "${space}" has no remote record — \`paw mesh add ${space} --server … --root …\` first`);
+    const { human: oldHuman, ...rest } = existing;
+    const human = args.human ?? oldHuman;
+    writeRemoteMesh({
+      ...rest,
+      ...(human !== undefined && human !== HUMAN_PEER ? { human } : {}),
+      ...(args.flyApp !== undefined ? { flyApp: args.flyApp } : {}),
+      ts: new Date().toISOString(),
+    });
+    if (args.flyApp !== undefined)
+      console.log(`✓ "${space}"'s broker runs on Fly app ${args.flyApp}${existing.flyApp && existing.flyApp !== args.flyApp ? ` (was ${existing.flyApp})` : ""} — \`paw doctor --space ${space}\` reads its creds there (broker.creds)`);
+    if (args.human !== undefined) {
+      console.log(`✓ you are "${args.human}" on "${space}" (was "${oldHuman ?? HUMAN_PEER}")`);
+      console.log(`  running daemons keep the old name until restarted — \`paw restart --full --space ${space}\` (mailbox + manager, revives live agents with the new brief)`);
+      console.log(`  your identity (nkey, unread inbox) is unchanged: a DM inbox is keyed by id, not name`);
+    }
     return;
   }
   if (space === DEFAULT_SPACE) throw new Error(`paw: "${DEFAULT_SPACE}" is the local default space — a remote mesh needs its own space name`);
@@ -107,7 +124,15 @@ async function mesh(argv: string[]): Promise<void> {
     throw new Error(`paw: "${space}" is already remote (${existing.server}, root ${existing.root}) — pass --force to replace it`);
   // --force keeps a name set earlier unless --as replaces it; "you" is the default, so it is not stored.
   const human = args.human ?? existing?.human;
-  const path = writeRemoteMesh({ space, server, root, ...(human !== undefined && human !== HUMAN_PEER ? { human } : {}), ts: new Date().toISOString() });
+  const flyApp = args.flyApp ?? existing?.flyApp;
+  const path = writeRemoteMesh({
+    space,
+    server,
+    root,
+    ...(human !== undefined && human !== HUMAN_PEER ? { human } : {}),
+    ...(flyApp !== undefined ? { flyApp } : {}),
+    ts: new Date().toISOString(),
+  });
   console.log(`✓ space "${space}" → ${server} (signer under ${root}), you are "${human ?? HUMAN_PEER}" there`);
   console.log(`  record: ${path}`);
   console.log(`  next: paw dm --space ${space} <folder> "hi"   (paw runs a manager + mailbox here; it never starts that broker)`);

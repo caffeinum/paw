@@ -123,6 +123,10 @@ function fakeNet(over: Partial<DoctorNet> = {}): DoctorNet {
     managerPs: async () => [],
     presence: async () => ({ kind: "ok" }),
     issuedStores: async () => [],
+    brokerLeases: async () => ({ delivery: { holder: "UDLV", acquiredAt: Date.now() - days(1), since: Date.now(), ready: true } }),
+    brokerAuth: async () => {
+      throw new Error("brokerAuth not expected here");
+    },
     sweep: async () => ({ retired: [], skipped: [] }),
     problems: async (s) => problemsReport(s, []),
     ...over,
@@ -1021,9 +1025,11 @@ console.log("safety guard");
 // else that moves still fails A1. beads-mz792 step 0: personas move from `cwd:` to `pawCwd:`, migrated by
 // cotald supervise and restartManager once no older daemon reads them, and read by readCwd — a full restart
 // is the point (docs/notes/cotal-dependency.md#persona-pawcwd).
+// Step 3: src/remote-mesh.ts gains the record's `flyApp` (doctor's broker.creds reads it); the cotal 0.192 bump restarts
+// every manager anyway.
 const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
   bead: "beads-mz792",
-  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts"],
+  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts"],
   decls: [],
 };
 console.log("restart-free (A1)");

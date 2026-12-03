@@ -64,6 +64,7 @@ import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
 import type { IssuedStore } from "./issued-stores.ts";
+import type { BrokerAuth, BrokerLeases } from "./broker-creds.ts";
 import type { ProblemsReport } from "./problems.ts";
 
 // ---- the row model ---------------------------------------------------------------------------------
@@ -129,6 +130,10 @@ export interface DoctorNet {
   presence(space: string, server: string, ms: number): Promise<PresenceHealth>;
   /** Both issued-authority streams' retention (src/issued-stores.ts). Throws on any read failure. */
   issuedStores(space: string, server: string): Promise<IssuedStore[]>;
+  /** A remote broker's renewal + delivery lease rows (src/broker-creds.ts). Throws on any read failure. */
+  brokerLeases(space: string, server: string): Promise<BrokerLeases>;
+  /** The broker box's own `cotal doctor auth --json`, over `fly ssh`. Throws on any read failure. */
+  brokerAuth(flyApp: string, space: string): Promise<BrokerAuth>;
   sweep(space: string): Promise<{ retired: string[]; skipped: string[] }>;
   /** The problems view's read of one space (src/problems.ts collectProblems) — the `agents` row. */
   problems(space: string): Promise<ProblemsReport>;
@@ -278,6 +283,14 @@ export function realNet(): DoctorNet {
     async issuedStores(space, server) {
       const { readIssuedStores } = await import("./issued-stores.ts");
       return readIssuedStores(space, server);
+    },
+    async brokerLeases(space, server) {
+      const { readBrokerLeases } = await import("./broker-creds.ts");
+      return readBrokerLeases(space, server);
+    },
+    async brokerAuth(flyApp, space) {
+      const { readFlyDoctorAuth } = await import("./broker-creds.ts");
+      return readFlyDoctorAuth(flyApp, space);
     },
     async sweep(space) {
       const { sweepOrphanInboxes } = await import("./human-inbox.ts");
@@ -1499,6 +1512,41 @@ export async function checkIssuedStores(ctx: DoctorCtx, s: string): Promise<Row[
   return [{ id: "issued-stores", space: s, status: "ok", fact: absent === 2 ? "no issued stores yet (a manager creates them bounded)" : "issued stores have bounded retention" }];
 }
 
+/** A remote broker's renewal lease and delivery daemon, read off the mesh KV. */
+export async function checkBrokerRenewal(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
+  if (ctx.offline) return [];
+  const b = await brokerAnswer(ctx, s, rec.server, true);
+  if (!b.ok) return [];
+  let r;
+  try {
+    r = await capped(ctx.net.brokerLeases(s, rec.server), ctx.capMs);
+  } catch (e) {
+    return [{ id: "broker.renewal", space: s, status: "fail", fact: `the broker's lease rows are unreadable: ${strip((e as Error).message)}` }];
+  }
+  if (!r.done) return [{ id: "broker.renewal", space: s, status: "fail", fact: `the broker's lease rows are unreadable (no answer in ${capWord(ctx.capMs)})` }];
+  const { judgeLeases } = await import("./broker-creds.ts");
+  return [{ id: "broker.renewal", space: s, ...judgeLeases(s, ctx.now, r.value) }];
+}
+
+/** A remote broker's own daemon creds: last re-sign and remaining life, read on the box over `fly ssh`. */
+export async function checkBrokerCreds(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
+  if (ctx.offline) return [];
+  if (!rec.flyApp)
+    return [{
+      id: "broker.creds",
+      space: s,
+      status: "warn",
+      fact: "the broker's daemon creds are not checked — no Fly app recorded for its box",
+      command: `paw mesh set ${s} --fly-app <app>  (the Fly app that runs ${rec.server})`,
+    }];
+  const { judgeBrokerAuth } = await import("./broker-creds.ts");
+  try {
+    return [{ id: "broker.creds", space: s, ...judgeBrokerAuth(s, rec.flyApp, ctx.now, await ctx.net.brokerAuth(rec.flyApp, s)) }];
+  } catch (e) {
+    return [{ id: "broker.creds", space: s, status: "fail", fact: `can't read the broker's daemon creds on Fly app ${rec.flyApp}: ${strip((e as Error).message)}` }];
+  }
+}
+
 /** Reasons doctor shows in its own rows (agents.folder, sleep — they work --offline), left out of `agents`. */
 const OWN_ROW_REASONS = new Set<string>(["manager-down", "manager-hung", "folder-gone", "wake-failed", "sleep-corrupt"]);
 
@@ -1759,7 +1807,14 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
   }
   const checks: Array<[string, () => Row[] | Promise<Row[]>]> = [
     ["broker", () => checkBroker(ctx, s)],
-    ...(rec ? ([["signer", () => checkSigner(ctx, s, rec!)], ["name", () => checkName(ctx, s, rec!)]] as Array<[string, () => Row[]]>) : []),
+    ...(rec
+      ? ([
+          ["signer", () => checkSigner(ctx, s, rec!)],
+          ["name", () => checkName(ctx, s, rec!)],
+          ["broker.renewal", () => checkBrokerRenewal(ctx, s, rec!)],
+          ["broker.creds", () => checkBrokerCreds(ctx, s, rec!)],
+        ] as Array<[string, () => Row[] | Promise<Row[]>]>)
+      : []),
     ["manager", () => checkManager(ctx, s)],
     ["manager.tmpdir", () => checkManagerTmpdir(ctx, s)],
     ["ui", () => checkUi(ctx, s)],

@@ -100,6 +100,7 @@
     "check:cron": "node scripts/check-cron.ts",
     "check:pgrep": "node scripts/check-pgrep-ancestors.ts",
     "check:doctor": "node scripts/check-doctor.ts",
+    "check:broker-creds": "node scripts/check-broker-creds.ts",
     "check:hangwatch": "node scripts/check-hangwatch.ts"
   },
   "dependencies": {

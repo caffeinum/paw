@@ -36,7 +36,14 @@ allowBuilds:
 #   The connector patch ALSO carries paw's Stop hook change (beads-y1eg): a turn ending with background work open
 #   reports `working` + "background: …" via PAW_BACKGROUND_PROBE (src/background-scan.ts) instead of idle.
 #   → docs/notes/office.md ("The agent's own Stop hook says it"); propose upstream, then drop the hunk.
+# '@cotal-ai/manager' — renewal-lease squat (cotal 0.110 and 0.192 alike): a manager that finds the delivery
+#   daemon ABSENT counts itself eligible and CAS-takes the space's `renewal` lease even when its store holds no
+#   delivery creds (a paw manager dialling a remote broker), then re-signs nothing and heartbeats the lease for
+#   the whole 6h pass, so the broker's own `cotal doctor auth --fix` is refused LIFECYCLE_BLOCKED while the
+#   daemon creds run out. Patched: "absent" is eligible only with delivery creds in the manager's own store.
+#   Re-key on every cotal bump; propose upstream. → docs/notes/cotal-dependency.md#broker-cred-renewal
 verifyDepsBeforeRun: false
 patchedDependencies:
   '@cotal-ai/connector-claude-code@0.192.0': patches/@cotal-ai__connector-claude-code@0.192.0.patch
+  '@cotal-ai/manager@0.192.0': patches/@cotal-ai__manager@0.192.0.patch
   '@nats-io/transport-node@3.4.0': patches/@nats-io__transport-node@3.4.0.patch

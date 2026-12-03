@@ -166,6 +166,14 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   bin/paw.ts's gate (`serverFlagFor`, every verb but `mesh`/`cotal`) before anything boots or dials; the verb gets the
   vetted value. Kept out of src/server.ts (manager graph). `cotal web`'s admin-only reads are upstream. → [remote-mesh.md#participant-credentials-142](docs/notes/remote-mesh.md#participant-credentials-142)
 
+- `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
+  holder other than the broker's `doctor:` pass = the squat, no `lease.0` = daemon down) and `broker.creds` (the box's
+  read-only `cotal doctor auth --json` over `fly ssh`, record `flyApp` via `paw mesh set <s> --fly-app`: last re-sign +
+  life per cred, overdue/<1h/expired fail). The broker renews its own 24h daemon creds (start.sh `doctor auth --fix`);
+  paw patches `@cotal-ai/manager` so a manager whose store lacks delivery creds never takes `renewal` while the daemon
+  is absent. start.sh changes ship in a separate cotal-host PR (merging to main redeploys the broker).
+  `check:broker-creds`. → [cotal-dependency.md#broker-cred-renewal](docs/notes/cotal-dependency.md#broker-cred-renewal)
+
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)
 - `src/control.ts` — the ONE door to the manager: v0.4 service endpoint (`resolveService` once, invoke
   many); ops `ps`/`spawn`/`inspect`/`despawn`/`attach`/`input` (despawn/attach/input targeted by principal triple;
