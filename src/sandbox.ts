@@ -40,8 +40,14 @@ export const SANDBOX_CLAUDE_MOUNT = "/paw/claude";
 /** Per-launch copies of the single host files the seat reads (persona, TLS CA), read-only in the VM. */
 export const SANDBOX_SEAT_MOUNT = "/paw/seat";
 /** The seat's control socket INSIDE the VM: the MCP server listens, the plugin hooks dial — both in the VM,
- *  so the host path cotal picked (under the host's TMPDIR, absent in the VM) is replaced. */
-export const SANDBOX_CONTROL_SOCKET = "/tmp/cotal-control.sock";
+ *  so the host path cotal picked (under the host's TMPDIR, absent in the VM) is replaced. cotal ≥0.192 binds
+ *  and dials only in a directory that exists, is the user's own and is 0700 — never the VM's /tmp itself —
+ *  so the VM command makes {@link SANDBOX_CONTROL_DIR} before it execs claude. */
+export const SANDBOX_CONTROL_DIR = "/tmp/cotal-control";
+export const SANDBOX_CONTROL_SOCKET = `${SANDBOX_CONTROL_DIR}/ctl.sock`;
+/** The VM's command: make the private control dir, then exec claude (`$0` + args), so the seat's process is
+ *  still the image's claude, a child of the VM's init. */
+export const SANDBOX_SEAT_SH = `mkdir -m 700 ${SANDBOX_CONTROL_DIR} && exec "$0" "$@"`;
 export const DEFAULT_SANDBOX_MEMORY = "2G";
 /** The VM's HOME: the agent's persistent home dir on the host ({@link sandboxHomeDir}) is mounted here, rw.
  *  claude runs as the VM's root, whose home is /root — tools that assume `~` find it where they expect. */
@@ -547,6 +553,7 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
     // The IMAGE's claude, never spec.command: the manager resolves that to the HOST binary's absolute
     // path (~/.local/bin/claude), which the VM doesn't have. Absolute, so a `claude` the agent installs
     // into its home's ~/.local/bin (first on the VM's PATH) never replaces the seat's own.
+    "/bin/sh", "-c", SANDBOX_SEAT_SH,
     SANDBOX_CLAUDE_BIN,
     ...args,
   ];

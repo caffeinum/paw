@@ -239,7 +239,7 @@ ok("shim builds with the system cc", spawnSync(shim, [], { stdio: "ignore" }).st
     ok(`hub survives: ${label}`, !exited);
   };
   const ctl = join(process.env.PAW_HOME!, "c");
-  mkdirSync(ctl, { recursive: true });
+  mkdirSync(ctl, { recursive: true, mode: 0o700 });
   const env = (name: string, extra: Record<string, string> = {}) => ({
     COTAL_NAME: name,
     COTAL_SPACE: space,
@@ -247,7 +247,8 @@ ok("shim builds with the system cc", spawnSync(shim, [], { stdio: "ignore" }).st
     COTAL_SERVERS: "nats://127.0.0.1:1",
     COTAL_CHANNEL: "1",
     COTAL_CONTROL_SOCKET: join(ctl, `${name}.sock`),
-    COTAL_CONTROL_TOKEN: `t-${name}`,
+    COTAL_CONTROL_KEY: `t-${name}`,
+    COTAL_CONTROL_VERSION: "1",
     ...extra,
   });
   const init = JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "0" } } }) + "\n";

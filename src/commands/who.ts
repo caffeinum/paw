@@ -18,10 +18,18 @@ const c = { dim: wrap("2"), bold: wrap("1"), yellow: wrap("33"), magenta: wrap("
 const SETTLE_MS = 2000;
 
 function statusBadge(status: PresenceStatus): string {
-  if (status === "working") return c.yellow("● working");
-  if (status === "waiting") return c.magenta("● waiting");
-  if (status === "offline") return c.dim("○ offline");
-  return c.dim("● idle");
+  switch (status) {
+    case "working":
+      return c.yellow("● working");
+    case "waiting":
+      return c.magenta("● waiting");
+    case "asleep":
+      return c.dim("○ asleep");
+    case "offline":
+      return c.dim("○ offline");
+    case "idle":
+      return c.dim("● idle");
+  }
 }
 
 /**

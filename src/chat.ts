@@ -333,7 +333,7 @@ export function peerStatusTag(
   if (target) {
     const same = others.filter((p) => p.card.name.toLowerCase() === target.toLowerCase());
     const st = (same.find((p) => p.status !== "offline") ?? same[0])?.status ?? "offline";
-    return { text: `${target} ${st === "offline" ? OFF : LIVE} ${presenceWord(st)}`, status: st };
+    return { text: `${target} ${st === "offline" || st === "asleep" ? OFF : LIVE} ${presenceWord(st)}`, status: st };
   }
   const names = [...new Set(others.filter((p) => p.status === "working" && visible(p.card.name)).map((p) => p.card.name))];
   if (!names.length) return undefined;
@@ -341,10 +341,18 @@ export function peerStatusTag(
 }
 
 function statusBadge(status: PresenceStatus): string {
-  if (status === "working") return c.yellow(`${LIVE} working`);
-  if (status === "waiting") return c.magenta(`${LIVE} waiting`);
-  if (status === "offline") return c.dim(`${OFF} offline`);
-  return c.dim(`${LIVE} online`);
+  switch (status) {
+    case "working":
+      return c.yellow(`${LIVE} working`);
+    case "waiting":
+      return c.magenta(`${LIVE} waiting`);
+    case "asleep":
+      return c.dim(`${OFF} asleep`);
+    case "offline":
+      return c.dim(`${OFF} offline`);
+    case "idle":
+      return c.dim(`${LIVE} online`);
+  }
 }
 
 /**

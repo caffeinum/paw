@@ -56,7 +56,7 @@ export interface AgentProcs {
   mem?: number;
   cpu?: number;
   items: Item[];
-  /** a claude seat: is its cotal MCP server (`node mcp.cjs`, or the hub shim) among its processes?
+  /** a claude seat: is its cotal MCP server (`node seat.cjs`, or the hub shim) among its processes?
    *  undefined for any other root (kit, hermes, acp) — they have no such child to miss. */
   cotalMcp?: boolean;
 }
@@ -150,8 +150,9 @@ export function cpuPercent(before: Map<number, number>, after: Map<number, numbe
 
 // ---------- attribution + classification (pure) ----------
 
-/** The cotal MCP server of a claude seat: cotal's own `mcp.cjs`, or paw's hub shim (src/hub/). */
-const COTAL_MCP = /connector-claude-code\/dist\/mcp\.cjs|\/cotal-shim(\s|$)/;
+/** The cotal MCP server of a claude seat: cotal's own `seat.cjs` (≥0.192; it loads `mcp.cjs` in-process),
+ *  or paw's hub shim (src/hub/). */
+const COTAL_MCP = /connector-claude-code\/dist\/(?:seat|mcp)\.cjs|\/cotal-shim(\s|$)/;
 
 /** A claude seat whose cotal MCP child is gone: still on the roster (presence is the manager's), but it
  *  cannot send. `undefined` = not a claude root, nothing to check. */
@@ -192,7 +193,7 @@ export function classify(child: Proc, subtree: Proc[], rootPgid: number): { kind
   if (/hook\.cjs|\bcaffeinate\b|hooks claude|^\(/.test(child.argv)) return { kind: "hook", label: shortLabel(child.argv) };
   if (child.cmd.includes("shell-snapshots")) return { kind: "task", label: evalLabel(child.cmd) };
   if (text.includes("tracepaper")) return { kind: "tp", label: "tp", stale: /^npm exec/.test(child.argv) };
-  if (/connector-claude-code|mcp\.cjs/.test(text)) return { kind: "mcp", label: "mcp" };
+  if (/connector-claude-code|(?:seat|mcp)\.cjs/.test(text)) return { kind: "mcp", label: "mcp" };
   return { kind: child.pgid === rootPgid ? "mcp" : "bg", label: shortLabel(child.argv) };
 }
 
