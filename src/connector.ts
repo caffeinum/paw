@@ -18,8 +18,17 @@ import { pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { isRemoteSpace } from "./server.ts";
 import { localHost, machineName, stampHost } from "./host-stamp.ts";
 import { readTracepaperUrl, routeTracepaperDirect } from "./tracepaper-direct.ts";
+import { DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
 
 const BACKGROUND_PROBE = fileURLToPath(new URL("./background-scan.ts", import.meta.url));
+const BROKER_GUARD = fileURLToPath(new URL("./broker-guard.ts", import.meta.url));
+
+/** The seat's broker guard (src/broker-guard.ts, loaded by the PATCHED bundled nats.js) and the budgets this manager runs under. */
+function brokerGuardEnv(): Record<string, string> {
+  const env: Record<string, string> = { PAW_BROKER_GUARD: BROKER_GUARD };
+  for (const k of [REQUESTS_ENV, DIALS_ENV]) if (process.env[k] !== undefined) env[k] = process.env[k];
+  return env;
+}
 
 /** TLS trust a REMOTE space's seats need. cotal's launch env is an allowlist without the CA knobs, so a
  *  broker on a private CA (NODE_EXTRA_CA_CERTS on the manager) left every seat's cotal MCP unable to
@@ -248,7 +257,8 @@ export const pawConnector: Connector = {
     // exists to answer ("which agent filed this?") fabricated away by a default.
     // PAW_BACKGROUND_PROBE: read by the PATCHED mcp.cjs's Stop hook (patches/, laid into claude's plugin cache by
     // preparePluginCache) to report a turn that ended with background work still running as working (beads-y1eg).
-    const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE };
+    // PAW_BROKER_GUARD: the same patched mcp.cjs puts paw's broker guard on its bundled nats.js (backoff + a hard broker budget).
+    const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE, ...brokerGuardEnv() };
 
     // The startup watch waits for the plugin channel's registration notice; its ready texts and blockers stay, the
     // once-seat `confirmNotice` (server:cotal, never shown) goes. cotal's workspace-trust replies stay off: with any

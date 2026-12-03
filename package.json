@@ -101,7 +101,8 @@
     "check:pgrep": "node scripts/check-pgrep-ancestors.ts",
     "check:doctor": "node scripts/check-doctor.ts",
     "check:broker-creds": "node scripts/check-broker-creds.ts",
-    "check:hangwatch": "node scripts/check-hangwatch.ts"
+    "check:hangwatch": "node scripts/check-hangwatch.ts",
+    "check:broker-backoff": "node scripts/check-broker-backoff.ts"
   },
   "dependencies": {
     "@cotal-ai/cli": "0.192.0",

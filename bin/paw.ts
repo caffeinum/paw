@@ -77,6 +77,7 @@ if (cmd === "chat" && process.stdin.isTTY && process.stdout.isTTY && !wantsHelp)
   if (args) paintPreshell(args);
 }
 
+await import("../src/broker-guard-nats.ts"); // before anything dials: backoff + a hard broker budget on every connection (src/broker-guard.ts)
 const { registry } = await import("@cotal-ai/core");
 const { cotaldViaNode, ensure, resolveSpace, stop } = await import("../src/lifecycle.ts");
 const { loadAllCommands, loadCommandsFor } = await import("../src/command-modules.ts");

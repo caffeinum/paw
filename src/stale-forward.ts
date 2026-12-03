@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { CotalEndpoint, createSpaceStreams, dmStream, parsePrincipalKey, spacePrefix, unicastSubject, type Presence } from "@cotal-ai/core";
 import { connect } from "@nats-io/transport-node";
 import { DeliverPolicy, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { backoffMs } from "./broker-guard.ts";
 import { dmSender } from "./sleep-host.ts";
 import { isAsleep, readWakingRecord } from "./sleep-state.ts";
 import { isStandIn, presenceLive } from "./roster.ts";
@@ -201,6 +202,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
 
   let stopped = false;
   const tail = async () => {
+    let failures = 0;
     while (!stopped) {
       try {
         const c = await js.consumers.get(stream, {
@@ -223,11 +225,13 @@ export async function startStaleForwarder(space: string, server: string): Promis
           }
           state.cursor = m.seq;
           writeState(space, state);
+          failures = 0;
         }
       } catch (e) {
-        if (!stopped) fwdLog(`tail failed, restarting from seq ${state.cursor + 1}: ${(e as Error).message}`);
+        failures++;
+        if (!stopped) fwdLog(`tail failed (${failures}× in a row), restarting from seq ${state.cursor + 1}: ${(e as Error).message}`);
       }
-      if (!stopped) await new Promise((r) => setTimeout(r, TICK_MS));
+      if (!stopped) await new Promise((r) => setTimeout(r, Math.max(TICK_MS, backoffMs(failures))));
     }
   };
   let stopTail = () => {};

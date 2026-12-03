@@ -190,6 +190,43 @@ The team2027 broker (cotal-host on Fly, `up --no-manager`; `cotal-ai@0.100.2` un
   supervised) is a SEPARATE unmerged cotal-host PR (branch `feat/cotal-host-renewal`): merging to main redeploys
   the broker.
 
+### Broker guard
+
+2026-12-03, beads-mz792 step 4. `src/broker-guard.ts`, installed on the one nats-core copy of every paw process
+(`src/broker-guard-nats.ts`, imported by bin/cotald.ts and bin/paw.ts before anything dials) and of every host claude
+seat (the connector patch's hook in the bundled nats.js `NatsConnectionImpl.connect`, `PAW_BROKER_GUARD` = the guard's
+path in the seat env, like `PAW_BACKGROUND_PROBE`).
+
+Why: the 2026-12-02 23:20Z–02:29Z team2027 outage was a client-side flood, not the broker (it never restarted, CPU and
+memory fine): ~12 clients/min dropped TCP before their TLS handshake, the mini's manager logged ~40 request timeouts/min,
+and it cleared when a client was restarted (likely the MacBook's team2027 manager). Nothing bounded a client: nats.js
+redials every 2s (+≤1s TLS jitter) — forever on cotal's serve, session-ledger and membership connections
+(`maxReconnectAttempts: -1`) — and every retry loop above it runs at a flat cadence.
+
+What it does, per process:
+- **reconnects**: every connection's `reconnectDelayHandler` is replaced: exponential with full jitter above a floor,
+  uniform in [1s, min(60s, 1s·2^(n-1))]; a link that drops within 30s of connecting keeps counting (a flap backs off).
+- **fresh connects**: after failed connects to a server, the next `connect()` in the process waits out the same backoff
+  first — cotal's endpoint rebuild loop (its own 3s→60s equal jitter stays), lease.js, one-shot CLI retries.
+- **broker not answering**: 3 timeouts in a row on subjects the broker answers itself (`$JS.`/`$KV.`/`$O.`/`$SYS.`) hold
+  that connection's broker requests: nothing is sent, each fails as nats.js's own `TimeoutError` (cause names the
+  guard) after its own timeout, so callers pace and classify exactly as on a real timeout; one probe per backoff step;
+  any answer or a reconnect releases. A slow peer (a service subject) never holds anything.
+- **hard budget**: ≤6000 requests (`request`/`requestMany`, which carries every JetStream API call and KV op) and ≤30
+  dials in any 60s (`PAW_BROKER_REQUESTS_PER_MIN` / `PAW_BROKER_DIALS_PER_MIN`, anything but a positive integer throws;
+  the manager passes its values to its seats). Past it a request fails as an unsent timeout, a dial fails.
+- Loud: `paw broker guard: ✕ … budget spent …` once per trip and `✓ … clears` after; `⚠ … holding this connection's
+  broker requests` once per hold and `✓ … answers again` / `reconnected` after — in manager.log, the mailbox log, the
+  CLI's stderr, the seat's MCP log.
+
+Not covered: sandboxed seats (the VM gets only `COTAL_*` + PASS_ENV, so no `PAW_BROKER_GUARD`; their bundled nats.js
+runs cotal's cadences), kit/hermes/acp-host processes (their own clients), and cotal's raw-socket reachability gates
+(`isReachable`/`probeConnect` open a TCP socket before `connect()`, one per paw CLI `ensure()` on a remote space).
+Paw's own retry loops moved to the same backoff: stale-forward's tail (2s flat forever → 2s..60s), dm-wait's
+`retryUntil` (1s flat → backoff, bounded by its 20s budget). `check:broker-backoff`: a real manager behind a counting
+proxy on a private nats-server that is SIGSTOPped for 4 min (rate falls off, stays under budget, recovers after
+SIGCONT) + the hermetic hold/budget/flap/dead-address cases.
+
 ## cotal 0.110.0
 
 **Bumped 0.100.0 → 0.110.0 on 2026-11-19** (operator's pick). 0.110.0 was published 2026-10-27, past the

@@ -36,6 +36,9 @@ allowBuilds:
 #   The connector patch ALSO carries paw's Stop hook change (beads-y1eg): a turn ending with background work open
 #   reports `working` + "background: …" via PAW_BACKGROUND_PROBE (src/background-scan.ts) instead of idle.
 #   → docs/notes/office.md ("The agent's own Stop hook says it"); propose upstream, then drop the hunk.
+#   And the broker guard hook (beads-mz792 step 4): the bundled nats.js's NatsConnectionImpl.connect installs
+#   paw's src/broker-guard.ts (named by PAW_BROKER_GUARD in the seat's env) — the same backoff + per-process
+#   broker budget paw's own processes get from src/broker-guard-nats.ts. → docs/notes/cotal-dependency.md#broker-guard
 # '@cotal-ai/manager' — renewal-lease squat (cotal 0.110 and 0.192 alike): a manager that finds the delivery
 #   daemon ABSENT counts itself eligible and CAS-takes the space's `renewal` lease even when its store holds no
 #   delivery creds (a paw manager dialling a remote broker), then re-signs nothing and heartbeats the lease for

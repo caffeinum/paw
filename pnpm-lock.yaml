@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@cotal-ai/connector-claude-code@0.192.0': c1d62dc5da3e6c045a54f6f2168dbd32cf61f0098538a5e54fcde3b4996f6cee
+  '@cotal-ai/connector-claude-code@0.192.0': ed97d19811eeea06cb8cf085654580b9ba260acbf36e915890634ee0da556f32
   '@cotal-ai/manager@0.192.0': f721a9c97dc202b5bafc6cd4b968377c13598d75b64655aada1bb1f8084103d1
   '@nats-io/transport-node@3.4.0': ede15edbd9f8a1316e377cfd578eabd75f247211c205eb756a7d4b6edcb4217e
 
@@ -21,7 +21,7 @@ importers:
         version: 0.192.0(@cotal-ai/core@0.192.0)
       '@cotal-ai/connector-claude-code':
         specifier: 0.192.0
-        version: 0.192.0(patch_hash=c1d62dc5da3e6c045a54f6f2168dbd32cf61f0098538a5e54fcde3b4996f6cee)(@cotal-ai/core@0.192.0)
+        version: 0.192.0(patch_hash=ed97d19811eeea06cb8cf085654580b9ba260acbf36e915890634ee0da556f32)(@cotal-ai/core@0.192.0)
       '@cotal-ai/connector-codex':
         specifier: 0.192.0
         version: 0.192.0(@cotal-ai/core@0.192.0)
@@ -752,7 +752,7 @@ snapshots:
     dependencies:
       '@cotal-ai/core': 0.192.0
 
-  '@cotal-ai/connector-claude-code@0.192.0(patch_hash=c1d62dc5da3e6c045a54f6f2168dbd32cf61f0098538a5e54fcde3b4996f6cee)(@cotal-ai/core@0.192.0)':
+  '@cotal-ai/connector-claude-code@0.192.0(patch_hash=ed97d19811eeea06cb8cf085654580b9ba260acbf36e915890634ee0da556f32)(@cotal-ai/core@0.192.0)':
     dependencies:
       '@cotal-ai/core': 0.192.0
 
