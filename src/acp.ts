@@ -23,6 +23,8 @@ import { niced, remoteTlsEnv } from "./connector.ts";
 import { briefWhere } from "./names.ts";
 import { personaValue, readNice } from "./session.ts";
 
+import { acpRefusal } from "./acp-agent.ts";
+
 export { ACP_AGENT } from "./acp-agent.ts";
 
 export function acpBrief(name: string, where: BriefWhere): string {
@@ -76,6 +78,13 @@ function launchOnHost(opts: LaunchOpts): LaunchSpec {
 
 export const pawAcpConnector: Connector = {
   ...acpConnector,
+  buildLaunch(opts: LaunchOpts): LaunchSpec {
+    throw new Error(acpRefusal(opts.name));
+  },
+};
+
+/** The launch the acp seat gets once cotal-connector-acp speaks 0.192's control protocol ({@link acpRefusal}). */
+export const pawAcpLaunch = {
   buildLaunch(opts: LaunchOpts): LaunchSpec {
     // A remote space on a private CA: the seat host must trust it too (the claude connector's same fix).
     const spec = launchOnHost(withPawPermission({ ...opts, ...remoteTlsEnv(opts) }));

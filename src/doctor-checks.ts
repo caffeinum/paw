@@ -61,6 +61,7 @@ import { claudeUserSettingsPath } from "./bypass-consent.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
+import type { IssuedStore } from "./issued-stores.ts";
 import type { ProblemsReport } from "./problems.ts";
 
 // ---- the row model ---------------------------------------------------------------------------------
@@ -124,6 +125,8 @@ export interface DoctorNet {
   /** The manager's ps: the agents it lists. Throws on any refusal. */
   managerPs(space: string, server: string): Promise<string[]>;
   presence(space: string, server: string, ms: number): Promise<PresenceHealth>;
+  /** Both issued-authority streams' retention (src/issued-stores.ts). Throws on any read failure. */
+  issuedStores(space: string, server: string): Promise<IssuedStore[]>;
   sweep(space: string): Promise<{ retired: string[]; skipped: string[] }>;
   /** The problems view's read of one space (src/problems.ts collectProblems) — the `agents` row. */
   problems(space: string): Promise<ProblemsReport>;
@@ -269,6 +272,10 @@ export function realNet(): DoctorNet {
     async presence(space, server, ms) {
       const { probePresenceWrites } = await import("./presence-health.ts");
       return probePresenceWrites(space, server, undefined, ms);
+    },
+    async issuedStores(space, server) {
+      const { readIssuedStores } = await import("./issued-stores.ts");
+      return readIssuedStores(space, server);
     },
     async sweep(space) {
       const { sweepOrphanInboxes } = await import("./human-inbox.ts");
@@ -1447,6 +1454,29 @@ export async function checkPresence(ctx: DoctorCtx, s: string): Promise<Row[]> {
   return [{ id: "presence", space: s, status: "warn", fact: `presence probe: ${reasonOf(h.message)}` }];
 }
 
+/** cotal 0.111+ managers refuse issued stores from before bounded retention: a restart would leave the space with none. */
+export async function checkIssuedStores(ctx: DoctorCtx, s: string): Promise<Row[]> {
+  if (ctx.offline) return [];
+  const { server, remote } = spaceServer(s);
+  const b = await brokerAnswer(ctx, s, server, !!remote);
+  if (!b.ok) return [];
+  let r;
+  try {
+    r = await capped(ctx.net.issuedStores(s, server), ctx.capMs);
+  } catch (e) {
+    return [{ id: "issued-stores", space: s, status: "fail", fact: `issued stores unreadable — a manager start refuses until they read: ${strip((e as Error).message)}` }];
+  }
+  if (!r.done) return [{ id: "issued-stores", space: s, status: "fail", fact: `issued stores unreadable (no answer in ${capWord(ctx.capMs)}) — a manager start refuses until they read` }];
+  const stale = r.value.filter((x) => x.state === "before-retention").map((x) => x.stream);
+  if (stale.length) {
+    const { issuedStoreRefusal } = await import("./issued-stores.ts");
+    const msg = issuedStoreRefusal(s, stale);
+    return [{ id: "issued-stores", space: s, status: "fail", fact: strip(msg), items: whole(msg) }];
+  }
+  const absent = r.value.filter((x) => x.state === "absent").length;
+  return [{ id: "issued-stores", space: s, status: "ok", fact: absent === 2 ? "no issued stores yet (a manager creates them bounded)" : "issued stores have bounded retention" }];
+}
+
 /** Reasons doctor shows in its own rows (agents.folder, sleep — they work --offline), left out of `agents`. */
 const OWN_ROW_REASONS = new Set<string>(["manager-down", "manager-hung", "folder-gone", "wake-failed", "sleep-corrupt"]);
 
@@ -1685,6 +1715,7 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
     ["ui", () => checkUi(ctx, s)],
     ["mailbox", () => checkMailbox(ctx, s)],
     ["presence", () => checkPresence(ctx, s)],
+    ["issued-stores", () => checkIssuedStores(ctx, s)],
     ["agents", () => checkAgents(ctx, s)],
     ["locks", () => checkSpaceLocks(ctx, s)],
     ["agents.folder", () => checkAgentsFolder(ctx, s)],

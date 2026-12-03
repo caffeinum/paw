@@ -122,6 +122,7 @@ function fakeNet(over: Partial<DoctorNet> = {}): DoctorNet {
     diagnose: async () => okTrace([["tcp", "ok", 1], ["info", "ok", 2], ["tls", "not-offered", 0]]),
     managerPs: async () => [],
     presence: async () => ({ kind: "ok" }),
+    issuedStores: async () => [],
     sweep: async () => ({ retired: [], skipped: [] }),
     problems: async (s) => problemsReport(s, []),
     ...over,

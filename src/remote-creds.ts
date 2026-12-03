@@ -30,6 +30,8 @@
  *    ONE throwaway presence key (`$KV.cotal_presence_<space>.paw-probe-<hex>`) — the put and the KV
  *    purge marker that clears it share that subject. No `$JS.API`, no other key, no subscribe. Signed
  *    for local PAW_AUTH spaces too (any space whose auth loads), so latch detection works under auth.
+ *  - `issued-store-probe` (manager start, `paw doctor`): one per read, 60s, in memory only. Stream INFO on exactly the
+ *    space's two issued-authority streams (`KV_cotal_issued_<s>`, `KV_cotal_accepted_<s>`); no write, no subscribe.
  *
  * Every cred is a bearer secret: written 0600, never printed or logged.
  */
@@ -181,4 +183,15 @@ export function presenceProbeGrants(space: string, key: string): Grants {
 export async function presenceProbeCreds(space: string, key: string): Promise<string | undefined> {
   if (!loadSpaceAuth(authDir(pawCotalRoot(space)), space)) return undefined;
   return signScopedCreds(space, "presence-probe", newIdentity(), presenceProbeGrants(space, key), PROBE_TTL_SEC);
+}
+
+/** Pure: the issued-store probe's grants — stream INFO on exactly `streams`, nothing else. */
+export function streamInfoGrants(streams: readonly string[]): Grants {
+  return { pub: streams.map((s) => `$JS.API.STREAM.INFO.${s}`), sub: [] };
+}
+
+/** The cred an issued-store read runs with: undefined on an open mesh, else a fresh one signed for exactly `streams`. */
+export async function streamInfoCreds(space: string, streams: readonly string[]): Promise<string | undefined> {
+  if (!loadSpaceAuth(authDir(pawCotalRoot(space)), space)) return undefined;
+  return signScopedCreds(space, "issued-store-probe", newIdentity(), streamInfoGrants(streams), PROBE_TTL_SEC);
 }

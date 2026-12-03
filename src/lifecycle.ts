@@ -57,6 +57,7 @@ import { outsideGuiSession, spawnInGuiSession } from "./gui-session.ts";
 import { withManagerControl, type ManagerControl } from "./control.ts";
 import { withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
 import { customServer, isRemoteSpace, pawServer } from "./server.ts";
+import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
@@ -1873,6 +1874,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     // Assert we CAN start the target BEFORE we kill the known-good manager, else a cmux-no-surface
     // switch would strand us with none.
     assertRuntimeUsable(runtime);
+    await assertIssuedStoresRetained(space, server);
     console.error(
       `paw: switching manager runtime ${running} → ${runtime} — restarting (durable agents re-wake on next chat/open)`,
     );
@@ -1905,6 +1907,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     }
     // No manager running → we're about to START one fresh under `runtime`; cmux needs a surface.
     assertRuntimeUsable(runtime);
+    await assertIssuedStoresRetained(space, server);
   }
 
   if (previous === undefined) {
@@ -2325,6 +2328,8 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     // a SWITCH (the command layer wrote the new preference first), so `running` may differ from the
     // runtime ensureManagerUp brings up next — always reap the OLD one, not the new.
     const running = readRuntimeMarker(space);
+    // A new manager would die on issued stores from before bounded retention: refuse while the old one still serves.
+    await assertIssuedStoresRetained(space, server);
     if (wasRunning) {
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
       await stopOwnedManager(space, opts.onDespawnTargets);

@@ -203,6 +203,16 @@ once the broker is back (cotal's `superviseConnection` → `reestablishLoop`, fo
 
 ## acp
 
+**Refused on cotal 0.192 (2026-12-03).** The vendored `cotal-connector-acp` 0.1.0 (built on @cotal-ai/core 0.84)
+returns a control endpoint `{path, token}` with no `version`, binds its socket at `tmpdir()/cotal-<id>.sock` (not a
+private 0700 dir), passes the token in launch material and sets no `COTAL_CONTROL_KEY`/`COTAL_CONTROL_VERSION`; its
+node and Rust hosts speak the token protocol. 0.192's `controlCall` runs `assertControlEndpoint`, so the manager's
+session and shutdown calls would throw on every acp seat. Until the plugin (TS + Rust host) is rebuilt on 0.192 and
+`ACP_HOST_REV`/`ACP_PLUGIN_INTEGRITY` bumped, every acp spawn throws `acpRefusal` (src/acp-agent.ts) by name: the CLI
+spawn path (`ensureAgentSpawned`, before any trust/consent side effect) and the manager's registered
+`pawAcpConnector.buildLaunch` (revive, teleport, anything else). A persona can still be born with `--agent acp`;
+`pawAcpLaunch` keeps the launch below for the rebuild.
+
 `agent: acp` runs any Agent Client Protocol agent (fx acp, codex-acp, gemini, goose) through the standalone
 plugin `cotal-connector-acp` (~/Github/caffeinum/cotal-connector-acp), vendored as
 `vendor/cotal-connector-acp-<v>.tgz` (a file: dep keeps releases immutable; re-pack + `pnpm update

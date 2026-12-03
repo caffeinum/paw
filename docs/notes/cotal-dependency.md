@@ -48,7 +48,16 @@ execs claude.
 - 0.111+ refuses issued-authority stores created without `allow_msg_ttl` (IssuedStoreBeforeRetentionError) — every
   space a 0.100/0.110 manager ran (`paw`, `team2027`). The remedy (`cotal up --recreate-issued-stores <backup>` with
   every manager in the space stopped) can't run on the team2027 broker (cotal-ai 0.100.2) and invalidates every
-  live generation. Check read-only first: `nats stream info KV_cotal_issued_<s>`.
+  live generation. paw now reads both streams' `allow_msg_ttl` read-only (src/issued-stores.ts, a 60s
+  stream-INFO-only cred signed per read on an authed space) and refuses BEFORE it stops a working manager:
+  `restartManager`, a runtime switch and a fresh start in `ensureManagerUp` all throw `issuedStoreRefusal`; `paw
+  doctor` has an `issued-stores` row (✕ when either predates retention or can't be read). Read 2026-12-03: `paw`
+  (local) and `team2027` (fly) — all four streams before-retention, so a release of this branch refuses every
+  manager (re)start on both until the stores are recreated or the broker is upgraded (operator's call; not done).
+- `agent: acp` is refused at spawn (src/acp-agent.ts `acpRefusal`): the vendored cotal-connector-acp speaks the
+  pre-0.192 control protocol ([agents.md#acp](agents.md#acp)).
+- The re-ported connector patch reaches only node_modules' `mcp.cjs`; the plugin-channel launch (step 2) must point
+  at the patched copy or patch the pinned plugin checkout, and fail loud when its markers are missing.
 - The team2027 broker stays on cotal-ai 0.100.2 (cotal-host/Dockerfile): 0.192 clients against 0.100.2 delivery
   daemons are untested; prove it in the gate.
 
