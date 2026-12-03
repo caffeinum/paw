@@ -36,7 +36,7 @@ This file is the INDEX. The full design notes, incident narratives and rationale
 Pinned **0.192.0** (all `@cotal-ai/*` exact; `@nats-io/transport-node`/`jetstream` exact 3.4.0, as every 0.192
 package pins). Patches: the core patch is DROPPED (meta Ajv + rebind consumer delete upstream; the KV
 CONSUMER.DELETE grants stay refused upstream but 0.192 intercepts the own-watch delete client-side, #4123 —
-`check:kv-consumer-perms` still asserts the old grants); the connector patch is RE-PORTED to 0.192's one-line
+`check:kv-consumer-perms` retired with the patch); the connector patch is RE-PORTED to 0.192's one-line
 minified `dist/mcp.cjs` (goodbye-flush bound + PAW_BACKGROUND_PROBE on Stop/StopFailure/interrupt-idle; regenerate
 with `pnpm patch`, never hand-edit); `@nats-io/transport-node@3.4.0` unchanged. API delta: `loadCotalConfig(root,
 isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint.version`, `probeConnect`

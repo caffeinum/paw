@@ -16,8 +16,9 @@ now pinned EXACT at 3.4.0 — every 0.192 package pins 3.4.0, and a dedupe to 3.
   on KV/CHKV/MEMKV/PKV stay refused upstream (provision-permissions.js, #691), but 0.192 intercepts nats.js's
   predecessor delete for a connection's OWN watch consumers when its claims lack the grant
   (`trackRequestDenials`/`ungrantedOwnWatchDelete`, #4123): no request, no broker Publish Violation; the consumer
-  lingers to the 5-minute inactive threshold. `scripts/check-kv-consumer-perms.ts` still asserts the old patched
-  grants and drives raw nats.js `reset()` (bypassing the interception) — it needs a rewrite or retirement.
+  lingers to the 5-minute inactive threshold. `check:kv-consumer-perms` is RETIRED with the patch: it asserted the
+  dropped grants and drove raw nats.js `reset()`, which goes around the interception. No paw check exercises the
+  interception; the gate's live run is where a `Publish Violation` for `CONSUMER.DELETE.KV_…` would show.
 - `@cotal-ai/connector-claude-code@0.192.0` — RE-PORTED. 0.192's `dist/mcp.cjs` is minified to one line, so both
   hunks are whole-line replacements (≈590KB patch; regenerate with `pnpm patch`, the replacements are
   exact-match-once). (a) the bundled transport's goodbye flush bounded to 1s; (b) PAW_BACKGROUND_PROBE: Stop,
@@ -52,8 +53,22 @@ execs claude.
   stream-INFO-only cred signed per read on an authed space) and refuses BEFORE it stops a working manager:
   `restartManager`, a runtime switch and a fresh start in `ensureManagerUp` all throw `issuedStoreRefusal`; `paw
   doctor` has an `issued-stores` row (✕ when either predates retention or can't be read). Read 2026-12-03: `paw`
-  (local) and `team2027` (fly) — all four streams before-retention, so a release of this branch refuses every
-  manager (re)start on both until the stores are recreated or the broker is upgraded (operator's call; not done).
+  (local) and `team2027` (fly) — all four streams before-retention.
+
+  **MERGE GATE: don't merge or release the 0.192 bump while `paw doctor` shows `issued-stores` ✕ for any space the
+  fleet runs.** Released onto those stores it does this to each such space:
+  1. `paw restart` refuses before it stops anything, so the OLD manager and mailbox keep serving the old code.
+  2. The step 0 persona pass needs those old daemons gone, so it never runs: every persona stays on `cwd:`.
+  3. The new release's readCwd refuses each `cwd:` persona (LegacyCwdError), so every new-CLI / keeper / web path
+     that reads one skips or refuses that agent: the agents become unaddressable from the new paw.
+  4. A crashed or rebooted manager doesn't come back: the fresh start refuses too (after it migrates the personas,
+     so (2)-(3) end there, but the space has no manager until the stores are recreated).
+
+  Order: release step 0 (`cwd:` → `pawCwd:`, commits 58a5a2f through f68bcc6, on cotal 0.110) on its own first
+  and `paw restart --full` each space, so the personas move under a manager that still starts. Then recreate the
+  issued stores (needs the broker on cotal ≥0.111: the team2027 broker is cotal-ai 0.100.2, cotal-host/Dockerfile),
+  and only then release the bump. The persona pass doesn't wait on the gate: a fresh start migrates before it
+  checks the stores, and a restart with no manager running does the same.
 - `agent: acp` is refused at spawn (src/acp-agent.ts `acpRefusal`): the vendored cotal-connector-acp speaks the
   pre-0.192 control protocol ([agents.md#acp](agents.md#acp)).
 - The re-ported connector patch reaches only node_modules' `mcp.cjs`; the plugin-channel launch (step 2) must point
@@ -351,7 +366,7 @@ agent named `vercel`. A manager watches presence only, under its own card name.
   this hunk. Its nats.js rebuild deletes do work, because the permission lives in the JWT the manager mints.
   (Since cotal 0.106 a seat watches neither bucket at all, so this is moot for seats; see "core KV-delete hunks
   after seats read presence on demand" under cotal 0.110.0.)
-- **Proof:** `pnpm check:kv-consumer-perms` runs a private JWT + TLS broker (cotal `serverConfig`, a
+- **Proof (0.110; the check is retired with the patch at 0.192):** `pnpm check:kv-consumer-perms` ran a private JWT + TLS broker (cotal `serverConfig`, a
   self-signed cert, its own log file). For each role it opens a watch the way `kv.watch()` does and drives
   nats.js's own `reset()`:
   1. With the grant minus the new rows (0.100 as shipped), the violation and the leftover `_1` reproduce.

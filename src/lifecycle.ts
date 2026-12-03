@@ -1907,12 +1907,13 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     }
     // No manager running → we're about to START one fresh under `runtime`; cmux needs a surface.
     assertRuntimeUsable(runtime);
+    // The personas move BEFORE the issued-store gate: a refused start must not also leave them on `cwd:`.
+    await migrateBeforeFreshStart(space);
     await assertIssuedStoresRetained(space, server);
   }
 
   if (previous === undefined) {
     // A fresh start (nothing to roll back to): a broker stall is retried, anything else fails loud now.
-    await replaceLegacyMailbox(space);
     const logPath = managerLogPath(space);
     const r = await startWithRetry({
       attempt: async () => {
@@ -2211,6 +2212,7 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
     // The hub before the manager: the connector points every agent the manager spawns at it.
     if (opts.needMesh || opts.needManager) await ensureHub(space);
     let mailboxes: MailboxScan | undefined;
+    let managerError: unknown;
     if (opts.needManager) {
       let probe = opts.managerProbe;
       if (proveByProbe) {
@@ -2218,10 +2220,16 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
         if (!answered) await ensureRemoteMesh(space, server);
         probe = async () => answered;
       }
-      mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager);
+      try {
+        mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager);
+      } catch (e) {
+        managerError = e;
+      }
     }
-    // Any mesh-up context keeps "you" reachable — so a fire-and-forget `paw dm` gets a reply later.
+    // Any mesh-up context keeps "you" reachable — so a fire-and-forget `paw dm` gets a reply later. Even after a
+    // refused manager start: the fresh start may have stopped the old mailbox to move the personas.
     if (opts.needMesh || opts.needManager) ensureMailbox(space, mailboxes);
+    if (managerError !== undefined) throw managerError;
   });
   // A `paw restart` that failed after despawning left its revive list; the manager is up now, so bring
   // those agents back (src/revive.ts). Lazy import: revive.ts reaches addressing.ts, which imports this.
@@ -2284,17 +2292,19 @@ function migrateBeforeStart(space: string): void {
 }
 
 /**
- * A fresh manager start (a crash, then any ensure) beside the space's own mailbox from before pawCwd: that
- * mailbox alone would hold the space, the new supervise would skip the pass and readCwd would refuse every
- * agent, leaving the space empty. So when it is the only holder, it is stopped (ensure() starts the current
- * one right after) and the personas move first, as in a restart. A `paw web` or another holder is left alone.
+ * A fresh manager start (a crash, then any ensure) runs the persona pass itself, before the issued-store gate
+ * can refuse the start: a refused start would otherwise leave every persona on `cwd:` and readCwd refusing each.
+ * The space's own mailbox from before pawCwd alone would hold the space, so when it is the only holder it is
+ * stopped first (ensure() starts the current one after, even on a refused start). Any other holder (a `paw web`)
+ * is left running and the pass names it.
  */
-async function replaceLegacyMailbox(space: string): Promise<void> {
+async function migrateBeforeFreshStart(space: string): Promise<void> {
   try {
     const held = holdOn(pawHomeDir(), space);
-    if (!held || !held.blockers.every((d) => d.kind === "mailbox" && d.space === space)) return;
-    console.error(`paw: space ${space}'s mailbox (pid ${held.blockers.map((d) => d.pid).join(", ")}) predates \`pawCwd:\` — replacing it before the manager starts`);
-    await stopMailbox(space);
+    if (held?.blockers.every((d) => d.kind === "mailbox" && d.space === space)) {
+      console.error(`paw: space ${space}'s mailbox (pid ${held.blockers.map((d) => d.pid).join(", ")}) predates \`pawCwd:\` — replacing it before the manager starts`);
+      await stopMailbox(space);
+    }
     migrateBeforeStart(space);
   } catch (e) {
     console.error(`paw: couldn't replace space ${space}'s mailbox from before \`pawCwd:\` — ${(e as Error).message}`);
@@ -2328,9 +2338,10 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     // a SWITCH (the command layer wrote the new preference first), so `running` may differ from the
     // runtime ensureManagerUp brings up next — always reap the OLD one, not the new.
     const running = readRuntimeMarker(space);
-    // A new manager would die on issued stores from before bounded retention: refuse while the old one still serves.
-    await assertIssuedStoresRetained(space, server);
     if (wasRunning) {
+      // A new manager would die on issued stores from before bounded retention: refuse while the old one still serves.
+      // With none running, the personas move first and ensureManagerUp's fresh start refuses after them.
+      await assertIssuedStoresRetained(space, server);
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
       await stopOwnedManager(space, opts.onDespawnTargets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
