@@ -143,8 +143,9 @@ from the connector's own plugin; the stub claude parses `--channels`/`--settings
 
 2026-12-03, beads-mz792 step 3.
 
-The team2027 broker (cotal-host on Fly, `cotal-ai@0.100.2`, `up --no-manager`) renews its OWN daemon creds; no manager
-anywhere owns them. Checked against the 0.100.2 (what the box runs), 0.110 and 0.192 sources — the path is the same:
+The team2027 broker (cotal-host on Fly, `up --no-manager`; `cotal-ai@0.100.2` until #164 moved it to 0.192.0, deployed
+2026-12-03 ~22:40Z) renews its OWN daemon creds; no manager anywhere owns them. Checked against the 0.100.2, 0.110 and
+0.192 sources (`doctor auth --json` has the same item/renewal fields in all three) — the path is the same:
 
 | cred | where | TTL | renewed by |
 |---|---|---|---|
