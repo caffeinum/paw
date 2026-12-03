@@ -94,9 +94,22 @@ if [ -n "${OFFICE_URL:-}" ] || [ -n "${OFFICE_JOIN_KEY:-}" ]; then
   unset OFFICE_URL OFFICE_JOIN_KEY OFFICE_OWNER_KEY OFFICE_VIEW_KEY   # the broker's own env never holds the office keys
 fi
 
+# Since 0.111 the issued-authority stores need bounded retention, and stores made earlier are refused.
+# The first boot on 0.111+ backs them up and recreates them, once (every paw manager of the space must be
+# stopped with its seats first; every earlier generation refuses afterwards). The marker is written
+# before exec so a crash-restart never repeats it; touch RECREATE_FLAG + restart to force another one.
+RECREATE=""
+RECREATE_DONE=/data/cotal/.issued-stores-recreated
+RECREATE_FLAG=/data/cotal/.recreate-issued-now
+if [ ! -e "$RECREATE_DONE" ] || [ -e "$RECREATE_FLAG" ]; then
+  RECREATE="--recreate-issued-stores /data/cotal/issued-backup-$(date +%Y%m%d%H%M%S)"
+  rm -f "$RECREATE_FLAG"; date -u > "$RECREATE_DONE"
+  echo "start: recreating the issued-authority stores ($RECREATE)" >&2
+fi
+
 cd /data/cotal
 # --foreground: since cotal 0.100 `up` detaches by default and exits 0, which ends the container.
-exec cotal up $ROTATE --foreground --no-manager --space "$COTAL_SPACE" \
+exec cotal up $ROTATE $RECREATE --foreground --no-manager --space "$COTAL_SPACE" \
   --server "tls://$PUBLIC_HOST:4222" --host 0.0.0.0 \
   --store-dir /data/cotal/.cotal/nats \
   --tls-cert "$CERT" --tls-key "$KEY"
