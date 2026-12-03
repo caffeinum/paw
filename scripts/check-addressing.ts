@@ -400,7 +400,7 @@ rmSync(process.env.PAW_HOME!, { recursive: true, force: true });
 // Which process holds a session: cotal stamps COTAL_NAME/COTAL_SPACE into every agent it launches.
 {
   const { parseCotalIdentity } = await import("../src/named.ts");
-  const id = parseCotalIdentity("claude --dangerously-load-development-channels server:cotal TERM=xterm COTAL_NAME=evals COTAL_SPACE=paw HOME=/x");
+  const id = parseCotalIdentity("claude --channels plugin:cotal@cotal-mesh TERM=xterm COTAL_NAME=evals COTAL_SPACE=paw HOME=/x");
   assert(id.name === "evals" && id.space === "paw", "identity: COTAL_NAME/COTAL_SPACE parsed from ps -E");
   assert(parseCotalIdentity("claude --resume abc").name === undefined, "identity: a standalone claude has no cotal identity");
   assert(parseCotalIdentity("x MY_COTAL_NAME=nope COTAL_NAME=evals_2").name === "evals_2", "identity: a suffix-alike variable is not mistaken for COTAL_NAME");

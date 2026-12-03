@@ -58,6 +58,7 @@ import { blockersOf, endCommand, legacyCwdDaemon } from "./persona-cwd-gate.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
+import { channelPolicyProblem, claudeDirs, cotalPluginProblems } from "./cotal-plugin.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
@@ -1133,6 +1134,21 @@ export function checkWorktrees(ctx: DoctorCtx): Row[] {
   return rows;
 }
 
+/** The cotal plugin every claude seat joins through (src/cotal-plugin.ts): the exact cotal release paw's connector is,
+ *  pinned, nothing of it at user scope, and allowed by the organization's channel policy. Every launch refuses the same. */
+export function checkCotalPlugin(ctx: DoctorCtx): Row[] {
+  const dirs = claudeDirs(ctx.env, ctx.home);
+  const { problems, state } = cotalPluginProblems(dirs);
+  const policy = channelPolicyProblem(dirs);
+  const all = [...problems, ...(policy ? [policy] : [])];
+  if (all.length)
+    return [{ id: "cotal.plugin", status: "fail", fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — every spawn refuses: ${all[0]}`, items: all }];
+  const rows: Row[] = [{ id: "cotal.plugin", status: "ok", fact: `cotal plugin ${state!.version} at ${state!.sha.slice(0, 12)} (pinned), allowed by the organization's channel policy` }];
+  if (state!.strayCache.length)
+    rows.push({ id: "cotal.plugin", status: "warn", fact: `claude caches other cotal plugin copies (${state!.strayCache.map(tildeOf(ctx.home)).join(", ")}) — residue of a \`cotal setup\`/\`up\``, command: `rm -rf ${state!.strayCache.join(" ")}` });
+  return rows;
+}
+
 export async function machineChecks(ctx: DoctorCtx): Promise<Row[]> {
   const sync: Array<[string, (c: DoctorCtx) => Row[] | Promise<Row[]>]> = [
     ["disk", checkDisk],
@@ -1159,6 +1175,7 @@ export async function machineChecks(ctx: DoctorCtx): Promise<Row[]> {
     ["container.apiserver", checkContainerApiserver],
     ["container.token", checkContainerToken],
     ["worktrees", checkWorktrees],
+    ["cotal.plugin", checkCotalPlugin],
   ];
   const out = await Promise.all(sync.map(([id, f]) => guard(id, undefined, () => f(ctx))));
   return out.flat();

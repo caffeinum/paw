@@ -1334,7 +1334,7 @@ export async function ensureAgentSpawned(
     // Only Claude Code reads ~/.claude.json's folder trust; other harnesses get confinement alone.
     const cwd = isClaudeHarness(agentType) ? confineAndTrustCwd(opts.cwd) : confineCwdOnly(opts.cwd);
     // Claude's one-time bypass-permissions consent dialog is answered by nobody (cotal's startup watch
-    // knows only the trust dialog + dev-channels gate): pre-accept it like the folder trust (#1).
+    // answers only the plugin channel's notice): pre-accept it like the folder trust (#1).
     if (isClaudeHarness(agentType) && managedLaunchesBypass(readClaudeArgs(config))) ensureBypassConsent();
     // `sandbox: container` (src/sandbox.ts): refuse HERE, at the prompt, what the manager's buildLaunch would
     // refuse anyway — a local space, a harness that can't run in the VM, no folder, no `container`, no image, no token.
@@ -1480,9 +1480,8 @@ export async function ensureAgentSpawned(
       // not yet alive. Under the old blocking `start` a claude that never came up surfaced HERE as a
       // failed reply; now it would surface as a caller timing out somewhere later with no idea why. So
       // paw does the readiness wait itself, re-writing an erased ~/.claude.json trust entry while claude
-      // boots and naming what the pane shows if it never comes up. Both startup prompts (trust dialog,
-      // dev-channels gate) are cotal's to answer since 0.80 (readStartupPrompt).
-      // kit has no TUI: no trust dialog, no dev-channels gate, nothing on a pane to answer.
+      // boots and naming what the pane shows if it never comes up (readStartupPrompt).
+      // kit has no TUI: no trust dialog, no channel notice, nothing on a pane to answer.
       // Nor does hermes: its gateway is a daemon, not a pane to read.
       const watch = kit || hermes || acp ? { poll: () => {}, cause: () => "", stuck: () => false } : startupWatch(opts.space, opts.name, cwd, agentType);
       const uid = typeof (reply.data as { uid?: unknown } | undefined)?.uid === "string" ? (reply.data as { uid: string }).uid : undefined;
@@ -2105,10 +2104,10 @@ export async function waitForMeshLive(
  *     entry (3 of 5 isolated runs, 2026-10-03): the new claude then met its trust dialog. So the
  *     entry is re-checked every poll and re-written when it's gone — that saves every boot that
  *     hasn't READ the file yet, under pty too, where nothing can type into the terminal.
- * (b) PROMPTS, tmux only, READ and never typed at (readStartupPrompt): cotal ≥0.80's runtime answers
- *     the trust dialog ("Yes, I trust this folder") and then the dev-channels gate, each once and in
- *     order, so a paw key would race it. (paw answered the trust dialog itself until 0.81.1; the
- *     original blind Enter picked its default "No, exit" and the agent quit.)
+ * (b) PROMPTS, tmux only, READ and never typed at (readStartupPrompt): a plugin-channel launch carries no
+ *     trust replies (they went with the dev channel), so a trust dialog on screen is a lost pre-trust race
+ *     that ends at cotal's startup bound. (The original blind Enter picked its default "No, exit" and the
+ *     agent quit.)
  * (c) `cause()` names what was seen, for the readiness timeout: an erased trust entry, a prompt
  *     cotal's runtime did not clear, or an unrecognised prompt (its last lines).
  *
@@ -2148,7 +2147,7 @@ export function startupWatch(
         last = seen.screen;
         lastText = seen.text;
         if (seen.screen.kind === "trust")
-          once("trust", `paw: "${name}": claude showed its folder-trust dialog for ${cwd} — cotal's runtime answers it`);
+          once("trust", `paw: "${name}": claude showed its folder-trust dialog for ${cwd} — a concurrent claude rewrite erased paw's pre-trust; nothing answers it, the seat ends at cotal's startup bound`);
         else if (seen.screen.kind === "other" && seen.screen.prompt) once(`other:${tail(seen.text)}`, `paw: "${name}": unrecognised prompt, sent nothing — «${tail(seen.text)}»`);
       } catch (e) {
         once("err", `paw: "${name}": startup watch failed (${(e as Error).message}) — carrying on`);
@@ -2157,13 +2156,12 @@ export function startupWatch(
     cause: () => {
       const bits: string[] = [];
       if (erased) bits.push(`its ~/.claude.json trust entry was erased ${erased}× during the boot (a concurrent claude rewrite; paw re-wrote it)`);
-      if (last?.kind === "trust") bits.push(`it was still at claude's folder-trust dialog, which cotal's runtime answers (see the manager log)`);
-      else if (last?.kind === "dev-channels") bits.push(`it was still at claude's dev-channels gate, which cotal's runtime answers (and ends the seat if it does not show within 15s — see the manager log)`);
+      if (last?.kind === "trust") bits.push(`it was still at claude's folder-trust dialog (paw's pre-trust was erased by a concurrent claude rewrite; start it again)`);
       else if (last?.kind === "other" && last.prompt) bits.push(`it is waiting at an unrecognised prompt: «${tail(lastText)}»`);
       return bits.length ? ` — ${bits.join("; ")}` : "";
     },
     /** Parked at a prompt the last poll saw — a human (or cotal's runtime) has to act; waiting won't help. */
-    stuck: () => last?.kind === "trust" || last?.kind === "dev-channels" || (last?.kind === "other" && !!last.prompt),
+    stuck: () => last?.kind === "trust" || (last?.kind === "other" && !!last.prompt),
   };
 }
 

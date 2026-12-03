@@ -59,7 +59,7 @@ import { withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
 import { customServer, isRemoteSpace, pawServer } from "./server.ts";
 import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
-import { ensureShim, hubEnabled, hubModeFile, hubSocketPath } from "./hub/paths.ts";
+import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
 import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
 import { logOffset } from "./manager-log.ts";
@@ -2150,6 +2150,7 @@ const HUB_READY_MS = 15_000;
  *  every new agent's MCP server at it. */
 export async function ensureHub(space: string): Promise<void> {
   if (!hubEnabled(space)) return;
+  refuseHub(space);
   const path = hubSocketPath(space);
   if (hubProcs(space).length > 0) return;
   ensureShim(daemonRoot());

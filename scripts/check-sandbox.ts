@@ -15,6 +15,9 @@ process.env.PAW_HOME = join(home, ".paw");
 process.env.PAW_ROOT = home;
 for (const k of ["PAW_SPACE", "PAW_COTAL_HUB", "PAW_CONTAINER", "PAW_CLAUDE_TOKEN_FILE", "COTAL_NAME", "COTAL_SPACE"]) delete process.env[k];
 writeFileSync(join(home, ".claude.json"), "{}");
+delete process.env.CLAUDE_CONFIG_DIR;
+const { fakeCotalPlugin } = await import("./fixtures/cotal-plugin.ts");
+const cotalClone = join(fakeCotalPlugin({ dir: join(home, ".claude") }), "plugins", "marketplaces", "cotal-mesh");
 
 let failures = 0;
 const assert = (cond: unknown, msg: string) => {
@@ -136,8 +139,11 @@ const envs = run.flatMap((a, i) => (a === "-e" ? [run[i + 1]] : []));
   assert(envs.includes("CLAUDE_CODE_OAUTH_TOKEN") && envs.every((e) => !e.includes("=")), "-e passes NAMES only (values inherit from the launcher's env)");
   assert(vols.includes(`${folder}:${folder}`), "the agent's folder is mounted read-write at its own path");
   assert(vols.includes(`${sandboxClaudeDir(configPath)}:/paw/claude`), "its own claude config dir is mounted at /paw/claude");
-  const nm = sbx.nodeModulesRoot(spec.args.find((a) => a.includes("connector-claude-code")) ?? run[run.indexOf("--plugin-dir") + 1]);
-  assert(nm && vols.includes(`${nm}:${nm}:ro`), "paw's node_modules (cotal MCP + plugin hooks) is mounted READ-ONLY");
+  assert(vols.includes(`${cotalClone}:${sbx.SANDBOX_COTAL_MARKETPLACE}:ro`), "the pinned cotal-mesh clone (the plugin's seat + hooks) is mounted READ-ONLY at /paw/cotal-mesh");
+  assert(!vols.some((v) => v.includes("node_modules")) && !run.includes("--plugin-dir"), "paw's node_modules is not mounted and no node_modules --plugin-dir is passed");
+  assert(run.includes("--channels") && run[run.indexOf("--channels") + 1] === "plugin:cotal@cotal-mesh", "the VM's claude joins on the plugin channel");
+  const known = JSON.parse(readFileSync(join(sandboxClaudeDir(configPath), "plugins", "known_marketplaces.json"), "utf8"))["cotal-mesh"];
+  assert(known?.installLocation === sbx.SANDBOX_COTAL_MARKETPLACE && /^[0-9a-f]{40}$/.test(known?.source?.ref), "the VM's claude knows cotal-mesh, pinned, at the mounted clone");
   assert(vols.includes(`${join(root, ".cotal", "events")}:${join(root, ".cotal", "events")}`), "the event WAL dir is mounted, read-write");
   const sources = vols.map((v) => v.split(":")[0]);
   assert(!sources.some((s) => s === root || s === join(root, ".cotal") || s.startsWith(join(root, ".cotal", "auth"))), "no mount SOURCE is the cotal root, its .cotal or its auth dir (signer, every agent's creds)");
@@ -150,8 +156,7 @@ const envs = run.flatMap((a, i) => (a === "-e" ? [run[i + 1]] : []));
   assert(vmEnv.CLAUDE_CONFIG_DIR === "/paw/claude" && vmEnv.IS_SANDBOX === "1", "CLAUDE_CONFIG_DIR + IS_SANDBOX for the VM");
   assert(vmEnv.COTAL_TLS === "1" && envs.includes("COTAL_TLS"), "the remote space's COTAL_TLS reaches the seat");
   assert(!envs.includes("COTAL_HOME") && !envs.includes("HOME") && !envs.includes("PATH"), "host-only env (HOME, PATH, COTAL_HOME) is not forwarded");
-  const mcp = JSON.parse(run[run.indexOf("--mcp-config") + 1]) as { mcpServers: Record<string, unknown> };
-  assert(Object.keys(mcp.mcpServers).join() === "cotal", "--mcp-config carries the cotal server only");
+  assert(!run.includes("--mcp-config"), "no --mcp-config reaches the VM (shared host servers carry host secrets; the seat is the plugin's)");
   assert(run.includes("--session-id") && !run.includes("--resume"), "first boot: --session-id (no transcript in the sandbox store yet)");
   assert(/^paw-sbxremote-smoke-[0-9a-f]{6}$/.test(run[run.indexOf("--name") + 1]) && run.includes("paw.space=sbxremote") && run.includes("paw.agent=smoke"), "a fresh, labelled container id per launch");
   assert(run[run.indexOf("-w") + 1] === folder && run[run.indexOf("-m") + 1] === "2G", "workdir = its folder, memory = 2G");
@@ -319,7 +324,7 @@ console.log("the operator's skills + plugins, read-only (src/sandbox-skills.ts)"
   plug("projonly", { "skills/p/SKILL.md": "p" });
   const entry = (n: string, scope = "user") => [{ scope, installPath: join(cache, n, "1.0.0"), version: "1.0.0" }];
   writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: Object.fromEntries(["pure", "cmds", "hooky", "mcpy", "chan", "off"].map((n) => [`${n}@mk`, entry(n)]).concat([["projonly@mk", entry("projonly", "project")], ["ghost@mk", [{ scope: "user", installPath: join(cache, "ghost", "9"), version: "9" }]]])) }));
-  writeFileSync(join(claude, "settings.json"), JSON.stringify({ enabledPlugins: { "pure@mk": true, "cmds@mk": true, "hooky@mk": true, "mcpy@mk": true, "chan@mk": true, "off@mk": false, "projonly@mk": true, "ghost@mk": true } }));
+  writeFileSync(join(claude, "settings.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(claude, "settings.json"), "utf8")), enabledPlugins: { "pure@mk": true, "cmds@mk": true, "hooky@mk": true, "mcpy@mk": true, "chan@mk": true, "off@mk": false, "projonly@mk": true, "ghost@mk": true } }));
 
   const launchRun = (name: string, extra = "") => {
     const cp = persona(name, extra);
@@ -342,7 +347,7 @@ console.log("the operator's skills + plugins, read-only (src/sandbox-skills.ts)"
   assert(exact, `exactly the expected read-only skill/plugin mounts, symlinks resolved on the host${exact ? "" : ` (got ${added.join(" ")})`}`);
   assert(on.vols.indexOf(`${sandboxClaudeDir(on.cp)}:/paw/claude`) < on.vols.findIndex((v) => v.includes(":/paw/claude/skills/")), "…after /paw/claude, so they nest inside it");
   const fromClaude = on.vols.map((v) => v.split(":")[0]).filter((src) => src === claude || src.startsWith(`${claude}/`));
-  assert(fromClaude.every((src) => src === join(sk, "real-skill") || src.startsWith(`${cache}/`)) && on.vols.filter((v) => v.startsWith(`${claude}`)).every((v) => v.endsWith(":ro")), "nothing of the host's ~/.claude but skill/plugin dirs, all :ro (no ~/.claude, credentials, settings, transcripts)");
+  assert(fromClaude.every((src) => src === join(sk, "real-skill") || src === cotalClone || src.startsWith(`${cache}/`)) && on.vols.filter((v) => v.startsWith(`${claude}`)).every((v) => v.endsWith(":ro")), "nothing of the host's ~/.claude but skill/plugin dirs, all :ro (no ~/.claude, credentials, settings, transcripts)");
   assert(!on.vols.some((v) => v.split(":")[0] === claude || v.includes(".trash") || v.includes("notaskill") || v.includes("gone") || v.includes("/hooky/") || v.includes("/mcpy/") || v.includes("/chan/") || v.includes("/off/") || v.includes("/projonly/")), ".trash, non-skills, dangling, ~/.claude itself, hook/MCP/channel plugins, disabled and project-scope ones are not mounted");
   const cotalPluginDir = off.pluginDirs;
   assert(JSON.stringify(on.pluginDirs.filter((d) => !cotalPluginDir.includes(d))) === JSON.stringify(["/paw/plugins/cmds", "/paw/plugins/pure"]), "pure plugins load via --plugin-dir at their in-VM path");
@@ -376,21 +381,18 @@ console.log("the VM's own MCP servers (sandboxOwnMcp)");
     return { cp, r: sp.args.slice(sp.args.indexOf("--") + 1) };
   };
   const own = launchRun("mcpown");
-  const mcp = JSON.parse(own.r[own.r.indexOf("--mcp-config") + 1]) as { mcpServers: Record<string, unknown> };
-  assert(!own.r.includes("--strict-mcp-config") && Object.keys(mcp.mcpServers).join() === "cotal", "default: no --strict-mcp-config (the VM's user/project servers load), --mcp-config still cotal only");
+  assert(!own.r.includes("--strict-mcp-config") && !own.r.includes("--mcp-config"), "default: no --strict-mcp-config (the VM's user/project servers load), no host --mcp-config");
   const settings = JSON.parse(readFileSync(join(sandboxClaudeDir(own.cp), "settings.json"), "utf8"));
   assert(settings.enableAllProjectMcpServers === true && settings.disableClaudeAiConnectors === true, "its settings.json pre-approves the folder's .mcp.json and keeps claude.ai connectors off");
-  const strict = launchRun("mcpstrict", "sandboxOwnMcp: false\n");
-  assert(strict.r.includes("--strict-mcp-config"), "sandboxOwnMcp: false keeps --strict-mcp-config");
+  assert(throwsLike(() => launchRun("mcpstrict", "sandboxOwnMcp: false\n"), /sandboxOwnMcp: false/), "sandboxOwnMcp: false (strict, which drops the plugin seat) is refused");
   assert(throwsLike(() => launchRun("mcpbad", "sandboxOwnMcp: maybe\n"), /sandboxOwnMcp/), "a bad sandboxOwnMcp: throws");
   assert(spec.args.includes("--strict-mcp-config") === false, "the main smoke launch dropped it too");
 }
 
-console.log("cotal-only MCP config");
+console.log("host paths");
 {
-  const r = sbx.cotalOnlyMcpConfig(JSON.stringify({ mcpServers: { cotal: { command: "node", args: ["/x/node_modules/a/mcp.cjs"] }, slack: { command: "slack-mcp", env: { SLACK_TOKEN: "xoxb-secret" } } } }));
-  assert(!r.json.includes("xoxb-secret") && !r.json.includes("slack") && r.cotalPaths[0] === "/x/node_modules/a/mcp.cjs", "a shared server (and its secret env) is dropped");
-  assert(throwsLike(() => sbx.cotalOnlyMcpConfig('{"mcpServers":{}}'), /no cotal MCP server/), "no cotal server ⇒ refused");
+  assert(sbx.sandboxHostPath("ag", join(home, "p.md"), "/root/.paw-github/claude-settings.json") === join(sbx.sandboxHomeDir("ag"), ".paw-github", "claude-settings.json"), "a VM-HOME path in a persona --settings maps to the agent's host home");
+  assert(sbx.sandboxHostPath("ag", join(home, "p.md"), "/Users/x/s.json") === "/Users/x/s.json", "a host path stays");
   assert(sbx.nodeModulesRoot("/r/node_modules/.pnpm/x/node_modules/y/dist/a.cjs") === "/r/node_modules", "the TOPMOST node_modules is the mount");
 }
 

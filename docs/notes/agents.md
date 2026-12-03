@@ -20,7 +20,9 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   and resume the pin for warm continuity, and are now the way to recover a crashed warm agent. The manager
   loads this connector at startup (tsx = no hot-reload), so connector changes need a manager restart;
   a half-applied state (new pinned personas + old manager) boot-fails (`--resume` on a missing id).
-  Pure composition; no cotal edits.
+  Pure composition; no cotal edits. Every claude seat joins on the cotal PLUGIN channel
+  (`--channels plugin:cotal@cotal-mesh`, one merged `--settings` enabling the plugin per launch, no
+  `--strict-mcp-config`, hub/headless refused) — [cotal-dependency.md#the-plugin-channel-2026-12-03](cotal-dependency.md#the-plugin-channel-2026-12-03).
   **NOTE:** it no longer handles cwd — as of cotal #43 the manager owns the working directory
   (`runtime.spawn(name, spec, cwd)`); the connector never sees it. cwd confinement + folder pre-trust
   moved to `src/cwd.ts`, applied at the spawn site.

@@ -9,10 +9,12 @@ import { ADDRESSING_BRIEF, BACKGROUND_BASH_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHAN
 import { beadsDir } from "./beads-dir.ts";
 import { voiceLineFor } from "./personality.ts";
 import { personaTranscriptRoots, readClaudeArgs, readCwd, readHeadless, readNice, readResumeId, readSandbox, transcriptExists } from "./session.ts";
-import { sandboxLaunch } from "./sandbox.ts";
-import { ensureShim, headlessDir, hubEnabled, hubSocketPath } from "./hub/paths.ts";
-import { headlessLaunch } from "./headless.ts";
-import { routeCotalToHub } from "./hub/route.ts";
+import { sandboxHostPath, sandboxLaunch } from "./sandbox.ts";
+import { refuseHub } from "./hub/paths.ts";
+import { assertCotalPlugin, claudeDirs, COTAL_PLUGIN_CHANNEL } from "./cotal-plugin.ts";
+import { assertPluginChannelOnly, toPluginChannel } from "./plugin-launch.ts";
+import { composeLaunchSettings, mcpPluginsToDisable } from "./launch-settings.ts";
+import { pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { isRemoteSpace } from "./server.ts";
 import { localHost, machineName, stampHost } from "./host-stamp.ts";
 import { readTracepaperUrl, routeTracepaperDirect } from "./tracepaper-direct.ts";
@@ -127,33 +129,53 @@ export function niced(spec: LaunchSpec, nice: number): LaunchSpec {
   return nice === 0 ? spec : { ...spec, command: "/usr/bin/nice", args: ["-n", String(nice), spec.command, ...spec.args] };
 }
 
+/** What claude prints once the plugin's channel is registered — the startup watch's `confirm`. Seen, the runtime
+ *  presses Enter once (a no-op on the empty input box) and records the seat `confirmed`. */
+export const PLUGIN_CHANNEL_NOTICE = `messages from ${COTAL_PLUGIN_CHANNEL} inject directly in this session`;
+
+/** cotal's dev-channel wording, which a plugin-channel seat never shows. launchHint goes; the other two are reworded. */
+const { launchHint: _devLaunchHint, ...claudeCapabilities } = claudeConnector;
+
 export const pawConnector: Connector = {
-  // Inherit EVERY capability the claude connector declares (eventChannel, requires, supportsPrompt,
-  // launchHint, …), then override only the name and the launch. cotal ≥0.5x refuses to start a seat
+  // Inherit EVERY capability the claude connector declares (eventChannel, requires, supportsPrompt, …), then
+  // override only the name, the launch and the dev-channel wording. cotal ≥0.5x refuses to start a seat
   // whose connector lacks `eventChannel` ("does not publish an AG-UI event plane") — a hand-copied
   // subset of fields silently dropped it, and every spawn failed. New upstream capabilities now
   // travel without paw having to learn their names.
-  ...claudeConnector,
+  ...claudeCapabilities,
   kind: "connector",
   name: "paw",
+  onceNeedsConfirmed: `its startup did not show the ${COTAL_PLUGIN_CHANNEL} channel registered ("${PLUGIN_CHANNEL_NOTICE}")`,
+  idleWakeNeedsConfirmed: `claude never showed the ${COTAL_PLUGIN_CHANNEL} channel registered, so mesh traffic does not wake it while idle — check \`paw doctor\` (cotal.plugin) and the organization's allowedChannelPlugins`,
   buildLaunch(opts: LaunchOpts): LaunchSpec {
+    // Every claude seat is the cotal plugin's (src/cotal-plugin.ts): refuse here, before anything is written,
+    // a plugin that isn't exactly this cotal release, and hub mode, which can't serve it.
+    refuseHub(opts.space);
+    if (readHeadless(opts.configPath))
+      throw new Error(`paw: "${opts.name}" is headless, which needs the cotal hub to deliver its messages — the hub can't serve the plugin channel seat, so headless agents are off; drop \`headless:\` from its persona`);
+    const dirs = claudeDirs();
+    assertCotalPlugin(dirs);
+    // `mcpServersExclusive`: cotal hands claude only the servers `paw mcp` shares and passes no ambient server's
+    // env. cwd is NOT passed on: cotal ≥0.145 then asserts a user-scope `cotal` MCP entry for its dev channel, which
+    // the plugin channel replaces (and paw never writes). The folder's claude trust is paw's (below).
+    const cotalOpts: LaunchOpts = { ...opts, cwd: undefined, mcpServersExclusive: true, ...remoteTlsEnv(opts) };
+    // A spawn preview: cotal's own validation, nothing written.
+    if (opts.validateOnly) return claudeConnector.buildLaunch(cotalOpts);
     // The card's `meta.host` comes from the persona's `host:` (src/host-stamp.ts): stamped HERE, by the
     // machine about to launch it, so `paw status`/`paw chat` anywhere on the mesh can say where it runs.
     // No persona (a bare cotal_spawn peer) ⇒ nothing to stamp, and its card claims no host.
     if (opts.configPath) stampHost(opts.configPath, { host: localHost(), machine: machineName(opts.space) });
-    // cotal ≥0.84 loads claude's NATIVE MCP sources (user/project/plugin/claude.ai connectors) unless the
-    // caller marks the selection exclusive — and the manager marks it only when a persona names
-    // `shareTools:`. paw's contract is cotal + the servers `paw mcp` shares and nothing else (a fleet each
-    // booting every ambient helper eats the machine), so every paw launch is exclusive: `--strict-mcp-config`.
-    const spec = claudeConnector.buildLaunch({ ...opts, mcpServersExclusive: true, ...remoteTlsEnv(opts) });
+    const spec = claudeConnector.buildLaunch(cotalOpts);
     const args = [...spec.args];
-    // `sandbox: container` (src/sandbox.ts): the seat runs its OWN cotal MCP inside the VM, so neither the
-    // hub's host socket nor tracepaper's host-loopback server applies — both rewrites are skipped for it.
+    toPluginChannel(args);
+    // `sandbox: container` (src/sandbox.ts): the seat runs inside the VM, so tracepaper's host-loopback server
+    // doesn't apply to it.
     const sandboxed = readSandbox(opts.configPath) !== undefined;
-
-    // Hub mode (`paw hub on`, read per spawn): the cotal MCP server is the hub's C shim, not a node process per agent
-    // (src/hub/). ensure() starts the hub; the shim is built here on first use if the tree lacks one.
-    if (!sandboxed && hubEnabled(opts.space)) routeCotalToHub(args, ensureShim(), hubSocketPath(opts.space));
+    // The folder-trust dialog cotal's startup watch used to answer: paw pre-trusts what its own policy trusts
+    // (src/cwd.ts) for EVERY spawn here, cotal_spawn peers included. A folder outside it meets the dialog, and the
+    // seat ends loudly at cotal's startup bound.
+    const trusted = !sandboxed && opts.cwd ? pawTrustedFolder(opts.cwd) : undefined;
+    if (trusted) pretrustFolder(trusted);
 
     // tracepaper direct (src/tracepaper-direct.ts): one shared HTTP server instead of a ~17MB stdio
     // bridge per agent. The canvas follows the agent's folder, read from its persona.
@@ -163,18 +185,6 @@ export const pawConnector: Connector = {
       if (!cwd) throw new Error(`paw: tracepaper direct needs "${opts.name}"'s folder (persona pawCwd:) to pick its canvas — none in ${opts.configPath}`);
       routeTracepaperDirect(args, tpUrl, cwd);
     }
-
-    // KEEP cotal's `--dangerously-load-development-channels server:cotal` intact. It is NOT a no-op:
-    // it is the channel-REGISTRATION gate that lets claude 2.1.x honour cotal's
-    // notifications/claude/channel wake nudges, so an idle agent wakes on a peer DM instead of only
-    // draining at its next turn. (It's hidden from --help and tolerated when passed, which earlier
-    // fooled us into stripping it as "dead" — verified live that stripping makes idle agents go
-    // deaf.) cotal also sets COTAL_CHANNEL=1 to force the server to emit. paw must not touch it.
-
-    // NOTE: cwd confinement + folder pre-trust used to live here (the connector once received the cwd
-    // on LaunchOpts). As of cotal's per-agent cwd landing upstream (#43), the MANAGER owns the working
-    // directory and passes it straight to the runtime — the connector never sees it. So that safety
-    // step moved to paw's spawn site (src/cwd.ts `confineAndTrustCwd`, called by ensureAgentSpawned).
 
     // cotal ≥0.80 launches every managed claude with `--permission-mode bypassPermissions` unless its
     // own launch options name one. paw owns the mode (PAW_PERMISSION), so cotal's pair is dropped and
@@ -208,6 +218,9 @@ export const pawConnector: Connector = {
     // claude resolves a repeated flag to the last occurrence. Session flags are never stored here —
     // the durable pin above owns those, and two sources for one session is how you get two writers.
     args.push(...readClaudeArgs(opts.configPath));
+    assertPluginChannelOnly(args);
+    // ONE --settings (claude keeps the last): cotal's, the persona's and paw's per-launch plugin enablement merged.
+    composeLaunchSettings(args, { disable: mcpPluginsToDisable(dirs), hostPath: (p) => (sandboxed ? sandboxHostPath(opts.name, opts.configPath!, p) : p) });
 
     // The fleet's shared task list (beads). BEADS_DIR pins every agent to the machine-wide global db
     // (~/.beads) regardless of cwd — bd resolves a repo-local .beads FIRST otherwise, so an agent in
@@ -216,25 +229,20 @@ export const pawConnector: Connector = {
     // BEADS_ACTOR makes the audit trail honest: without it bd falls back to git user.name and every
     // agent-filed task reads "created by Aleksey Bykhun" — the one fact the operator's hover card
     // exists to answer ("which agent filed this?") fabricated away by a default.
-    // PAW_BACKGROUND_PROBE: the patched connector's Stop hook loads this module (from the SAME release as this
-    // connector) to report a turn that ended with background work still running as working, not idle (beads-y1eg).
-    // A sandboxed seat gets no probe (the VM is passed COTAL_* + PASS_ENV only) and reports plain idle.
+    // PAW_BACKGROUND_PROBE: read by the PATCHED connector's Stop hook (node_modules mcp.cjs) to report a turn that ended
+    // with background work still running as working (beads-y1eg). A plugin-channel seat runs the marketplace's
+    // unpatched mcp.cjs, so it reports plain idle until that lands upstream; the office still infers background work
+    // from transcripts (src/office-background.ts).
     const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE };
 
-    // A sandboxed seat is a VM with its own CPUs: `nice` on the host-side launcher would schedule nothing. Before
-    // headless: sandboxLaunch refuses a headless persona (it needs the hub's host socket).
-    if (sandboxed) return sandboxLaunch({ ...spec, args, env }, { space: opts.space, name: opts.name, configPath: opts.configPath });
+    // The startup watch waits for the plugin channel's registration notice. cotal's workspace-trust replies went
+    // with the cwd (above), and its once-seat `confirmNotice` names server:cotal, which never shows; its ready texts
+    // and blockers stay.
+    const { confirmBefore: _trustReplies, confirmNotice: _devNotice, ...plugin } = { ...spec, args, env, confirm: PLUGIN_CHANNEL_NOTICE };
 
-    // `headless: true` in the persona: the same launch, run as `claude -p` stream-json with no TUI
-    // (docs/notes/headless.md). -p drops the channel push, so the HUB is what wakes it — no hub, no
-    // way to deliver a DM, so refuse rather than boot a deaf agent.
-    if (readHeadless(opts.configPath)) {
-      if (!hubEnabled(opts.space))
-        throw new Error(`paw: "${opts.name}" is headless, which needs the cotal hub to deliver its messages — \`paw hub on --space ${opts.space}\` first`);
-      return niced(headlessLaunch({ ...spec, args, env }, headlessDir(opts.space, opts.name)), readNice(opts.configPath));
-    }
-
-    return niced({ ...spec, args, env }, readNice(opts.configPath));
+    // A sandboxed seat is a VM with its own CPUs: `nice` on the host-side launcher would schedule nothing.
+    if (sandboxed) return sandboxLaunch(plugin, { space: opts.space, name: opts.name, configPath: opts.configPath });
+    return niced(plugin, readNice(opts.configPath));
   },
 };
 

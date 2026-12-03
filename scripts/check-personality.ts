@@ -27,6 +27,7 @@ delete process.env.PAW_PERSONALITY;
 
 const P = await import("../src/personality.ts");
 const { setPersonaKeys, ensurePersonaFile, personaFilePath, folderToName } = await import("../src/addressing.ts");
+await (await import("./fixtures/cotal-plugin.ts")).fakeCotalPlugin();
 const { meshBrief, pawConnector } = await import("../src/connector.ts");
 const { kitBrief, readKitPersona } = await import("../src/kit.ts");
 const { loadAgentFile } = await import("@cotal-ai/core");

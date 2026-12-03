@@ -12,6 +12,7 @@
  * The hub writes each mesh wake into the FIFO as a stream-json user message (src/hub/headless.mjs).
  */
 import type { LaunchSpec } from "@cotal-ai/core";
+import { COTAL_PLUGIN_CHANNEL } from "./cotal-plugin.ts";
 
 export const HEADLESS_SH = [
   `d=$1; shift`,
@@ -21,7 +22,6 @@ export const HEADLESS_SH = [
   `exec "$@" 0<>"$d/in" 1>"$d/out.jsonl"`,
 ].join("\n");
 
-const DEV_CHANNELS = "--dangerously-load-development-channels";
 const PRINT_FLAGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 
 /** Rewrite a finished claude launch into its headless form. Pure. Throws on what headless can't carry. */
@@ -30,13 +30,13 @@ export function headlessLaunch(spec: LaunchSpec, dir: string): LaunchSpec {
   // cotal puts an initial prompt first as a positional; `-p` stream-json takes turns on stdin only.
   if (args.length && !args[0]!.startsWith("-"))
     throw new Error("paw: a headless agent takes no initial prompt — DM it once it is up instead");
-  // `--dangerously-load-development-channels` STAYS although -p drops the channel push (the hub
-  // delivers the wake instead): -p accepts it without the TUI's confirmation gate (claude 2.1.289),
-  // and it is how src/named.ts tells a mesh agent from a hand-run claude (the two-writer guard).
-  if (!args.includes(DEV_CHANNELS)) throw new Error("paw: headless launch lost the dev-channels flag — named.ts would take it for a hand-run claude");
+  // The plugin channel flag STAYS although -p drops the channel push: it is how src/named.ts tells a mesh
+  // agent from a hand-run claude (the two-writer guard). (The connector refuses headless today — the hub that
+  // would wake it can't serve the plugin seat.)
+  if (!args.some((a, i) => a === "--channels" && args[i + 1] === COTAL_PLUGIN_CHANNEL)) throw new Error(`paw: headless launch lost --channels ${COTAL_PLUGIN_CHANNEL} — named.ts would take it for a hand-run claude`);
   for (const f of ["-p", "--print", "--input-format", "--output-format"])
     if (args.includes(f)) throw new Error(`paw: a headless agent sets ${f} itself — remove it from the agent's claudeArgs`);
-  // No TUI ⇒ no dev-channels gate, no workspace-trust dialog and no input screen for a runtime to
+  // No TUI ⇒ no channel notice, no workspace-trust dialog and no input screen for a runtime to
   // watch. Every startup-watch field goes with `confirm`: cotal's runtimes refuse `confirmBefore` (≥0.80,
   // the trust replies), `confirmReady` (≥0.85, the input-screen texts) and `confirmBlockers` (≥0.109.14,
   // the screens it never answers) without a final `confirm`.

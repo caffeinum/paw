@@ -1,9 +1,10 @@
 /**
  * `paw mcp` — which of YOUR MCP servers paw's agents get.
  *
- * A paw agent launches with cotal's MCP server and nothing else: the connector always emits
- * `--strict-mcp-config`, which drops every ambient server, because several agents each booting a heavy
- * helper would eat the machine. Sharing one is therefore a deliberate act, and until now it had no
+ * A paw agent launches with the cotal plugin's MCP server and the servers shared here. It can no longer use
+ * `--strict-mcp-config` (claude connects no plugin server under it, and the seat is the plugin's), so the
+ * operator's USER-scope servers (~/.claude.json mcpServers) load too; MCP-carrying user plugins and claude.ai
+ * connectors are turned off per launch (src/launch-settings.ts). Sharing one is a deliberate act, and until now it had no
  * surface at all — you had to hand-write cotal's config file and know that paw spawns under the
  * connector name `claude`.
  *

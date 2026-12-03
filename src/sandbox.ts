@@ -10,12 +10,13 @@
  *    `.claude.json`, settings — so `--resume` finds the session after any restart;
  *  - its persistent HOME ($PAW_HOME/containers/<name>) at /root — `~/.env` (auto-sourced by every bash), dotfiles,
  *    CLI installs; the rest of the VM's filesystem is wiped every launch;
- *  - READ-ONLY: paw's node_modules (the cotal MCP server + plugin hooks claude starts as its children), the
- *    launch's material dir(s) (its mesh creds, persona file, paw-brief.md), a TLS CA file if one is set;
+ *  - READ-ONLY: the pinned cotal-mesh marketplace clone at /paw/cotal-mesh (the cotal plugin: the seat claude
+ *    starts as its MCP child, and its hooks), the launch's material dir(s) (its mesh creds, persona file,
+ *    paw-brief.md), a TLS CA file if one is set;
  *  - read-write: `<cotal root>/.cotal/events` (the MCP server's event write-ahead log) — never the root itself,
  *    which holds the space's signer on a remote space;
  *  - READ-ONLY: the operator's skills and pure plugins (src/sandbox-skills.ts), each its own mount, never ~/.claude.
- * `--strict-mcp-config` is dropped (persona `sandboxOwnMcp: false` keeps it): the VM's own user/project MCP servers load.
+ * No `--strict-mcp-config` (it would cut off the plugin's seat): the VM's own user/project MCP servers load.
  * Claude authenticates with the operator's OAuth token, read by the launcher from a 0600 file into the
  * environment (never argv, never the LaunchSpec, never a persona or a log line).
  *
@@ -33,6 +34,7 @@ import { isRemoteSpace } from "./server.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
+import { assertCotalPlugin, claudeDirs, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL } from "./cotal-plugin.ts";
 import { collectSandboxSkills, readSandboxSkills, SANDBOX_SKILLS_MOUNT, type SandboxSkillSet, type SkillSelection } from "./sandbox-skills.ts";
 
 /** Where the agent's claude config dir is mounted inside the VM (the image's CLAUDE_CONFIG_DIR). */
@@ -230,8 +232,9 @@ export function readSandboxForward(configPath: string | undefined): boolean {
   if (v === "false") return false;
   throw new Error(`paw: sandboxForward: in ${configPath} is "${v}" — expected true or false`);
 }
-/** Persona `sandboxOwnMcp:` — `false` keeps `--strict-mcp-config` (only cotal); default on: the VM's own user- and
- *  project-scope MCP servers (`claude mcp add -s user …` inside the VM, the folder's `.mcp.json`) load too. */
+/** Persona `sandboxOwnMcp:` — default on: the VM's own user- and project-scope MCP servers (`claude mcp add -s user …`
+ *  inside the VM, the folder's `.mcp.json`) load. `false` asked for `--strict-mcp-config`, under which claude connects
+ *  no plugin server — the seat's own — so it is refused at launch. */
 export function readSandboxOwnMcp(configPath: string | undefined): boolean {
   const v = scalarKey(configPath, "sandboxOwnMcp");
   if (v === undefined || v === "true") return true;
@@ -378,21 +381,22 @@ export function nodeModulesRoot(p: string): string | undefined {
   return i === -1 ? undefined : parts.slice(0, i + 1).join(sep) || undefined;
 }
 
-type McpConfig = { mcpServers?: Record<string, { command?: string; args?: string[] }> };
+/** Where the host's pinned cotal-mesh marketplace clone is mounted, read-only, in the VM: the VM's claude loads the
+ *  cotal plugin (its seat, its hooks) from there, exactly the release the host's checks pinned. */
+export const SANDBOX_COTAL_MARKETPLACE = "/paw/cotal-mesh";
 
-/** Keep ONLY the cotal server in the launch's `--mcp-config` (inline JSON or a file): servers `paw mcp`
- *  shares run host commands with host secrets in their env — neither belongs in the VM. */
-export function cotalOnlyMcpConfig(value: string): { json: string; cotalPaths: string[] } {
-  const raw = value.trim().startsWith("{") ? value : readFileSync(value, "utf8");
-  const cfg = JSON.parse(raw) as McpConfig;
-  const cotal = cfg.mcpServers?.cotal;
-  if (!cotal) throw new Error("paw: the claude launch carries no cotal MCP server — a sandboxed agent would never reach the mesh");
-  return { json: JSON.stringify({ mcpServers: { cotal } }), cotalPaths: (cotal.args ?? []).filter((a) => isAbsolute(a)) };
+/** A path a sandboxed seat's own argv names, as the host sees it: under its VM HOME or claude dir → the host dir
+ *  mounted there; anything else is already a host path. */
+export function sandboxHostPath(name: string, configPath: string, p: string): string {
+  const under = (mount: string) => p === mount || p.startsWith(`${mount}/`);
+  if (under(SANDBOX_HOME_MOUNT)) return join(sandboxHomeDir(name), p.slice(SANDBOX_HOME_MOUNT.length));
+  if (under(SANDBOX_CLAUDE_MOUNT)) return join(sandboxClaudeDir(configPath), p.slice(SANDBOX_CLAUDE_MOUNT.length));
+  return p;
 }
 
 /** Seed the agent's own claude config so the VM's first boot needs no human: onboarding done, its folder
  *  trusted, bypass-mode consent given. Merged into what is there; claude's own keys are kept. */
-export function seedSandboxClaude(dir: string, cwd: string, opts: { ownMcp?: boolean } = {}): void {
+export function seedSandboxClaude(dir: string, cwd: string, opts: { ownMcp?: boolean; cotalPin?: string } = {}): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const merge = (file: string, edit: (o: Record<string, unknown>) => void) => {
     const p = join(dir, file);
@@ -413,7 +417,22 @@ export function seedSandboxClaude(dir: string, cwd: string, opts: { ownMcp?: boo
     o.disableClaudeAiConnectors = true;
     // Own MCP on: the folder's `.mcp.json` servers start without the approval dialog nobody is at the pty to answer.
     if (opts.ownMcp) o.enableAllProjectMcpServers = true;
+    // The cotal-mesh marketplace, declared and pinned as on the host (src/cotal-plugin.ts); enabled per launch only.
+    if (opts.cotalPin) {
+      const markets = (o.extraKnownMarketplaces ??= {}) as Record<string, unknown>;
+      markets[COTAL_MARKETPLACE] = { source: { source: "git", url: COTAL_MARKETPLACE_URL, ref: opts.cotalPin } };
+    }
   });
+  if (opts.cotalPin) {
+    mkdirSync(join(dir, "plugins"), { recursive: true, mode: 0o700 });
+    merge(join("plugins", "known_marketplaces.json"), (o) => {
+      o[COTAL_MARKETPLACE] = {
+        source: { source: "git", url: COTAL_MARKETPLACE_URL, ref: opts.cotalPin },
+        installLocation: SANDBOX_COTAL_MARKETPLACE,
+        lastUpdated: new Date().toISOString(),
+      };
+    });
+  }
 }
 
 /** Env the VM gets, by NAME only (`-e KEY` inherits the launcher's value — no value is ever on argv). */
@@ -444,31 +463,20 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
   const configPath = o.configPath!;
   const claudeDir = sandboxClaudeDir(configPath);
   const ownMcp = readSandboxOwnMcp(configPath);
-  seedSandboxClaude(claudeDir, cwd, { ownMcp });
+  if (!ownMcp)
+    throw new Error(`paw: "${o.name}" sets sandboxOwnMcp: false, which meant --strict-mcp-config — under it claude connects no plugin server, and the seat is the cotal plugin's; drop the key`);
+  const plugin = assertCotalPlugin(claudeDirs(env));
+  seedSandboxClaude(claudeDir, cwd, { ownMcp, cotalPin: plugin.sha });
   const home = claimSandboxHome(o.space, o.name, env);
 
   const args = [...spec.args];
-  // Inside the VM, user/project MCP scope is the VM's OWN config (/paw/claude/.claude.json, the folder's .mcp.json),
-  // so the host's reason for --strict-mcp-config (ambient host helpers) doesn't apply. --mcp-config stays cotal-only.
-  if (ownMcp) for (let i; (i = args.indexOf("--strict-mcp-config")) !== -1; ) args.splice(i, 1);
+  // The seat is the cotal plugin's server, loaded from the pinned clone mounted at SANDBOX_COTAL_MARKETPLACE. The
+  // servers `paw mcp` shares run host commands with host secrets in their env — none goes into the VM, so the whole
+  // --mcp-config goes. The VM's own user/project MCP scope (/paw/claude/.claude.json, the folder's .mcp.json) loads.
+  if (!args.includes("--channels")) throw new Error("paw: the claude launch carries no plugin channel — a sandboxed agent would never reach the mesh");
+  for (let i; (i = args.indexOf("--mcp-config")) !== -1; ) args.splice(i, 2);
   const ro = new Set<string>();
   const rw = new Map<string, string>([[cwd, cwd], [claudeDir, SANDBOX_CLAUDE_MOUNT], [home, SANDBOX_HOME_MOUNT]]);
-
-  const pluginAt = args.indexOf("--plugin-dir");
-  if (pluginAt !== -1) {
-    const nm = nodeModulesRoot(args[pluginAt + 1]);
-    if (!nm) throw new Error(`paw: the cotal plugin dir ${args[pluginAt + 1]} is not inside a node_modules — can't mount it into the sandbox`);
-    ro.add(nm);
-  }
-  const mcpAt = args.indexOf("--mcp-config");
-  if (mcpAt === -1) throw new Error("paw: the claude launch has no --mcp-config — a sandboxed agent would never reach the mesh");
-  const mcp = cotalOnlyMcpConfig(args[mcpAt + 1]);
-  args[mcpAt + 1] = mcp.json;
-  for (const p of mcp.cotalPaths) {
-    const nm = nodeModulesRoot(p);
-    if (!nm) throw new Error(`paw: the cotal MCP server ${p} is not inside a node_modules — can't mount it into the sandbox`);
-    ro.add(nm);
-  }
   const promptFile = args.indexOf("--append-system-prompt-file");
   if (promptFile !== -1) ro.add(dirname(args[promptFile + 1]));
   for (const a of spec.artifacts ?? []) ro.add(a);
@@ -546,6 +554,7 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
     "-v", `${seatDir}:${SANDBOX_SEAT_MOUNT}:ro`,
     "-v", `${credsMirror}:${credsTarget}:ro`,
     ...[...ro].filter((p) => ![...rw.keys()].includes(p)).flatMap((p) => ["-v", `${p}:${p}:ro`]),
+    "-v", `${plugin.clone}:${SANDBOX_COTAL_MARKETPLACE}:ro`,
     // AFTER /paw/claude: each nests inside it (or under /paw/plugins), read-only.
     ...skills.mounts.flatMap((m) => ["-v", `${m.host}:${m.vm}:ro`]),
     ...[...new Set(passed)].flatMap((k) => ["-e", k]),

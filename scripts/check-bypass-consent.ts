@@ -110,7 +110,7 @@ ok("a missing log yields no diagnostic", seatDiagnostic(log, "first", 0) === und
 appendFileSync(log, `seat reaped: first (UOLD, uid u1, pid 1) - it exited; exit code 1; diagnostic: an OLD death\n`);
 const from = logOffset(log);
 ok("only lines from before the spawn: nothing", seatDiagnostic(log, "first", from) === undefined);
-const CONFIRM = `Cotal startup confirmation failed: prompt "WARNING: Loading development channels" did not appear within 15000ms.`;
+const CONFIRM = `Cotal startup confirmation failed: prompt "messages from plugin:cotal@cotal-mesh inject directly in this session" did not appear within 15000ms.`;
 appendFileSync(
   log,
   [

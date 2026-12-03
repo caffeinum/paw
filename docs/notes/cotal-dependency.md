@@ -25,8 +25,9 @@ now pinned EXACT at 3.4.0 — every 0.192 package pins 3.4.0, and a dedupe to 3.
   StopFailure AND the new interrupt-watch idle path (`endInterruptedTurn`) report `working` + `background: …`
   through `idleOrBackground`; UserPromptSubmit, a prompt-less PreToolUse turn start and SessionEnd clear it.
   `structured-host.cjs` bundles the same transport; paw runs no structured seats, so it is left unpatched.
-  In PLUGIN-channel launches (step 2) claude runs the plugin cache's own mcp.cjs, not node_modules', so these hunks
-  reach only node_modules seats (hub, sandbox) — upstream them.
+  Since the plugin channel (below) claude runs the cotal-mesh plugin's own mcp.cjs, not node_modules', so these
+  hunks reach NO claude seat (the hub is refused, the sandbox loads the plugin too) — upstream them. Until then a
+  seat's Stop reports plain idle (the office still infers background work from transcripts).
 - `@nats-io/transport-node@3.4.0` — unchanged (3.5.0 skips the flush on stale/internal closes but still awaits an
   explicit `close()` unbounded).
 
@@ -42,10 +43,6 @@ from `/tmp/cotal-control.sock` to `/tmp/cotal-control/ctl.sock`, made by the VM 
 execs claude.
 
 **Not fixed by the bump (handed on).**
-- `claudeConnector.buildLaunch` with `opts.cwd` (the 0.192 manager always passes it) throws unless
-  `~/.claude.json` or `<cwd>/.mcp.json` declares an MCP server `cotal` (`assertChannelServerDeclared`, 0.145) — the
-  dev-flag `server:cotal` channel. paw never writes that user-scope entry; the plugin-channel launch replaces the
-  dev-flag path. Until then every managed claude spawn is refused LOUDLY by cotal (never a deaf seat).
 - 0.111+ refuses issued-authority stores created without `allow_msg_ttl` (IssuedStoreBeforeRetentionError) — every
   space a 0.100/0.110 manager ran (`paw`, `team2027`). The remedy (`cotal up --recreate-issued-stores <backup>` with
   every manager in the space stopped) can't run on the team2027 broker (cotal-ai 0.100.2) and invalidates every
@@ -71,10 +68,43 @@ execs claude.
   checks the stores, and a restart with no manager running does the same.
 - `agent: acp` is refused at spawn (src/acp-agent.ts `acpRefusal`): the vendored cotal-connector-acp speaks the
   pre-0.192 control protocol ([agents.md#acp](agents.md#acp)).
-- The re-ported connector patch reaches only node_modules' `mcp.cjs`; the plugin-channel launch (step 2) must point
-  at the patched copy or patch the pinned plugin checkout, and fail loud when its markers are missing.
+- The re-ported connector patch reaches only node_modules' `mcp.cjs`, which no claude seat runs any more (above).
 - The team2027 broker stays on cotal-ai 0.100.2 (cotal-host/Dockerfile): 0.192 clients against 0.100.2 delivery
   daemons are untested; prove it in the gate.
+
+### The plugin channel (2026-12-03)
+
+Every claude seat joins on the cotal plugin: `--channels plugin:cotal@cotal-mesh` (src/plugin-launch.ts), the only
+launch path. cotal ≥0.145 binds the old `--dangerously-load-development-channels server:cotal` only to a server a
+user-scope `cotal` MCP entry declares (global state paw never writes), and the organization admits the plugin
+through `allowedChannelPlugins` with no dev prompt. What the connector does to cotal's launch:
+- calls `claudeConnector.buildLaunch` WITHOUT `cwd` (its declared-server assert, and its workspace-trust replies,
+  go with it — paw pre-trusts the folder itself, in the connector right before the launch);
+- replaces the dev pair with `--channels plugin:cotal@cotal-mesh`, drops `--plugin-dir <node_modules connector>` (its
+  hooks would run twice) and cotal's own `cotal` entry from `--mcp-config` (the plugin's `plugin:cotal:cotal` is the
+  seat; it inherits claude's env — launch material, control socket, COTAL_* — exactly as cotal's entry did);
+- drops `--strict-mcp-config`: claude connects NO plugin server under it. So the operator's USER-scope
+  `~/.claude.json` servers now load into every agent (no per-launch setting turns them off; only managed
+  settings can) — move them out of user scope if an agent must not have them;
+- merges every `--settings` (cotal's, a persona's claudeArgs file — the GitHub App identity — and paw's) into ONE
+  inline value (claude keeps the last one, src/launch-settings.ts): `enabledPlugins["cotal@cotal-mesh"] = true` per
+  launch (never user/local scope: it would add cotal's 11 hooks to every claude session), every other user-enabled
+  plugin that ships MCP servers `false` (artil, slack today — their skills go with them), `disableClaudeAiConnectors`;
+- `confirm` = claude's registration notice `messages from plugin:cotal@cotal-mesh inject directly in this session`;
+  `onceNeedsConfirmed`/`idleWakeNeedsConfirmed` reworded for it, `launchHint` dropped;
+- refuses hub mode and `headless:` (the hub can't serve a seat whose command comes from the plugin's .mcp.json;
+  `paw hub on` and `ensureHub` refuse too; the hub code is dormant).
+The pin (src/cotal-plugin.ts, checked on EVERY launch and by doctor `cotal.plugin`): `PLUGIN_PINS` maps the
+connector version to the Cotal.git commit its tag names (0.192.0 → 1fa7d3f8b9c3…); `~/.claude/settings.json`
+`extraKnownMarketplaces["cotal-mesh"].source.ref` must be that SHA (claude then never moves the clone), the clone's
+HEAD must be it, its `claude-plugin/cotal` plugin.json version must equal the connector's, a cached copy of that
+version must equal the clone's seat/mcp/hook; no user-scope enable, no user `cotal` MCP entry, no user install.
+Doctor also checks the org's cached `remote-settings.json` allows the plugin and flags stray cache copies.
+Sandboxed seats: the clone is mounted ro at `/paw/cotal-mesh`, the VM's claude dir gets the same pinned
+marketplace (`settings.json` + `plugins/known_marketplaces.json`), no `--mcp-config` reaches the VM, and
+`sandboxOwnMcp: false` (strict) is refused. The mesh-seat marker in `ps` (named.ts) is `--channels
+plugin:cotal@cotal-mesh`. Unproven until the gate: flag-scope enablement loading the plugin with no install
+record, and the VM's claude accepting the mounted marketplace.
 
 ## cotal 0.110.0
 

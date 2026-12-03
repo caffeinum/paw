@@ -164,7 +164,7 @@ assert(resolveNamedSession(canonical, "dup") === "new-sess", "resolveNamedSessio
 
 // TWO-WRITERS GUARD: a session open in a live, non-mesh process must block the start path.
 // Use this test runner's own pid as a guaranteed-alive process; its command line is `node …/tsx …`
-// (no --dangerously-load-development-channels), so liveSessionProcs marks it mesh:false = foreign.
+// (no --channels plugin:cotal@cotal-mesh), so liveSessionProcs marks it mesh:false = foreign.
 const { liveSessionProcs } = await import("../src/named.ts");
 writeFileSync(join(sessIndex, "666.json"), JSON.stringify({ sessionId: "new-sess", cwd: canonical, name: "open-tui", pid: process.pid }));
 const procs = liveSessionProcs("new-sess");

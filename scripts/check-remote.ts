@@ -250,6 +250,7 @@ rm.removeRemoteMesh("remotetest-r");
 delete process.env.NODE_EXTRA_CA_CERTS;
 
 console.log("TLS is REQUIRED on every remote dial");
+await (await import("./fixtures/cotal-plugin.ts")).fakeCotalPlugin();
 const { pawConnector } = await import("../src/connector.ts");
 const { natsTls } = await import("../src/server.ts");
 const { probePresenceWrites } = await import("../src/presence-health.ts");

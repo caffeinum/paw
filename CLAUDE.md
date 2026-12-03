@@ -42,8 +42,9 @@ with `pnpm patch`, never hand-edit); `@nats-io/transport-node@3.4.0` unchanged. 
 isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint.version`, `probeConnect`
 `tls-unsupported`, presence `asleep`, seat process `dist/seat.cjs`, control env `COTAL_CONTROL_KEY`+`_VERSION`
 (`COTAL_CONTROL_TOKEN` refused), control socket only in a private 0700 dir (sandbox: `/tmp/cotal-control/ctl.sock`).
-Open: 0.145's declared-`cotal`-server refusal of every managed claude launch with a cwd (the plugin channel replaces
-the dev flag); 0.111's issued-store retention refusal on `paw`/`team2027` (stop-the-world recreate; the 0.100.2 broker
+Claude seats join on the cotal PLUGIN channel only (`--channels plugin:cotal@cotal-mesh`, marketplace pinned per
+cotal release in src/cotal-plugin.ts, checked every launch + doctor `cotal.plugin`; per-launch `--settings`
+enablement; no `--strict-mcp-config`, so user-scope MCP servers load; hub/headless refused). Open: 0.111's issued-store retention refusal on `paw`/`team2027` (stop-the-world recreate; the 0.100.2 broker
 can't run it). Persona folder key is `pawCwd:` (0.165 refuses `cwd:`, below). Since 0.109.14 the claude launch carries
 `confirmBlockers`, refused without `confirm` like `confirmBefore`/`confirmReady` — headless launches drop all four.
 Since 0.101 a Cotal home reached through a symlink (macOS `/var`, `/tmp`) is refused, so tests realpath their temp

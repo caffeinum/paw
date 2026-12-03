@@ -315,9 +315,9 @@ ok("G2 host attribution: only its own orphans younger than its claude", groupOrp
 // G3: sandboxed agents — read INSIDE the VM (container exec … ps).
 const vmPs = (extra: string[] = []) =>
   [
-    "      1       0  309735 /.cz-init -- docker-entrypoint.sh /usr/local/bin/claude --dangerously-load-development-channels server:cotal",
-    "      2       1  309735 /usr/local/bin/claude --dangerously-load-development-channels server:cotal --resume PIN",
-    "     31       2  309734 node --optimize-for-size /x/connector-claude-code/dist/mcp.cjs",
+    "      1       0  309735 /.cz-init -- docker-entrypoint.sh /usr/local/bin/claude --channels plugin:cotal@cotal-mesh",
+    "      2       1  309735 /usr/local/bin/claude --channels plugin:cotal@cotal-mesh --resume PIN",
+    "     31       2  309734 node --optimize-for-size /paw/cotal-mesh/claude-plugin/cotal/dist/seat.cjs",
     " 250238       0       0 ps -eo pid=,ppid=,etimes=,args=",
     " 250100       0       3 cat /proc/net/tcp /proc/net/tcp6",
     ...extra,

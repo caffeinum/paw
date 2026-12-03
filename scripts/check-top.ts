@@ -25,8 +25,8 @@ const PS = [
   `    1     0     1 07-00:00:00   1:00.00 /sbin/launchd`,
   `  500     1   500 07-00:00:00   0:10.00 tmux new-session -d -s cotal-paw`,
   // queue: claude + cotal mcp + npx tracepaper chain (npm exec hides env) + a stuck Bash tool + a bg dev server
-  `  600   500   600    01:00:00   5:00.00 claude --dangerously-load-development-channels server:cotal HOME=/u COTAL_NAME=queue ${S}`,
-  `  601   600   600    01:00:00   0:30.00 node /r/@cotal-ai/connector-claude-code/dist/mcp.cjs COTAL_NAME=queue ${S}`,
+  `  600   500   600    01:00:00   5:00.00 claude --channels plugin:cotal@cotal-mesh HOME=/u COTAL_NAME=queue ${S}`,
+  `  601   600   600    01:00:00   0:30.00 node --optimize-for-size --max-semi-space-size=1 /u/.claude/plugins/cache/cotal-mesh/cotal/0.192.0/dist/seat.cjs COTAL_NAME=queue ${S}`,
   `  602   600   600    01:00:00   0:01.00 npm exec github:caffeinum/tracepaper   `,
   `  603   602   600    01:00:00   0:02.00 node /u/.npm/_npx/f5/node_modules/.bin/tracepaper COTAL_NAME=queue ${S}`,
   `  610   600   610       51:00   0:00.50 /bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && eval 'fly ssh console -a q' < /dev/null COTAL_NAME=queue ${S}`,
@@ -123,8 +123,9 @@ ok(verdict(row(), q).act === "skip" && (verdict(row(), q) as { reason: string })
 ok(f.verdictText(verdict(row(), quiet)) === "→ restart (idle 1d)", "verdict text");
 
 // ---- a claude seat whose cotal MCP server died: present on the roster, but every cotal_* call is gone ----
-ok(q.cotalMcp === true, "queue's claude has its cotal mcp.cjs child");
+ok(q.cotalMcp === true, "queue's claude has its cotal plugin seat.cjs child");
 const P = (pid: number, ppid: number, argv: string) => f.parsePs(`${pid} ${ppid} ${pid} 01:00:00 0:01.00 ${argv} COTAL_NAME=x ${S}`)[0];
+ok(f.hasCotalMcp([P(1, 0, "/u/.local/bin/claude --resume a")], [P(2, 1, "node /u/.claude/plugins/marketplaces/cotal-mesh/claude-plugin/cotal/dist/seat.cjs")]) === true, "a seat.cjs run from the marketplace clone counts too");
 ok(f.hasCotalMcp([P(1, 0, "/u/.local/bin/claude --resume a")], [P(2, 1, "node /h/.build/cotal-shim /s/hub.sock")]) === true, "the hub shim counts as the cotal MCP server");
 ok(f.hasCotalMcp([P(1, 0, "/u/.local/bin/claude --resume a")], [P(2, 1, "/u/.local/bin/artil internal claude-channel")]) === false, "another MCP child (artil) is not cotal's");
 ok(f.hasCotalMcp([P(1, 0, "/u/.paw/bin/kit run --name k")], []) === undefined, "a kit seat has no cotal MCP child to miss");

@@ -63,6 +63,13 @@ export function hubEnabled(space: string, env: NodeJS.ProcessEnv = process.env):
   return readHubMode(space) === "on";
 }
 
+/** Hub mode can't serve a claude seat: the seat is the cotal plugin's own `node seat.cjs` (plugin:cotal:cotal),
+ *  whose command comes from the plugin's .mcp.json, not from a `--mcp-config` entry paw could point at the shim. */
+export function refuseHub(space: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (hubEnabled(space, env))
+    throw new Error(`paw: hub mode is on for space ${space}, and the hub can't serve a seat on the cotal plugin channel (claude runs the plugin's own seat.cjs) — \`paw hub off --space ${space}\`${env.PAW_COTAL_HUB?.trim() === "1" ? " and unset PAW_COTAL_HUB" : ""}`);
+}
+
 /** macOS `sun_path` is 104 bytes including the NUL; a longer path fails at bind with EINVAL. */
 const SUN_PATH_MAX = 103;
 
