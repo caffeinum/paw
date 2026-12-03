@@ -28,8 +28,12 @@ rm -f /data/cotal/.cotal/maintenance/lock.json /data/cotal/.cotal/maintenance/lo
 # that same 75% point (then every 60s until it changes). A fixed cadence must stay well under 25% of the
 # TTL (6h) or a renewal can land at expiry, and each pass is a ~100MB node process. So wake just past
 # the earliest renewal point, read from the JWTs on disk: about two passes a day, each a minute after due.
+# Each daemon therefore logs ONE "creds refresh failed (... the renewal owner has not re-signed it)" per
+# cycle, adopted on its 60s retry; that line repeating every minute means the renewal is not landing.
 CREDS_DIR=/data/cotal/.cotal/space.$(printf %s "$COTAL_SPACE" | od -An -tx1 | tr -d ' \n')
-renew_at() {
+RENEW_PASS_S=600   # a pass that hangs (a flooded broker) must not stall the renewer until the creds expire
+RENEW_OUT=/tmp/daemon-creds-renewal.out
+cred_times() {   # "<iat> <exp>" of a creds file's JWT
   jwt=$(sed -n '/BEGIN NATS USER JWT/{n;p;q;}' "$1")
   p=$(printf %s "$jwt" | cut -d. -f2 | tr '_-' '/+')
   while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done
@@ -37,13 +41,49 @@ renew_at() {
   iat=$(printf %s "$claims" | sed -n 's/.*"iat":\([0-9]*\).*/\1/p')
   exp=$(printf %s "$claims" | sed -n 's/.*"exp":\([0-9]*\).*/\1/p')
   [ -n "$iat" ] && [ -n "$exp" ] || { echo "start: can't read iat/exp from $1" >&2; return 1; }
+  echo "$iat $exp"
+}
+renew_at() {
+  t=$(cred_times "$1") || return 1
+  iat=${t% *}; exp=${t#* }
   echo $(( iat + (exp - iat) * 3 / 4 ))
 }
 next_renewal() {
   a=$(renew_at "$CREDS_DIR/delivery.creds") && b=$(renew_at "$CREDS_DIR/membership-rw.creds") || return 1
   [ "$a" -lt "$b" ] && echo "$a" || echo "$b"
 }
-( sleep 120   # at boot the creds are read before cotal up has rewritten delivery.creds
+# After a pass, one line per daemon cred: re-signed, or past its renewal point and NOT re-signed (returns 1).
+check_cred() {   # <kind> <iat before the pass>
+  t=$(cred_times "$CREDS_DIR/$1.creds") || return 1
+  iat=${t% *}; exp=${t#* }; now=$(date +%s); rc=0
+  if [ "$iat" != "$2" ]; then
+    echo "start: re-signed $1 iat=$iat exp=$exp" >&2
+  elif [ "$now" -ge $(( iat + (exp - iat) * 3 / 4 )) ]; then
+    echo "start: $1 is past its renewal point and was NOT re-signed (iat=$iat exp=$exp)" >&2; rc=1
+  fi
+  [ $(( exp - now )) -ge 3600 ] || echo "start: CRITICAL $1 creds expire in $(( (exp - now) / 60 ))m - its daemon restart-loops at expiry" >&2
+  return $rc
+}
+renew_pass() {
+  before_d=$(cred_times "$CREDS_DIR/delivery.creds") || before_d=unreadable
+  before_m=$(cred_times "$CREDS_DIR/membership-rw.creds") || before_m=unreadable
+  if timeout -k 30 "$RENEW_PASS_S" sh -c 'cd /data/cotal && exec cotal doctor auth --space "$COTAL_SPACE" --fix' >"$RENEW_OUT" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    [ "$rc" -eq 124 ] && why="timed out after ${RENEW_PASS_S}s" || why="exit $rc"
+    echo "start: daemon creds renewal FAILED ($why):" >&2
+    sed 's/^/start:   /' "$RENEW_OUT" >&2
+  fi
+  landed=0
+  check_cred delivery "${before_d% *}" || landed=1
+  check_cred membership-rw "${before_m% *}" || landed=1
+  [ "$landed" -eq 0 ] || echo "start: daemon creds renewal did not land - next try in 300s" >&2
+}
+renewer() {
+  sleep 120   # at boot the creds are read before cotal up has rewritten delivery.creds
   while :; do
     if due=$(next_renewal); then
       wait_s=$(( due - $(date +%s) + 30 ))
@@ -53,8 +93,14 @@ next_renewal() {
       wait_s=3600
     fi
     sleep "$wait_s"
-    ( cd /data/cotal && cotal doctor auth --space "$COTAL_SPACE" --fix ) >/dev/null 2>&1 \
-      || echo "start: daemon creds renewal failed" >&2
+    renew_pass
+  done
+}
+# Nothing else renews these creds, so a renewer that dies is restarted here, loudly, never left dead.
+( while :; do
+    ( renewer ) || :
+    echo "start: CRITICAL the daemon creds renewer exited - restarting it in 60s" >&2
+    sleep 60
   done ) &
 
 # The $SYS creds (membership-observer, connection-evictor) live 30 days and only a STOPPED broker can

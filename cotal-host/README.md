@@ -53,6 +53,21 @@ with `cotal doctor auth --fix` 30s after the earliest one passes 75% of its life
 on disk), about twice a day. It used to run hourly, and each pass is a ~100MB node process. The `$SYS` creds (membership-observer, connection-evictor)
 last 30 days and need `cotal down` + `cotal up --rotate-sys`; next due 2026-11-15.
 
+The renewer's log lines (`fly logs -a 2027-cotal | grep 'start: '`):
+
+- `start: re-signed delivery iat=… exp=…` — a pass landed (one per cred, about twice a day).
+- `start: daemon creds renewal FAILED (exit N | timed out after 600s):` + doctor's own output, then
+  `start: <cred> is past its renewal point and was NOT re-signed` and `… did not land - next try in 300s`.
+  `LIFECYCLE_BLOCKED` there means another process holds the space's `renewal` lease: `paw doctor --space
+  team2027` names it (`broker.renewal`).
+- `start: CRITICAL <cred> creds expire in Nm` — under 1h left; at expiry its daemon restart-loops every 30s.
+- `start: CRITICAL the daemon creds renewer exited - restarting it in 60s` — the loop died; it is restarted.
+
+Each daemon logs ONE `creds refresh failed (… the renewal owner has not re-signed it)` per cycle (its own 75%
+re-read beats the renewer by 30s and adopts on its 60s retry); that line every minute means renewal isn't landing.
+`paw doctor --space team2027` reads every cred's last re-sign and life left over `fly ssh` (`broker.creds`, after
+`paw mesh set team2027 --fly-app 2027-cotal`).
+
 The machine must never auto-stop (`auto_stop_machines = "off"`): a stopped machine is a dead mesh.
 
 ## Deploys
