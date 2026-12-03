@@ -20,7 +20,9 @@
  * symlink.
  */
 import { registry, type Command } from "@cotal-ai/core";
-import { assertPluginLaunchable } from "../cotal-plugin.ts";
+import { assertPluginLaunchable, claudeSeatPersonas } from "../cotal-plugin.ts";
+import { pawHome } from "../chat-lookup.ts";
+import { spaceDirs } from "../persona-cwd.ts";
 import {
   REPO_ROOT,
   activateRelease,
@@ -115,7 +117,7 @@ const release: Command = {
 
     assertRunsFromCheckout("`paw release`");
     // A release whose claude spawns all refuse must not become `current`: the pin is checked while the old one serves.
-    if (args.activate) assertPluginLaunchable("activating a release");
+    if (args.activate) assertPluginLaunchable("activating a release", claudeSeatPersonas([...spaceDirs(pawHome()).values()]));
     const before = currentRelease()?.id;
     const rel = createRelease({ force: args.force });
     console.log(`${c.green("✓")} release ${c.bold(rel.id)}  ${c.dim(rel.path)}`);

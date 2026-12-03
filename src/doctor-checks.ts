@@ -53,13 +53,13 @@ import { checkSignerRoot } from "./signer-root.ts";
 import { listSleeping, scanRecords } from "./sleep-state.ts";
 import { DEFAULT_SPACE } from "./space.ts";
 import { ORIGIN, readTeleported } from "./teleport-plan.ts";
-import { legacyCwdFiles, migratePersonaCwdText, spacePersonaFiles } from "./persona-cwd.ts";
+import { legacyCwdFiles, migratePersonaCwdText, spaceDirs, spacePersonaFiles } from "./persona-cwd.ts";
 import { channelFindings, channelRefusal } from "./persona-channels.ts";
 import { blockersOf, endCommand, legacyCwdDaemon } from "./persona-cwd-gate.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
-import { channelPolicyProblem, claudeDirs, cotalPluginProblems } from "./cotal-plugin.ts";
+import { channelPolicyProblem, claudeDirs, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
@@ -1142,8 +1142,12 @@ export function checkCotalPlugin(ctx: DoctorCtx): Row[] {
   const { problems, state } = cotalPluginProblems(dirs);
   const policy = channelPolicyProblem(dirs);
   const all = [...problems, ...(policy ? [policy] : [])];
-  if (all.length)
-    return [{ id: "cotal.plugin", status: "fail", fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — every spawn refuses: ${all[0]}`, items: all }];
+  if (all.length) {
+    const seats = claudeSeatPersonas([...spaceDirs(ctx.pawHome).values()]).length;
+    const status = seats ? "fail" : "warn";
+    const who = seats ? `${seats} claude ${plural(seats, "persona", "personas")} here refuse` : "no persona here is a claude seat, but a claude spawn refuses";
+    return [{ id: "cotal.plugin", status, fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — ${who}: ${all[0]}`, items: all }];
+  }
   const rows: Row[] = [{ id: "cotal.plugin", status: "ok", fact: `cotal plugin ${state!.version} at ${state!.sha.slice(0, 12)} (pinned), allowed by the organization's channel policy` }];
   if (state!.strayCache.length)
     rows.push({ id: "cotal.plugin", status: "warn", fact: `claude caches other cotal plugin copies (${state!.strayCache.map(tildeOf(ctx.home)).join(", ")}) — residue of a \`cotal setup\`/\`up\``, command: `rm -rf ${state!.strayCache.join(" ")}` });

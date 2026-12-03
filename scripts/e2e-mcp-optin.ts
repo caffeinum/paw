@@ -4,7 +4,8 @@
  *  1. register alice + bob; `paw mcp add common -- node probe.js common` (shared) and
  *     `paw mcp add secret --only alice -- node probe.js secret` (opt-in);
  *  2. spawn both (haiku); read the MCP config each claude ACTUALLY launched with (`--mcp-config`, found
- *     by its COTAL_NAME): alice has cotal+common+secret, bob has cotal+common only;
+ *     by its COTAL_NAME): alice has common+secret, bob has common only — cotal's own `cotal` entry is gone
+ *     (the seat is the plugin's server) and each launch carries `--channels plugin:cotal@cotal-mesh`;
  *  3. each probe server records the agent that listed its tools — alice listed secret's, bob never did,
  *     and bob still listed common's;
  *  4. `paw mcp only secret --all` restarts nothing and names bob; respawn bob → now he has secret.
@@ -80,20 +81,45 @@ createInterface({ input: process.stdin }).on("line", (l) => {
 `,
 );
 
-/** The servers in the MCP config the live claude for `name` was launched with (`--mcp-config` arg). */
-function launchedServers(name: string): string[] | undefined {
+/** The command line of the live claude for `name` (found by its mesh identity). */
+function launchedCommand(name: string): string | undefined {
   const ps = execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" });
   for (const line of ps.split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (!m || !/\bclaude\b/.test(m[2]) || !m[2].includes("--mcp-config")) continue;
     const id = meshIdentity(Number(m[1]));
-    if (id.name !== name || id.space !== space) continue;
-    const after = m[2].slice(m[2].indexOf("--mcp-config") + "--mcp-config".length).trim();
-    const raw = after.startsWith("{") ? after.slice(0, after.lastIndexOf("}") + 1) : readFileSync(after.split(/\s+/)[0], "utf8");
-    return Object.keys((JSON.parse(raw) as { mcpServers: object }).mcpServers).sort();
+    if (id.name === name && id.space === space) return m[2];
   }
   return undefined;
 }
+/** The balanced `{…}` JSON object starting at `text[0]` (ps prints argv unquoted; later args may hold braces too). */
+function leadingObject(text: string): string {
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return text.slice(0, i + 1);
+  }
+  throw new Error(`unbalanced --mcp-config JSON in: ${text.slice(0, 200)}`);
+}
+/** The servers in the MCP config the live claude for `name` was launched with (`--mcp-config` arg). */
+function launchedServers(name: string): string[] | undefined {
+  const cmd = launchedCommand(name);
+  if (!cmd) return undefined;
+  const after = cmd.slice(cmd.indexOf("--mcp-config") + "--mcp-config".length).trim();
+  const raw = after.startsWith("{") ? leadingObject(after) : readFileSync(after.split(/\s+/)[0], "utf8");
+  return Object.keys((JSON.parse(raw) as { mcpServers: object }).mcpServers).sort();
+}
+/** The claude for `name` joined on the cotal plugin channel only: `--channels plugin:cotal@cotal-mesh`, no dev channel. */
+const onPluginChannel = (name: string): boolean => {
+  const cmd = launchedCommand(name);
+  return !!cmd && /--channels plugin:cotal@cotal-mesh(\s|$)/.test(cmd) && !cmd.includes("--dangerously-load-development-channels");
+};
 /** Did a probe for `server` list its tools to `agent`'s claude? Matched by the COTAL_NAME it inherited
  *  or, if claude doesn't pass its env through, by the agent's folder (its cwd). */
 const listed = (server: string, agent: string) =>
@@ -126,8 +152,9 @@ try {
   for (const n of Object.keys(dirs)) ok(`${n} is idle on the mesh`, await waitFor(async () => (await rowOf(n))?.mesh === "idle", 180_000, 3000), (await rowOf(n))?.mesh);
   const a = launchedServers("alice");
   const b = launchedServers("bob");
-  ok("alice launched with cotal + common + secret", a?.join(",") === "common,cotal,secret", a?.join(","));
-  ok("bob launched with cotal + common, NOT secret", b?.join(",") === "common,cotal", b?.join(","));
+  ok("alice launched with common + secret, no cotal entry (the plugin's server is the seat)", a?.join(",") === "common,secret", a?.join(","));
+  ok("bob launched with common, NOT secret, no cotal entry", b?.join(",") === "common", b?.join(","));
+  for (const n of Object.keys(dirs)) ok(`${n} launched with --channels plugin:cotal@cotal-mesh, no dev channel`, onPluginChannel(n), launchedCommand(n));
 
   // ── 3. which tools each claude actually listed ────────────────────────────────────────────────
   ok("alice's claude listed secret's tools", await waitFor(() => listed("secret", "alice"), 60_000));
@@ -138,12 +165,13 @@ try {
   // ── 4. flip back to shared: nothing restarts, bob is named, a respawn picks it up ─────────────
   const flip = paw(["mcp", "only", "secret", "--all", "--space", space]);
   ok("only secret --all names bob's restart (and not alice's)", flip.status === 0 && /paw restart bob/.test(flip.out) && !/paw restart alice/.test(flip.out));
-  ok("…and restarted nobody: bob still runs without secret", launchedServers("bob")?.join(",") === "common,cotal");
+  ok("…and restarted nobody: bob still runs without secret", launchedServers("bob")?.join(",") === "common");
   await ctl.despawn("bob");
   await waitFor(async () => !(await rowOf("bob"))?.live, 60_000);
   await ensureAgentSpawned(ctl, { space, name: "bob", cwd: dirs.bob });
   ok("bob back idle", await waitFor(async () => (await rowOf("bob"))?.mesh === "idle", 180_000, 3000));
-  ok("respawned bob launched WITH secret", launchedServers("bob")?.join(",") === "common,cotal,secret", launchedServers("bob")?.join(","));
+  ok("respawned bob launched WITH secret, still no cotal entry", launchedServers("bob")?.join(",") === "common,secret", launchedServers("bob")?.join(","));
+  ok("respawned bob is on the plugin channel", onPluginChannel("bob"), launchedCommand("bob"));
 } finally {
   for (const n of ["alice", "bob"]) await ctl.despawn(n).catch(() => {});
   await ctl.close();

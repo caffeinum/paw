@@ -2,7 +2,7 @@
 
 Index: [CLAUDE.md](../../CLAUDE.md). Source of truth is the code: `src/hub/daemon.mjs`,
 `src/hub/cotal-shim.c`, `src/hub/paths.ts`, `src/hub/route.ts`, the hub section of `src/lifecycle.ts`.
-Tests: `check:hub` (hermetic), `scripts/e2e-hub.ts` (real claudes, own broker).
+Tests: `check:hub` (hermetic). Hub mode is refused since the cotal plugin channel (cotal 0.192, [cotal-dependency.md#the-plugin-channel-2026-12-03](cotal-dependency.md#the-plugin-channel-2026-12-03)); `scripts/e2e-hub.ts` is retired, `scripts/e2e-plugin-refusals.ts` proves the refusal.
 
 ## Why
 

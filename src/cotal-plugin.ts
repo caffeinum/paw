@@ -17,6 +17,7 @@ import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSyn
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isClaudeHarness, readAgentType } from "./session.ts";
 
 export const COTAL_MARKETPLACE = "cotal-mesh";
 export const COTAL_PLUGIN_ID = `cotal@${COTAL_MARKETPLACE}`;
@@ -218,10 +219,27 @@ export function pluginLaunchProblems(dirs: ClaudeDirs = claudeDirs()): string[] 
   return [...cotalPluginProblems(dirs).problems, ...(policy ? [policy] : [])];
 }
 
-/** Throw, naming `what` is refused, while {@link pluginLaunchProblems} reports anything. */
-export function assertPluginLaunchable(what: string, dirs: ClaudeDirs = claudeDirs()): void {
+/** The live persona files in these space dirs that launch a claude seat (no `agent:`, or a claude harness). */
+export function claudeSeatPersonas(spaceDirs: string[]): string[] {
+  return spaceDirs
+    .map((d) => join(d, "personas"))
+    .filter((d) => existsSync(d))
+    .flatMap((d) => readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).map((e) => join(d, e.name)))
+    .filter((f) => isClaudeHarness(readAgentType(f)));
+}
+
+/**
+ * Throw, naming `what` is refused, while {@link pluginLaunchProblems} reports anything and `claudePersonas` (the
+ * personas `what` would launch as claude seats) is non-empty. With none, a host of kit/hermes/acp/codex seats only
+ * gets a warning: each claude spawn still refuses on its own (connector.buildLaunch's assertCotalPlugin).
+ */
+export function assertPluginLaunchable(what: string, claudePersonas: string[], dirs: ClaudeDirs = claudeDirs()): void {
   const problems = pluginLaunchProblems(dirs);
-  if (problems.length) throw new Error(`paw: ${what} refused — every claude spawn would fail on the cotal plugin:\n  - ${problems.join("\n  - ")}\n  (\`paw doctor\` row cotal.plugin)`);
+  if (!problems.length) return;
+  const list = `\n  - ${problems.join("\n  - ")}\n  (\`paw doctor\` row cotal.plugin)`;
+  if (claudePersonas.length)
+    throw new Error(`paw: ${what} refused — ${claudePersonas.length} claude ${claudePersonas.length === 1 ? "persona" : "personas"} here would fail on the cotal plugin:${list}`);
+  console.error(`paw: ⚠ ${what}: no persona here is a claude seat, so it goes ahead — but any claude spawn refuses on the cotal plugin:${list}`);
 }
 
 /** The org's channel policy as claude last cached it (`remote-settings.json`): channels on, and this plugin allowed. */

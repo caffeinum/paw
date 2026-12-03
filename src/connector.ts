@@ -250,9 +250,11 @@ export const pawConnector: Connector = {
     // preparePluginCache) to report a turn that ended with background work still running as working (beads-y1eg).
     const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE };
 
-    // The startup watch waits for the plugin channel's registration notice. cotal's workspace-trust replies went
-    // with the cwd (above), and its once-seat `confirmNotice` names server:cotal, which never shows; its ready texts
-    // and blockers stay.
+    // The startup watch waits for the plugin channel's registration notice; its ready texts and blockers stay, the
+    // once-seat `confirmNotice` (server:cotal, never shown) goes. cotal's workspace-trust replies stay off: with any
+    // `confirmBefore` cotal 0.192 matches `confirm` as a whole screen line, and claude's notice sits inside a longer
+    // line that wraps at the pane's 120 cols — the watch would end `ready`, never `confirmed`
+    // (docs/notes/cotal-dependency.md#the-plugin-channel-2026-12-03).
     const { confirmBefore: _trustReplies, confirmNotice: _devNotice, ...plugin } = { ...spec, args, env, confirm: PLUGIN_CHANNEL_NOTICE };
 
     // A sandboxed seat is a VM with its own CPUs: `nice` on the host-side launcher would schedule nothing.

@@ -95,7 +95,15 @@ through `allowedChannelPlugins` with no dev prompt. What the connector does to c
 - `confirm` = claude's registration notice `messages from plugin:cotal@cotal-mesh inject directly in this session`;
   `onceNeedsConfirmed`/`idleWakeNeedsConfirmed` reworded for it, `launchHint` dropped;
 - refuses hub mode and `headless:` (the hub can't serve a seat whose command comes from the plugin's .mcp.json;
-  `paw hub on` and `ensureHub` refuse too; the hub code is dormant).
+  `paw hub on` and `ensureHub` refuse too; the hub code is dormant). `scripts/e2e-hub.ts` and `scripts/e2e-headless.ts`
+  are retired with them: `scripts/e2e-plugin-refusals.ts` (own broker) proves `paw hub on`, `PAW_COTAL_HUB=1` ensure()
+  and a `headless: true` spawn each fail loudly and launch no claude;
+- keeps cotal's workspace-trust replies OFF. With any `confirmBefore`, cotal 0.192's StartupConfirmSequence matches the
+  final `confirm` as one WHOLE screen line (without it, a substring of the whole screen); claude prints the notice inside
+  one ~129-char line (`Channels (experimental) messages from … · restart without --channels to stop`) that wraps in
+  the seat's 120-col pane, so the watch would end `ready`, never `confirmed` (once tasks refused, idle-wake warning).
+  paw's pre-trust (+ startupWatch's re-write) is the only answer; a folder whose entry a concurrent claude rewrite
+  erased meets the dialog and ends at cotal's startup bound, named by startupWatch's cause.
 The pin (src/cotal-plugin.ts, checked on EVERY launch and by doctor `cotal.plugin`): `PLUGIN_PINS` maps the
 connector version to the Cotal.git commit its tag names (0.192.0 → 1fa7d3f8b9c3…); `~/.claude/settings.json`
 `extraKnownMarketplaces["cotal-mesh"].source.ref` must be that SHA (claude then never moves the clone), the clone's
@@ -114,7 +122,10 @@ marketplace (`settings.json` + `plugins/known_marketplaces.json`), no `--mcp-con
 plugin:cotal@cotal-mesh`, or `--dangerously-load-development-channels server:cotal` for a seat an older release
 started and a release+restart left running (adopt/relocate/sessions must never call it a hand-run claude).
 Pre-flight: `paw release` (activating), `paw restart`, a runtime switch and a fresh manager start refuse while
-`pluginLaunchProblems` (the pin + the org's channel policy) reports anything — the old release keeps serving.
+`pluginLaunchProblems` (the pin + the org's channel policy) reports anything — the old release keeps serving — when
+any live persona they cover (the space's; every space's for a release) is a claude seat (`claudeSeatPersonas`: no
+`agent:` or a claude harness). A host or space of kit/hermes/acp/codex seats only gets a warning, and doctor's
+`cotal.plugin` row is a warn there; each claude spawn still refuses on its own (connector `assertCotalPlugin`).
 Personas (src/persona-channels.ts): a `claudeArgs` dev-channel flag naming only `server:cotal` is dropped by paw
 itself (bin/paw.ts, cotald supervise, the restart's persona pass; idempotent, under the persona lock). Any other
 channel (team2027's 2027-intern: `server:artil-messages`) or `--strict-mcp-config` is left as is and named every
