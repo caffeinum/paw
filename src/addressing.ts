@@ -789,6 +789,14 @@ export async function controlCreds(space: string): Promise<string | undefined> {
   return auth ? await mintCreds(auth, newIdentity(), "control-caller-privileged", { lifecycleUid: mintLifecycleUid() }) : undefined;
 }
 
+/** A one-shot "channel-writer" cred (cotal's own profile for a channel-registry write, as `cotal channel` and
+ *  `cotal team` mint it), or undefined on an open mesh. A control instrument holds no `$JS.API` row, so a registry
+ *  seed riding one is refused on every authed space ("Permissions Violation for Publish to $JS.API.INFO"). */
+export async function channelWriterCreds(space: string): Promise<string | undefined> {
+  const auth = loadSpaceAuth(authDir(pawCotalRoot(space)), space);
+  return auth ? await mintCreds(auth, newIdentity(), "channel-writer") : undefined;
+}
+
 /** A persona's pin OWNS its session on this machine — unless the persona is a teleported frozen copy:
  *  that agent's live session runs on the other machine (teleport moved it there), every wake path here
  *  refuses the copy, so the session file left on THIS machine is nobody's. Its stale `resume:` must not
