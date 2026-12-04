@@ -20,6 +20,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import "../src/broker-guard-nats.ts"; // paw's core patch retries through it; its stub seats run in this process
 import { CotalEndpoint, type CotalMessage } from "@cotal-ai/core";
 import { removeMesh } from "@cotal-ai/workspace";
 
