@@ -16,7 +16,8 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { COTAL_PLUGIN_ID, type ClaudeDirs } from "./cotal-plugin.ts";
+import type { ClaudeDirs } from "./claude-dirs.ts";
+import { COTAL_PLUGIN_ID } from "./cotal-plugin.ts";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);

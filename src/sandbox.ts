@@ -34,7 +34,8 @@ import { isRemoteSpace } from "./server.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
-import { assertCotalPlugin, claudeDirs, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, preparePluginCache } from "./cotal-plugin.ts";
+import { claudeDirs } from "./claude-dirs.ts";
+import { assertCotalPlugin, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, preparePluginCache } from "./cotal-plugin.ts";
 import { BROKER_GUARD_ENV, DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
 import { collectSandboxSkills, readSandboxSkills, SANDBOX_SKILLS_MOUNT, type SandboxSkillSet, type SkillSelection } from "./sandbox-skills.ts";
 

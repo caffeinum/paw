@@ -14,9 +14,9 @@
  *   `claude plugin marketplace update cotal-mesh`. The plugin is enabled PER LAUNCH only (src/launch-settings.ts).
  */
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type ClaudeDirs, claudeDirs } from "./claude-dirs.ts";
 import { isClaudeHarness, readAgentType } from "./session.ts";
 
 export const COTAL_MARKETPLACE = "cotal-mesh";
@@ -48,19 +48,6 @@ const MESH_FLAGS = [`--channels ${COTAL_PLUGIN_CHANNEL}`, `${LEGACY_DEV_CHANNELS
 /** Is this `ps` command line a paw/cotal mesh seat? Every managed claude carries one of {@link MESH_FLAGS}. */
 export function isMeshCommand(cmd: string): boolean {
   return MESH_FLAGS.some((f) => cmd.includes(f));
-}
-
-export interface ClaudeDirs {
-  /** claude's config dir: `$CLAUDE_CONFIG_DIR`, else `~/.claude` */
-  config: string;
-  /** claude's user config file: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json` */
-  userJson: string;
-}
-
-export function claudeDirs(env: NodeJS.ProcessEnv = process.env, home = homedir()): ClaudeDirs {
-  const dir = env.CLAUDE_CONFIG_DIR?.trim();
-  if (dir && !isAbsolute(dir)) throw new Error(`paw: CLAUDE_CONFIG_DIR="${dir}" is not absolute — paw cannot know which plugin store claude reads`);
-  return { config: dir || join(home, ".claude"), userJson: join(dir || home, ".claude.json") };
 }
 
 /** paw's installed (patched) @cotal-ai/connector-claude-code dir. Resolved, not imported: named.ts/fleet.ts read

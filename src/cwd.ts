@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
+import { claudeDirs } from "./claude-dirs.ts";
 import { withFileLock } from "./lock.ts";
 
 /**
@@ -83,8 +84,8 @@ export function confineCwd(abs: string): { canonical: string; inRoot: boolean } 
 }
 
 /**
- * Pre-accept Claude Code's per-folder workspace-trust dialog by writing the trust flags into
- * ~/.claude.json before launch. Without this an unattended session blocks on the trust prompt the
+ * Pre-accept Claude Code's per-folder workspace-trust dialog by writing the trust flags into claude's
+ * user config file ({@link claudeDirs}: `$CLAUDE_CONFIG_DIR/.claude.json`, else ~/.claude.json) before launch. Without this an unattended session blocks on the trust prompt the
  * first time it opens an untrusted folder. Creates the file if Claude has never run; idempotent;
  * preserves all other config; serialized against concurrent paw spawns via an adjacent lock and
  * written atomically (temp file + rename).
@@ -97,12 +98,12 @@ export function confineCwd(abs: string): { canonical: string; inRoot: boolean } 
  * tmux (addressing.ts `startupWatch`).
  */
 export function pretrustFolder(abs: string): void {
-  const file = join(homedir(), ".claude.json");
+  const file = claudeDirs().userJson;
   const root = claudeProjectKey(abs);
   withFileLock(`${file}.paw-lock`, () => {
     const config = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
     if (typeof config !== "object" || config === null) {
-      throw new Error(`paw: ~/.claude.json is not a JSON object; refusing to pre-trust ${abs}`);
+      throw new Error(`paw: ${file} is not a JSON object; refusing to pre-trust ${abs}`);
     }
     if (!config.projects) config.projects = {};
     const project = config.projects[abs] ?? {};
@@ -158,11 +159,12 @@ function importsSettled(project: { hasClaudeMdExternalIncludesApproved?: unknown
   return project.hasClaudeMdExternalIncludesApproved === true || project.hasClaudeMdExternalIncludesWarningShown === true;
 }
 
-/** Does ~/.claude.json hold the trust flags for `abs` right now? An unreadable file reads as NOT
+/** Does claude's user config file ({@link claudeDirs}) hold the trust flags for `abs` right now? An unreadable file reads as NOT
  *  trusted — the caller's response (re-writing the entry) is idempotent, so erring that way is safe. */
 export function isFolderTrusted(abs: string): boolean {
+  const file = claudeDirs().userJson;
   try {
-    const config = JSON.parse(readFileSync(join(homedir(), ".claude.json"), "utf8"));
+    const config = JSON.parse(readFileSync(file, "utf8"));
     return config?.projects?.[abs]?.hasTrustDialogAccepted === true;
   } catch {
     return false;

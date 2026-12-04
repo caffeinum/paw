@@ -17,8 +17,8 @@
  * folder trust: a plain flag, written atomically, the rest of the file preserved.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
+import { claudeDirs } from "./claude-dirs.ts";
 import { withFileLock } from "./lock.ts";
 
 /** Claude Code's permission modes — PAW_PERMISSION must be one of these (fail loud otherwise). */
@@ -55,11 +55,7 @@ export function managedLaunchesBypass(claudeArgs: readonly string[]): boolean {
 
 /** Claude Code's USER settings file: `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`. */
 export function claudeUserSettingsPath(): string {
-  const dir = process.env.CLAUDE_CONFIG_DIR?.trim();
-  if (dir && !isAbsolute(dir)) {
-    throw new Error(`paw: CLAUDE_CONFIG_DIR="${dir}" is not absolute — claude resolves a relative one per folder, so paw cannot know which settings.json it reads`);
-  }
-  return join(dir || join(homedir(), ".claude"), "settings.json");
+  return join(claudeDirs().config, "settings.json");
 }
 
 export const BYPASS_CONSENT_KEY = "skipDangerousModePermissionPrompt";

@@ -12,7 +12,8 @@ import { personaTranscriptRoots, readClaudeArgs, readCwd, readHeadless, readNice
 import { sandboxHomeDir, sandboxHostPath, sandboxLaunch } from "./sandbox.ts";
 import { channelRegistration, recordChannelLaunch } from "./channel-registration.ts";
 import { refuseHub } from "./hub/paths.ts";
-import { assertCotalPlugin, claudeDirs, COTAL_PLUGIN_CHANNEL, preparePluginCache } from "./cotal-plugin.ts";
+import { claudeDirs } from "./claude-dirs.ts";
+import { assertCotalPlugin, COTAL_PLUGIN_CHANNEL, preparePluginCache } from "./cotal-plugin.ts";
 import { assertPluginChannelOnly, toPluginChannel } from "./plugin-launch.ts";
 import { composeLaunchSettings, mcpPluginsToDisable, mcpServersToDeny } from "./launch-settings.ts";
 import { pawTrustedFolder, pretrustFolder } from "./cwd.ts";

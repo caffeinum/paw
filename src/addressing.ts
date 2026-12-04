@@ -29,6 +29,7 @@ import {
 // auth-path helpers moved to @cotal-ai/workspace in cotal v0.8 (#120).
 import { authDir, isTrustedProject, loadSpaceAuth } from "@cotal-ai/workspace";
 import { pawCotalRoot } from "./cotal-root.ts";
+import { claudeDirs } from "./claude-dirs.ts";
 import { confineAndTrustCwd, confineCwdOnly, isFolderTrusted, pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { readForeground } from "./foreground.ts";
 import { awaitStandInYield, clearSleep, prepareWake, sleepLog, sleepState, standInHolder } from "./sleep-state.ts";
@@ -1331,7 +1332,7 @@ export async function ensureAgentSpawned(
     }
     const agentType = readAgentType(config);
     if (agentType === ACP_AGENT) throw new Error(acpRefusal(opts.name));
-    // Only Claude Code reads ~/.claude.json's folder trust; other harnesses get confinement alone.
+    // Only Claude Code reads its .claude.json folder trust; other harnesses get confinement alone.
     const cwd = isClaudeHarness(agentType) ? confineAndTrustCwd(opts.cwd) : confineCwdOnly(opts.cwd);
     // Claude's one-time bypass-permissions consent dialog is answered by nobody (cotal's startup watch
     // answers only the plugin channel's notice): pre-accept it like the folder trust (#1).
@@ -1479,7 +1480,7 @@ export async function ensureAgentSpawned(
       // The reply is the ACCEPTANCE, not the outcome (see ManagerControl.spawn): the agent is allocated,
       // not yet alive. Under the old blocking `start` a claude that never came up surfaced HERE as a
       // failed reply; now it would surface as a caller timing out somewhere later with no idea why. So
-      // paw does the readiness wait itself, re-writing an erased ~/.claude.json trust entry while claude
+      // paw does the readiness wait itself, re-writing an erased .claude.json trust entry while claude
       // boots and naming what the pane shows if it never comes up (readStartupPrompt).
       // kit has no TUI: no trust dialog, no channel notice, nothing on a pane to answer.
       // Nor does hermes: its gateway is a daemon, not a pane to read.
@@ -2100,7 +2101,7 @@ export async function waitForMeshLive(
  * the boot never completes.
  *
  * (a) TRUST, any runtime. paw pre-trusted the folder before the spawn, but claude rewrites
- *     ~/.claude.json without paw's lock, and a claude booting just before this one erased the fresh
+ *     its .claude.json without paw's lock, and a claude booting just before this one erased the fresh
  *     entry (3 of 5 isolated runs, 2026-10-03): the new claude then met its trust dialog. So the
  *     entry is re-checked every poll and re-written when it's gone — that saves every boot that
  *     hasn't READ the file yet, under pty too, where nothing can type into the terminal.
@@ -2121,7 +2122,7 @@ export function startupWatch(
   deps: { runtime?: string; tmuxEnv?: NodeJS.ProcessEnv; log?: (line: string) => void } = {},
 ): { poll: () => void; cause: () => string; stuck: () => boolean } {
   const log = deps.log ?? ((line: string) => console.error(line));
-  // Only Claude Code reads ~/.claude.json's folder trust: codex/opencode seats get no entry written.
+  // Only Claude Code reads its .claude.json folder trust: codex/opencode seats get no entry written.
   const folder = isClaudeHarness(agentType) ? pawTrustedFolder(cwd) : undefined;
   let erased = 0;
   let last: StartupScreen | undefined;
@@ -2139,7 +2140,7 @@ export function startupWatch(
         if (folder && !isFolderTrusted(folder)) {
           erased++;
           pretrustFolder(folder);
-          once("erased", `paw: "${name}": ~/.claude.json had lost the trust entry for ${folder} (a concurrent claude rewrite) — re-wrote it`);
+          once("erased", `paw: "${name}": ${claudeDirs().userJson} had lost the trust entry for ${folder} (a concurrent claude rewrite) — re-wrote it`);
         }
         if ((deps.runtime ?? readSeatRuntime(personaFilePath(space, name)) ?? readRuntimeMarker(space)) !== "tmux") return;
         const seen = readStartupPrompt(space, name, deps.tmuxEnv ?? defaultTmuxEnv(process.env));
@@ -2155,7 +2156,7 @@ export function startupWatch(
     },
     cause: () => {
       const bits: string[] = [];
-      if (erased) bits.push(`its ~/.claude.json trust entry was erased ${erased}× during the boot (a concurrent claude rewrite; paw re-wrote it)`);
+      if (erased) bits.push(`its ${claudeDirs().userJson} trust entry was erased ${erased}× during the boot (a concurrent claude rewrite; paw re-wrote it)`);
       if (last?.kind === "trust") bits.push(`it was still at claude's folder-trust dialog (paw's pre-trust was erased by a concurrent claude rewrite; start it again)`);
       else if (last?.kind === "other" && last.prompt) bits.push(`it is waiting at an unrecognised prompt: «${tail(lastText)}»`);
       return bits.length ? ` — ${bits.join("; ")}` : "";

@@ -59,7 +59,8 @@ import { blockersOf, endCommand, legacyCwdDaemon } from "./persona-cwd-gate.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
-import { channelPolicyProblem, claudeDirs, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
+import { claudeDirs } from "./claude-dirs.ts";
+import { channelPolicyProblem, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
@@ -531,7 +532,7 @@ function locksRow(ctx: DoctorCtx, id: string, space: string | undefined, files: 
 
 export function checkMachineLocks(ctx: DoctorCtx): Row[] {
   const tilde = tildeOf(ctx.home);
-  const files = [join(ctx.home, ".claude.json.paw-lock"), `${claudeUserSettingsPath()}.paw-lock`].map((path) => ({ label: tilde(path), path, staleMs: LOCK_STALE.other }));
+  const files = [`${claudeDirs(ctx.env, ctx.home).userJson}.paw-lock`, `${claudeUserSettingsPath()}.paw-lock`].map((path) => ({ label: tilde(path), path, staleMs: LOCK_STALE.other }));
   const row = locksRow(ctx, "locks", undefined, files);
   if (row?.status === "warn") {
     const what = row.items!.filter((i) => !/ live /.test(i)).length;
