@@ -5,10 +5,10 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@cotal-ai/connector-claude-code@0.192.0': f6ee7c9f4f2588b126fa6b5d7e742d66e0881454764f3ddb2e70472668f94d73
-  '@cotal-ai/connector-codex@0.192.0': 06223a7de69317fbedbae6ac6fd19d5011cf144f10045c9fee450235189e10f8
-  '@cotal-ai/connector-hermes@0.192.0': b35501b4d4a7a675d3c2d3b69d87a187fdd7b64820448b6b6774812c4c4b518b
-  '@cotal-ai/connector-opencode@0.192.0': 1c534603cb865095b3e8c43078e7ba41fbb456a955a92a6f114a7f80f41cd5c8
+  '@cotal-ai/connector-claude-code@0.192.0': b8258c34a9e64a6b7c0964b86cfea6519563c4bb9225e0bb4ec8191744e10903
+  '@cotal-ai/connector-codex@0.192.0': d467cc2511d85bb0647d95eaf71b7a9cf50f69e4f104edec182260ad3e13bc90
+  '@cotal-ai/connector-hermes@0.192.0': 4d1461f6d913dc1dcc6c18fd71a5291f6135ef320d4292780667d1ac979e552b
+  '@cotal-ai/connector-opencode@0.192.0': 6a6320eed918dc014c3906da2fa79a9fb77b8766ef18b25766aed7e32d8b6dfb
   '@cotal-ai/core@0.192.0': 72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029
   '@cotal-ai/manager@0.192.0': d47f2018334d82e70fcc2157072076e33d2848d60b4f02a913ab12a4d95bf86a
   '@cotal-ai/workspace@0.192.0': 8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312
@@ -26,16 +26,16 @@ importers:
         version: 0.192.0(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
       '@cotal-ai/connector-claude-code':
         specifier: 0.192.0
-        version: 0.192.0(patch_hash=f6ee7c9f4f2588b126fa6b5d7e742d66e0881454764f3ddb2e70472668f94d73)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
+        version: 0.192.0(patch_hash=b8258c34a9e64a6b7c0964b86cfea6519563c4bb9225e0bb4ec8191744e10903)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
       '@cotal-ai/connector-codex':
         specifier: 0.192.0
-        version: 0.192.0(patch_hash=06223a7de69317fbedbae6ac6fd19d5011cf144f10045c9fee450235189e10f8)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
+        version: 0.192.0(patch_hash=d467cc2511d85bb0647d95eaf71b7a9cf50f69e4f104edec182260ad3e13bc90)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
       '@cotal-ai/connector-hermes':
         specifier: 0.192.0
-        version: 0.192.0(patch_hash=b35501b4d4a7a675d3c2d3b69d87a187fdd7b64820448b6b6774812c4c4b518b)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
+        version: 0.192.0(patch_hash=4d1461f6d913dc1dcc6c18fd71a5291f6135ef320d4292780667d1ac979e552b)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
       '@cotal-ai/connector-opencode':
         specifier: 0.192.0
-        version: 0.192.0(patch_hash=1c534603cb865095b3e8c43078e7ba41fbb456a955a92a6f114a7f80f41cd5c8)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
+        version: 0.192.0(patch_hash=6a6320eed918dc014c3906da2fa79a9fb77b8766ef18b25766aed7e32d8b6dfb)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
       '@cotal-ai/core':
         specifier: 0.192.0
         version: 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
@@ -757,19 +757,19 @@ snapshots:
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
 
-  '@cotal-ai/connector-claude-code@0.192.0(patch_hash=f6ee7c9f4f2588b126fa6b5d7e742d66e0881454764f3ddb2e70472668f94d73)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
+  '@cotal-ai/connector-claude-code@0.192.0(patch_hash=b8258c34a9e64a6b7c0964b86cfea6519563c4bb9225e0bb4ec8191744e10903)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
 
-  '@cotal-ai/connector-codex@0.192.0(patch_hash=06223a7de69317fbedbae6ac6fd19d5011cf144f10045c9fee450235189e10f8)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
+  '@cotal-ai/connector-codex@0.192.0(patch_hash=d467cc2511d85bb0647d95eaf71b7a9cf50f69e4f104edec182260ad3e13bc90)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
 
-  '@cotal-ai/connector-hermes@0.192.0(patch_hash=b35501b4d4a7a675d3c2d3b69d87a187fdd7b64820448b6b6774812c4c4b518b)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
+  '@cotal-ai/connector-hermes@0.192.0(patch_hash=4d1461f6d913dc1dcc6c18fd71a5291f6135ef320d4292780667d1ac979e552b)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
 
-  '@cotal-ai/connector-opencode@0.192.0(patch_hash=1c534603cb865095b3e8c43078e7ba41fbb456a955a92a6f114a7f80f41cd5c8)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
+  '@cotal-ai/connector-opencode@0.192.0(patch_hash=6a6320eed918dc014c3906da2fa79a9fb77b8766ef18b25766aed7e32d8b6dfb)(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))':
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
 

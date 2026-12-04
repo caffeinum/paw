@@ -187,7 +187,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   answers; 300 dials/60s — a dial WAITS, never fails (`PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one
   loud line per trip/hold and per recovery. cotal's own fixed retry loops (core/workspace/manager + connector bundles,
   paw patches; presence-watch rebinds back off while the watch stays silent) read their waits from the guard's `RETRY_HOOK`
-  global (backoff or a jittered rung; absent = throw). A link up 30s+ restarts its redial backoff from the floor ONCE. NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
+  global (backoff or a jittered rung; absent = throw). A link up 30s+ restarts its redial backoff from the floor ONCE. A
+  flush/drain on a connection that closes REJECTS (`guardTeardown`: nats-core 3.4.0's close() strands pending PINGs → CLI
+  exit 13; the seat hooks pass `ClosedConnectionError`); paw tears down with cotal's `drainAndClose`, never a raw `drain()`
+  (`check:nats-teardown`). NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
   acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
 
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)

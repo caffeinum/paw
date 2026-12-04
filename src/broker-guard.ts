@@ -24,6 +24,8 @@
  *    Past it a request fails as an unsent timeout and a publish is dropped — never thrown, a publish runs inside
  *    cotal's timers and subscription callbacks; a dial WAITS for the window (never fails, so it neither burns nats.js's
  *    maxReconnectAttempts nor fails a first connect). One loud line when a budget trips, one when it clears.
+ *  - TEARDOWN: a flush or drain on a connection that closes rejects (ClosedConnectionError) instead of hanging the
+ *    event loop out from under a CLI's top-level await (exit 13) — {@link guardTeardown}.
  *  - RETRY DELAYS: cotal's own fixed-cadence retry loops (describe re-publish, creds refresh, control dials, static
  *    reconcile, run take-back, attach reconnect) take their waits from {@link RETRY_HOOK}, which this sets; paw's
  *    patches on @cotal-ai/core, workspace, manager and the connector bundles read it and throw when it is absent.
@@ -130,13 +132,22 @@ export class WindowBudget {
 }
 
 type Options = { servers?: string | string[]; reconnectDelayHandler?: () => number };
+/** A pending PING's settle handle: nats-core's `deferred()` (a promise carrying its own reject). */
+interface Pong extends Promise<void> {
+  reject(e: Error): void;
+}
 interface ProtocolLike {
   options: Options;
   _closed?: boolean;
+  pongs: Pong[];
 }
 interface ProtocolClass {
   connect(this: unknown, options: Options, publisher: unknown): Promise<unknown>;
-  prototype: { dial(this: ProtocolLike, srv: unknown): Promise<void> };
+  prototype: {
+    dial(this: ProtocolLike, srv: unknown): Promise<void>;
+    close(this: ProtocolLike, err?: Error): Promise<void>;
+    flush(this: ProtocolLike, p?: Pong): Promise<void>;
+  };
 }
 interface ConnLike {
   options: Options;
@@ -156,6 +167,7 @@ export interface NatsClasses {
   NatsConnectionImpl: ConnClass;
   ProtocolHandler: ProtocolClass;
   TimeoutError: new (options?: ErrorOptions) => Error;
+  ClosedConnectionError: new () => Error;
 }
 
 export interface GuardOptions {
@@ -197,6 +209,33 @@ interface Trip {
   refused: number;
 }
 
+/**
+ * A flush or drain on a connection that closes settles. nats-core 3.4.0 rejects pending PINGs only when it resets for
+ * the next dial (`resetOutbound`), never in `close()`: a `drain()`/`flush()` sent while a link is down, whose dial loop
+ * then gives up (`maxReconnectAttempts` spent — paw's control rails allow one redial), waits forever on a promise
+ * nothing holds the event loop for. Node then drains the loop and a CLI exits 13, "unsettled top-level await", with no
+ * paw line (the chaos suite's B1/B5 runs). Here `close()` rejects every pong it leaves behind, and a flush after close —
+ * `drain()` flushes once more in its `finally` — rejects at once, both with nats.js's own ClosedConnectionError, as
+ * `flush()` on a closed connection already does.
+ */
+function guardTeardown(P: ProtocolClass, Closed: new () => Error): void {
+  const close = P.prototype.close;
+  P.prototype.close = async function (this: ProtocolLike, err?: Error) {
+    try {
+      return await close.call(this, err);
+    } finally {
+      for (const pong of this.pongs.splice(0)) pong.reject(new Closed());
+    }
+  };
+  const flush = P.prototype.flush;
+  P.prototype.flush = function (this: ProtocolLike, p?: Pong) {
+    if (!this._closed) return flush.call(this, p);
+    if (!p) return Promise.reject(new Closed());
+    p.reject(new Closed());
+    return p;
+  };
+}
+
 const INSTALLED = Symbol.for("paw.brokerGuard");
 const isTimeout = (e: unknown): boolean => (e as Error | undefined)?.name === "TimeoutError";
 /** A connect that failed for want of the server (refused, reset, unreachable, dial or TLS-handshake timeout — nats.js
@@ -209,6 +248,8 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   const host = nats.ProtocolHandler as unknown as Record<symbol, BrokerGuard | undefined>;
   const existing = host[INSTALLED];
   if (existing) return existing;
+  if (typeof nats.ClosedConnectionError !== "function")
+    throw new Error("paw broker guard: installBrokerGuard was not handed nats-core's ClosedConnectionError — a connector bundle's patch hook must pass errors.ClosedConnectionError beside TimeoutError (re-port the hook with `pnpm patch`)");
 
   const now = o.now ?? Date.now;
   const random = o.random ?? Math.random;
@@ -250,6 +291,7 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
     new Promise((_, reject) => setTimeout(() => reject(new nats.TimeoutError({ cause: new Error(`paw broker guard: not sent — ${why}`) })), timeoutMs));
 
   const P = nats.ProtocolHandler;
+  guardTeardown(P, nats.ClosedConnectionError);
   const connect = P.connect;
   P.connect = async function (this: unknown, options: Options, publisher: unknown) {
     const server = serverOf(options);

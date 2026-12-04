@@ -102,7 +102,8 @@
     "check:doctor": "node scripts/check-doctor.ts",
     "check:broker-creds": "node scripts/check-broker-creds.ts",
     "check:hangwatch": "node scripts/check-hangwatch.ts",
-    "check:broker-backoff": "node scripts/check-broker-backoff.ts"
+    "check:broker-backoff": "node scripts/check-broker-backoff.ts",
+    "check:nats-teardown": "node scripts/check-nats-teardown.ts"
   },
   "dependencies": {
     "@cotal-ai/cli": "0.192.0",

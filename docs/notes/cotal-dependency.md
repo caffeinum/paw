@@ -314,6 +314,15 @@ What it does, per process:
 - **per-server fresh-connect backoff** counts only failures that mean the server is unreachable (nats.js
   `ConnectionError` — refused, reset, TLS — and `TimeoutError`); an auth/permission refusal is that credential's and
   never slows the process's other connects.
+- **teardown** (2026-12-04, the chaos suite's exit 13): nats-core 3.4.0's `close()` never rejects the PINGs still
+  pending (only the next dial's `resetOutbound` does), and `drain()` flushes once more after closing. A drain or
+  flush on a link that is down and then gives up (`maxReconnectAttempts` spent — paw's control rails allow one
+  redial) waited forever on a promise nothing held the loop for: the CLI exited 13, "unsettled top-level await",
+  with no paw line. The guard wraps `ProtocolHandler.close` to reject every pong it leaves with nats.js's own
+  `ClosedConnectionError`, and `flush` on a closed protocol rejects at once. The hook therefore passes
+  `ClosedConnectionError` beside `TimeoutError` (all four connector patches); an install without it throws.
+  paw's own teardowns (src/control.ts rails, src/human-inbox.ts) use cotal's `drainAndClose` (≤1s, ref'd timer).
+  Upstream nats.js still has the bug: `check:nats-teardown` asserts the unguarded case still exits 13.
 - Loud: `paw broker guard: ✕ … budget spent …` once per trip and `✓ … clears` after; `⚠ … holding this connection's
   broker requests` once per hold and `✓ … answers again` / `reconnected` after — in manager.log, the mailbox log, the
   CLI's stderr, the seat's MCP log.
