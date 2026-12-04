@@ -239,6 +239,7 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
 | dm-dup | `src/dm.ts`: publish twice under two ids | B4 / 11 | B4 `1-twice`, B9 `1-twice` | B4 red (review run); B9 rule added after, not re-run |
 | rail-hang | manager control rail never answers, presence alive | B4,B8 / 18 | B8 (needs the rail-only hang shape — not built) | B4 vacuous, B6/B7/B9 red (review run) |
 | close-strands-flush | `src/broker-guard.ts`: drop the `guardTeardown(P, …)` call, and `src/control.ts` back to raw `nc.drain().catch(() => nc.close())` | B1,B5 / 8 | `check:nats-teardown` T1/T2 (red 2026-12-04, guard line alone: 7 ✕, exit 13); chaos `0-loop-drained`, B1 `3-no-reason`, B5 `2-unnamed` | hermetic red 2026-12-04; chaos not yet run |
+| gate-raw | `src/lifecycle.ts` `streamCheckFailure` returns the raw error, and `meshRefusal` back to "auth-mode mismatch" for any failure | B9 / 4, B1 / 8 | `check:dm` (red 2026-12-04: 2 ✕ for the stream check alone); chaos B9 `4-alpha-unnamed`, B1 `3-no-reason` | hermetic red 2026-12-04; chaos not yet run |
 | untried | no-reconnect (revert the connector reconnect hunk / transport-node pin) → B7; inbox `--json` advances the cursor → B2 `2-json-moved-cursor`; chat outbox re-sends its head under a fresh id → B3 `3-twice`; restart skips a mesh-muted seat → B5 `1-not-revived`; hang watch reports every tick / never → B8; cron fires twice on concurrent ticks / doesn't collapse → B10 | B7 4 · B2 4 · B3 5 · B5 4 · B8/B10 18 | as named | not yet run |
 
 - **Baseline:** the weekly schedule is OFF (`.github/workflows/chaos.yml`) until the unmutated head has a recorded
@@ -246,17 +247,21 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
   — with anything red fixed or explicitly quarantined here. Latest clean short run (head 97423e8, seed 4242,
   `--minutes 6 --profile local`, 2026-12-02): B2/B6/B7 PASS, B9 FAIL on a real defect (below); B1/B3/B4/B5/B8/B10
   not run at 6m. Known red on the unmutated head — paw defects the suite found, not harness noise:
-  - `paw dm twin --wait-for 20` started 1s before the broker stopped printed only `connection refused` and gave
-    up in 1.3s (B9 `4-alpha-unnamed`; under B1 it is `3-no-reason`): no wait despite `--wait-for`, a raw library
-    string on screen.
+  - FIXED on `fix/chaos-known-reds` (chaos re-run pending): `paw dm twin --wait-for 20` started 1s before the
+    broker stopped printed only `connection refused` and gave up in 1.3s (B9 `4-alpha-unnamed`; under B1 it is
+    `3-no-reason`): `ensureSpaceStreams`' raw nats `connect` threw a ConnectionError the dm gate doesn't wait on.
+    A transient failure there, and in `ensureMesh`'s connect probe (which read any failure after a passing INFO
+    probe as an "auth-mode mismatch"), is now a `MeshUnreachableError` naming the space; only an auth refusal keeps
+    the auth-mode line. The wait and expiry lines name the space and say a reason word, never the library text.
+    `pnpm check:dm` (incl. a dial to a dead port) and `e2e-dm-wait` step 7 prove it.
   - FIXED on `fix/chaos-known-reds` (chaos re-run pending): `paw dm` / `paw restart` exiting **13** with only
     node's "unsettled top-level await" warning (B1 `3-no-reason`, B5 `2-unnamed`): the CLI's event loop drained
     mid-await. nats-core 3.4.0's `close()` never rejects pending PINGs and `drain()` flushes once more after it,
     so a control rail (`maxReconnectAttempts: 0`) drained while its link was down never settled. The broker guard
     now rejects them (`guardTeardown`), paw's raw drains are cotal's bounded `drainAndClose`;
     `pnpm check:nats-teardown` reproduces the exit 13 unguarded and proves both. Now judged as `0-loop-drained`.
-  - `--wait-for 25` dms giving up after 86-89s (B1 `4-budget`), and a dm during an outage blaming an "auth-mode
-    mismatch" (B1 `3-no-reason`) — seen in the dm-loss run's unmutated paths.
+  - `--wait-for 25` dms giving up after 86-89s (B1 `4-budget`) — seen in the dm-loss run's unmutated paths. (The
+    "auth-mode mismatch" during an outage seen in the same runs is the fix above.)
   - from the 25m seed-123 run (before this review's oracle changes): B4 round 0 `slow` boot `1-exit0-lost` (also
     seen with the dm mutants, so a baseline failure, not a catch), B8 no hang report, B10 `2-not-resumed`, B3
     `2-order` once — each to be traced before the schedule goes on.

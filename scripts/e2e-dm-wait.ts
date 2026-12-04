@@ -139,7 +139,8 @@ try {
   await new Promise((r) => nats.once("exit", r));
   const r5 = await pawDm("evals", "DM-4 into the void", "--wait-for", "3");
   ok("dm with the broker down for good fails", r5.code !== 0 && r5.ms >= 3000, `exit ${r5.code} in ${r5.ms}ms`);
-  ok("…saying the mesh was unreachable, not the agent", /mesh unreachable — nats:\/\/127\.0\.0\.1:\d+ did not come back within 3s/.test(r5.err) && !/stayed offline/.test(r5.err), r5.err.trim());
+  ok("…saying the mesh of the space was unreachable, not the agent", new RegExp(`mesh unreachable — space ${space} \\(nats://127\\.0\\.0\\.1:\\d+\\) did not come back within 3s`).test(r5.err) && !/stayed offline/.test(r5.err), r5.err.trim());
+  ok("…in paw's words, never a raw library string", !/ECONNREFUSED|ConnectionError/.test(r5.err), r5.err.trim());
   nats = startNats();
   await sleep(4000);
   ok("…and nothing was sent", copies("DM-4") === 0);

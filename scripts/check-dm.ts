@@ -2,7 +2,7 @@
  * `paw dm` to a known-but-absent agent (src/dm-wait.ts): the decision, the budget parsing, the
  * expiry messages. Pure; no mesh. The wire half is scripts/e2e-dm-wait.ts. Run: pnpm check:dm
  */
-import { absentVerdict, DM_WAIT_MS, dmWaitMs, retryUntil, KNOWN_PEER_MAX_AGE_MS, seenInLedger, unknownAgentMessage, waitExpiredMessage } from "../src/dm-wait.ts";
+import { absentVerdict, DM_WAIT_MS, dmWaitMs, retryUntil, KNOWN_PEER_MAX_AGE_MS, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine } from "../src/dm-wait.ts";
 import type { Ledger } from "../src/peer-ledger.ts";
 
 let failures = 0;
@@ -55,12 +55,64 @@ assert(throws(() => dmWaitMs("", undefined), /--wait-for/), "an empty --wait-for
 
 // ── messages ───────────────────────────────────────────────────────────────────────────────────
 assert(unknownAgentMessage("zzz") === 'paw: no agent "zzz" present or known (`paw ps` for live names)', "unknown keeps today's wording");
-const offline = waitExpiredMessage({ name: "evals", server: "tls://b:4222", budgetMs: 20_000, meshUp: true });
+const offline = waitExpiredMessage({ name: "evals", space: "team2027", server: "tls://b:4222", budgetMs: 20_000, meshUp: true });
 assert(/"evals" stayed offline/.test(offline) && /mesh is up/.test(offline) && /20s/.test(offline) && /nothing was sent/.test(offline), "expiry on a live mesh names the AGENT as the problem", offline);
-const down = waitExpiredMessage({ name: "evals", server: "tls://b:4222", budgetMs: 20_000, meshUp: false, lastError: "connection refused" });
-assert(/mesh unreachable/.test(down) && /tls:\/\/b:4222/.test(down) && /connection refused/.test(down) && /20s/.test(down), "expiry with the mesh down names the MESH", down);
+const raw = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:4222"), { name: "ConnectionError" });
+const down = waitExpiredMessage({ name: "evals", space: "alpha", server: "tls://b:4222", budgetMs: 20_000, meshUp: false, lastError: raw });
+assert(/mesh unreachable/.test(down) && /space alpha/.test(down) && /tls:\/\/b:4222/.test(down) && /\(connection refused\)/.test(down) && /20s/.test(down), "expiry with the mesh down names the MESH and its SPACE, with the reason word", down);
+assert(!/ECONNREFUSED|127\.0\.0\.1/.test(down), "…never the raw library string", down);
 assert(!/stayed offline/.test(down), "…and doesn't blame the agent");
-assert(/nothing was sent$|nothing was sent \(/.test(waitExpiredMessage({ server: "s", budgetMs: 1000, meshUp: false })), "connect expiry before any target is resolved");
+assert(/nothing was sent$|nothing was sent \(/.test(waitExpiredMessage({ space: "alpha", server: "s", budgetMs: 1000, meshUp: false })), "connect expiry before any target is resolved");
+const timedOut = waitExpiredMessage({ space: "alpha", server: "s", budgetMs: 1000, meshUp: false, lastError: Object.assign(new Error("TIMEOUT"), { name: "TimeoutError" }) });
+assert(/\(no answer\)/.test(timedOut) && !/TIMEOUT/.test(timedOut), "a nats timeout is said as `no answer`", timedOut);
+{
+  const { MeshUnreachableError } = await import("../src/lifecycle.ts");
+  const own = waitExpiredMessage({ space: "alpha", server: "s", budgetMs: 1000, meshUp: false, lastError: new MeshUnreachableError("paw: mesh unreachable — space alpha's PAW_SERVER=s does not answer; …") });
+  assert(/did not come back within 1s; nothing was sent/.test(own) && !/PAW_SERVER|\(paw/.test(own), "paw's own unreachable error with no reason word adds no parenthesis (never its first clause)", own);
+  const worded = waitExpiredMessage({ space: "alpha", server: "s", budgetMs: 1000, meshUp: false, lastError: new MeshUnreachableError("paw: can't reach alpha at s — dns failed: …", { reason: "dns failed" }) });
+  assert(/\(dns failed\)/.test(worded), "paw's own unreachable error says the reason word it carries", worded);
+}
+assert(waitingForMeshLine("alpha", "nats://nats:4222") === "waiting for the mesh of space alpha (nats://nats:4222) to come back…", "the waiting line names the space");
+{
+  // The chaos oracles read these lines (B9 4-alpha-unnamed, B1 3-no-reason): a refusal word AND the space.
+  const { refusalReason } = await import("../chaos/oracles/vocab.mjs");
+  assert(refusalReason(down, "evals") && /\balpha\b/.test(down), "the mesh-down expiry passes the chaos refusal vocabulary and names alpha");
+}
+
+// ── a transient mesh error is MeshUnreachableError — never a raw string, never "auth-mode mismatch" ──
+{
+  const { MeshUnreachableError, ensureSpaceStreams, meshRefusal, streamCheckFailure } = await import("../src/lifecycle.ts");
+  const refused = Object.assign(new Error("connection refused"), { name: "ConnectionError" });
+  const lost = streamCheckFailure("alpha", "nats://nats:4222", refused);
+  assert(lost instanceof MeshUnreachableError && /space alpha/.test(lost.message) && lost.reason === "connection refused" && lost.cause === refused, "stream check: a refused dial is MeshUnreachableError naming the space", String(lost));
+  const drift = new Error("stream name already in use with a different configuration");
+  assert(streamCheckFailure("alpha", "s", drift) === drift, "stream check: a create the broker refused throws as is");
+  const denied = new Error("Permissions Violation for Publish to \"$JS.API.STREAM.CREATE.DM_alpha\"");
+  assert(streamCheckFailure("alpha", "s", denied) === denied, "stream check: a permission refusal throws as is (loud, not waited out)");
+
+  // the real wire: nothing listens on the port → the raw nats ConnectionError must not escape.
+  const { createServer } = await import("node:net");
+  const port = await new Promise<number>((res) => {
+    const srv = createServer().listen(0, "127.0.0.1", () => {
+      const p = (srv.address() as { port: number }).port;
+      srv.close(() => res(p));
+    });
+  });
+  const thrown = await ensureSpaceStreams("alpha", `nats://127.0.0.1:${port}`).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  assert(thrown instanceof MeshUnreachableError && /space alpha/.test(thrown.message) && thrown.reason === "connection refused", "ensureSpaceStreams on a dead port → MeshUnreachableError(space alpha, connection refused)", String(thrown));
+
+  const auth = meshRefusal("alpha", "nats://nats:4222", Object.assign(new Error("Authorization Violation"), { name: "AuthorizationError" }));
+  assert(!(auth instanceof MeshUnreachableError) && /auth-mode mismatch/.test(auth.message) && /space alpha/.test(auth.message) && /rejected credentials/.test(auth.message), "probe: an auth refusal keeps the auth-mode diagnosis, with the broker's reason", auth.message);
+  for (const e of [refused, Object.assign(new Error("TIMEOUT"), { name: "TimeoutError" }), new Error("connection reset"), new Error("mesh connection closed")]) {
+    const r = meshRefusal("alpha", "nats://nats:4222", e);
+    assert(r instanceof MeshUnreachableError && !/auth-mode/.test(r.message) && /space alpha/.test(r.message) && !r.message.includes("TIMEOUT"), `probe: a transient \`${e.message}\` is MeshUnreachableError, not an auth mismatch`, r.message);
+  }
+  const odd = meshRefusal("alpha", "nats://nats:4222", new Error("jetstream not enabled for account"));
+  assert(!(odd instanceof MeshUnreachableError) && !/auth-mode/.test(odd.message) && /space alpha/.test(odd.message) && /jetstream not enabled/.test(odd.message), "probe: anything else fails loud naming space, server and what it said", odd.message);
+}
 
 // ── retryUntil: the connect / gate wait ────────────────────────────────────────────────────────
 {

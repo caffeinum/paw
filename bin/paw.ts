@@ -97,8 +97,8 @@ async function gateDm(ensureFn: () => Promise<unknown>, args: string[], space: s
   await retryUntil(ensureFn, {
     deadline: dmDeadline(waitMs),
     retryable: (e) => e instanceof MeshUnreachableError,
-    onWait: () => process.stderr.write(`${process.stderr.isTTY ? "\x1b[2m" : ""}${waitingForMeshLine(server)}${process.stderr.isTTY ? "\x1b[0m" : ""}\n`),
-    expired: (e) => new Error(waitExpiredMessage({ server, budgetMs: waitMs, meshUp: false, lastError: e.message })),
+    onWait: () => process.stderr.write(`${process.stderr.isTTY ? "\x1b[2m" : ""}${waitingForMeshLine(space, server)}${process.stderr.isTTY ? "\x1b[0m" : ""}\n`),
+    expired: (e) => new Error(waitExpiredMessage({ space, server, budgetMs: waitMs, meshUp: false, lastError: e }), { cause: e }),
   });
 }
 const { serverFlagFor } = await import("../src/server-flag.ts");

@@ -71,6 +71,11 @@ export function shortReason(text: string): string {
   return reasonOf(text);
 }
 
+/** An auth / permission refusal (a rejected or expired credential, a denied subject). */
+export function isAuthRefusal(e: Error): boolean {
+  return AUTH_RE.test(`${e.name ?? ""}: ${e.message ?? String(e)}`);
+}
+
 /**
  * Auth and permission refusals are loud even inside a reconnect message: a broker that drops us for an
  * expired JWT must say so, not show "reconnecting" forever. A creds/bearer refresh failure retries on its
@@ -80,7 +85,7 @@ export function shortReason(text: string): string {
  */
 export function classifyEndpointError(e: Error): Severity {
   const text = `${e.name ?? ""}: ${e.message ?? String(e)}`;
-  if (AUTH_RE.test(text)) return "loud";
+  if (isAuthRefusal(e)) return "loud";
   if (isPresenceStall(e)) return "transient";
   if ((e as { transient?: unknown }).transient === false) return "loud";
   if (/refresh failed/i.test(text)) return "loud";

@@ -62,6 +62,8 @@ import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
 import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
+import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
+import { reasonOf } from "./ux.ts";
 import { logOffset } from "./manager-log.ts";
 import { HANG_STALE_MS, hangFact, hangRestartCommand, readHangState, type HangState } from "./hang-state.ts";
 
@@ -866,9 +868,10 @@ async function managerAnswers(space: string, server: string): Promise<boolean> {
 /**
  * Can we actually open a connection to the mesh in our mode (not merely reach the port)? isReachable
  * counts an auth-rejecting server as reachable, so it can't prove ownership; a real ep.start() throws
- * on auth-reject. Used to refuse adopting a foreign/auth-mismatched mesh squatting the port.
+ * on auth-reject. Returns undefined when the connection opened, else the error that stopped it — the
+ * caller tells an auth refusal (a foreign / mismatched mesh) from a broker that dropped in between.
  */
-async function meshConnectable(space: string, server: string, creds?: string): Promise<boolean> {
+async function meshConnectable(space: string, server: string, creds?: string): Promise<Error | undefined> {
   const ep = new CotalEndpoint({
     space,
     servers: server,
@@ -882,12 +885,33 @@ async function meshConnectable(space: string, server: string, creds?: string): P
   ep.on("error", () => {});
   try {
     await ep.start();
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
   } finally {
     await ep.stop().catch(() => {});
   }
+}
+
+/**
+ * The broker answered the reachability probe, then the full connect failed with `e`. Three causes, three
+ * errors — never an auth diagnosis for a broker that merely dropped between the two probes (chaos B1):
+ *  - an auth / permission refusal → the port is held by a mesh in the other auth mode;
+ *  - a transient connection error → {@link MeshUnreachableError}, so `paw dm` waits it out;
+ *  - anything else → a plain error naming the space, the server and what it said (fail loud).
+ */
+export function meshRefusal(space: string, server: string, e: Error): Error {
+  if (isAuthRefusal(e))
+    return new Error(
+      `paw: ${server} is already held by a mesh paw can't use for space ${space} — it ${reasonOf(e.message)} (auth-mode mismatch — set PAW_AUTH to match it, or free the port).`,
+      { cause: e },
+    );
+  if (classifyEndpointError(e) === "transient")
+    return new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) answered the probe, then the connection failed (${reasonOf(e.message)})`, {
+      reason: reasonOf(e.message),
+      cause: e,
+    });
+  return new Error(`paw: ${server} answered but space ${space} could not open a connection on it: ${e.message}`, { cause: e });
 }
 
 /**
@@ -911,14 +935,15 @@ async function ensureMesh(space: string, server: string): Promise<void> {
     // isReachable() returns true even when the server AUTH-REJECTS us, so it can't distinguish our
     // mesh from a foreign / auth-mismatched one squatting the port. Confirm we can actually open a
     // connection in our mode before adopting; otherwise fail loud rather than adopt an unusable mesh.
-    if (await meshConnectable(space, server, creds)) return;
-    throw new Error(
-      `paw: ${server} is already held by a mesh paw can't use (auth-mode mismatch — set PAW_AUTH to match it, or free the port).`,
-    );
+    const refused = await meshConnectable(space, server, creds);
+    if (refused === undefined) return;
+    throw meshRefusal(space, server, refused);
   }
 
   if (customServer())
-    throw new MeshUnreachableError(`paw: PAW_SERVER=${server} is unreachable — paw only starts the default mesh; start that broker yourself (e.g. \`nats-server -js -p <port>\`).`);
+    throw new MeshUnreachableError(
+      `paw: mesh unreachable — space ${space}'s PAW_SERVER=${server} does not answer; paw only starts the default mesh, start that broker yourself (e.g. \`nats-server -js -p <port>\`).`,
+    );
 
   const recorded = readPid(meshPidPath(space));
   if (recorded !== undefined && alive(recorded)) {
@@ -935,10 +960,17 @@ async function ensureMesh(space: string, server: string): Promise<void> {
   await bootLocalMesh(space, server, { open, creds });
 }
 
-/** The broker for a space paw does not start (PAW_SERVER, a remote record) did not answer — a network
- *  or broker-restart condition, never auth. Typed so `paw dm` can wait it out (src/dm-wait.ts). */
+/** A space's broker did not answer, or dropped mid-check (a PAW_SERVER / remote broker paw does not start,
+ *  or any broker failing transiently between paw's probes) — a network or broker-restart condition, never
+ *  auth. Typed so `paw dm` can wait it out (src/dm-wait.ts). */
 export class MeshUnreachableError extends Error {
   override name = "MeshUnreachableError";
+  /** The fixed reason word (src/ux.ts) when the failure gave one; a wait's expiry line says it. */
+  readonly reason?: string;
+  constructor(message: string, o: { reason?: string; cause?: unknown } = {}) {
+    super(message, o.cause === undefined ? undefined : { cause: o.cause });
+    this.reason = o.reason;
+  }
   /** Set by a remote-mesh probe: the parts a screen composes its one line from. */
   diag?: { space: string; server: string; at: string; word: string; hint: string; trace: string };
 }
@@ -1016,7 +1048,7 @@ export async function bootLocalMesh(space: string, server: string, o: { open: bo
 async function meshComesUp(space: string, server: string, creds: string | undefined, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
-    if ((await isReachable(server, creds ? { creds } : undefined)) && (await meshConnectable(space, server, creds))) return true;
+    if ((await isReachable(server, creds ? { creds } : undefined)) && (await meshConnectable(space, server, creds)) === undefined) return true;
     if (Date.now() >= deadline) return false;
     await sleep(250);
   }
@@ -1053,6 +1085,7 @@ async function ensureRemoteMesh(space: string, server: string): Promise<void> {
   const e = new MeshUnreachableError(
     `paw: can't reach ${space} at ${server} — ${v.word}: ${v.hint}\n  paw doesn't start remote mesh servers · --verbose shows the connect trace` +
       (verboseConnect() ? `\n  ${explainConnectFailure(r.reason, trace, REMOTE_CONNECT_MS)}` : ""),
+    { reason: v.word },
   );
   e.diag = { space, server, at: `${host}:${port}`, word: v.word, hint: v.hint, trace: explainConnectFailure(r.reason, trace, REMOTE_CONNECT_MS) };
   throw e;
@@ -1082,18 +1115,31 @@ function wantsSpaceStreams(space: string): boolean {
  * re-added over. Auth meshes are skipped: `cotal up` provisions their streams, and an agent can't.
  */
 export async function ensureSpaceStreams(space: string, server: string): Promise<"present" | "created"> {
-  const nc = await connect({ servers: server });
   try {
-    const jsm = await jetstreamManager(nc);
-    const want = [chatStream(space), dmStream(space), taskStream(space), inboxStream(space), dlvStream(space)];
-    const have = new Set<string>();
-    for await (const name of jsm.streams.names()) have.add(name);
-    if (want.every((s) => have.has(s))) return "present";
-    await createSpaceStreams(jsm, space);
-    return "created";
-  } finally {
-    await nc.close().catch(() => {});
+    const nc = await connect({ servers: server });
+    try {
+      const jsm = await jetstreamManager(nc);
+      const want = [chatStream(space), dmStream(space), taskStream(space), inboxStream(space), dlvStream(space)];
+      const have = new Set<string>();
+      for await (const name of jsm.streams.names()) have.add(name);
+      if (want.every((s) => have.has(s))) return "present";
+      await createSpaceStreams(jsm, space);
+      return "created";
+    } finally {
+      await nc.close().catch(() => {});
+    }
+  } catch (e) {
+    throw streamCheckFailure(space, server, e);
   }
+}
+
+/** A stream check that lost the broker (refused, reset, timed out) is the mesh going away under us — a
+ *  {@link MeshUnreachableError} naming the space, which `paw dm` waits out. Every other failure (a create
+ *  the broker refused, a drifted stream) is returned as is. Exported for check:dm. */
+export function streamCheckFailure(space: string, server: string, e: unknown): unknown {
+  if (!(e instanceof Error) || classifyEndpointError(e) !== "transient") return e;
+  const reason = reasonOf(e.message);
+  return new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) dropped while paw checked its streams (${reason})`, { reason, cause: e });
 }
 
 /** How long to wait for a freshly-started manager to answer ps (the readiness gate).

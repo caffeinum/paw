@@ -15,6 +15,7 @@
  */
 import { backoffMs } from "./broker-guard.ts";
 import type { Ledger } from "./peer-ledger.ts";
+import { reasonOf } from "./ux.ts";
 
 /** Default budget for the connect + presence wait. Covers a broker redeploy's usual gap. */
 export const DM_WAIT_MS = 20_000;
@@ -92,15 +93,25 @@ export function absentVerdict(o: { present: boolean; registered: boolean; onRost
 export const unknownAgentMessage = (name: string): string => `paw: no agent "${name}" present or known (\`paw ps\` for live names)`;
 
 export const waitingLine = (name: string): string => `waiting for ${name} to come back on the mesh…`;
-export const waitingForMeshLine = (server: string): string => `waiting for the mesh (${server}) to come back…`;
+export const waitingForMeshLine = (space: string, server: string): string => `waiting for the mesh of space ${space} (${server}) to come back…`;
 
 const secs = (ms: number): string => `${Math.round(ms / 1000)}s`;
 
-/** The budget ran out. Names WHICH half failed: the mesh itself, or the agent on a reachable mesh. Pure. */
-export function waitExpiredMessage(o: { name?: string; server: string; budgetMs: number; meshUp: boolean; lastError?: string }): string {
+/** The reason word for the last error a wait saw — never its raw text (src/ux.ts). paw's own
+ *  MeshUnreachableError carries its word, or none when the probe only learned that nothing answered;
+ *  a library error is reduced by {@link reasonOf}. Pure. */
+export function lastReason(e: Error): string | undefined {
+  if (e.name === "MeshUnreachableError") return (e as { reason?: string }).reason;
+  return reasonOf(e.message);
+}
+
+/** The budget ran out. Names WHICH half failed: the mesh itself (and its space), or the agent on a reachable
+ *  mesh. Pure. */
+export function waitExpiredMessage(o: { name?: string; space: string; server: string; budgetMs: number; meshUp: boolean; lastError?: Error }): string {
+  const why = o.lastError ? lastReason(o.lastError) : undefined;
   if (!o.meshUp)
     return (
-      `paw: mesh unreachable — ${o.server} did not come back within ${secs(o.budgetMs)}${o.lastError ? ` (${o.lastError})` : ""}; ` +
+      `paw: mesh unreachable — space ${o.space} (${o.server}) did not come back within ${secs(o.budgetMs)}${why ? ` (${why})` : ""}; ` +
       `${o.name ? `nothing was sent to "${o.name}"` : "nothing was sent"} (PAW_DM_WAIT / --wait-for <s> to wait longer)`
     );
   return (

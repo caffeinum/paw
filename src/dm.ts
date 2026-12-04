@@ -64,6 +64,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 interface Budget {
   ms: number;
   deadline: number;
+  space: string;
   server: string;
 }
 const left = (b: Budget) => Math.max(0, b.deadline - Date.now());
@@ -221,7 +222,7 @@ async function resolveByName(
   await waitForPeerId(ep, target, left(budget));
   const back = live(target);
   if (back) return { id: back.card.id, name: back.card.name };
-  throw new Error(waitExpiredMessage({ name: target, server: budget.server, budgetMs: budget.ms, meshUp: ep.presenceView().state === "current" }));
+  throw new Error(waitExpiredMessage({ name: target, space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: ep.presenceView().state === "current" }));
 }
 
 /** POSIX single-quote a word for a copy-pasteable command line. Pure. */
@@ -241,8 +242,8 @@ function startWithin(ep: CotalEndpoint, budget: Budget): Promise<void> {
   return retryUntil(() => ep.start(), {
     deadline: budget.deadline,
     retryable: (e) => classifyEndpointError(e) === "transient",
-    onWait: () => console.error(errDim(waitingForMeshLine(budget.server))),
-    expired: (e) => new Error(waitExpiredMessage({ server: budget.server, budgetMs: budget.ms, meshUp: false, lastError: e.message })),
+    onWait: () => console.error(errDim(waitingForMeshLine(budget.space, budget.server))),
+    expired: (e) => new Error(waitExpiredMessage({ space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: false, lastError: e }), { cause: e }),
   });
 }
 
@@ -301,7 +302,7 @@ export async function sendAsYou(opts: {
 }): Promise<{ name: string; from: string }> {
   const { space, server, target, text, model, name: nameFlag, restartLive, byName = false, sender } = opts;
   const waitMs = opts.waitMs ?? dmWaitMs(undefined);
-  const budget: Budget = { ms: waitMs, deadline: dmDeadline(waitMs), server };
+  const budget: Budget = { ms: waitMs, deadline: dmDeadline(waitMs), space, server };
   if (!byName) assertUnambiguousTarget(space, target); // a bare token that's BOTH a known name and a folder here → fail loud
 
   // Pure sender: watch the roster to resolve/spawn the target, but don't register presence (the mailbox
