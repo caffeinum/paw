@@ -25,6 +25,11 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   ensure passes without booting so the verb body runs; every ensure/pawServer/ManagerControl/CotalEndpoint
   space recorded), an empty `--space ""` refused, every verb classified, + a lint: every `ensure({…})` names
   its space, never as an inline resolveSpace(). Hermetic, nothing boots (dials hit a dead port).
+  `scripts/check-nats-teardown.ts` (`pnpm check:nats-teardown`, ~17s) — a fake NATS speaker per child process,
+  link dropped (or PINGs left unanswered), torn down 0/50/900ms in: with the broker guard a raw `drain()`/`flush()`
+  rejects ClosedConnectionError and the process exits 0, cotal's `drainAndClose` settles within 2s, and without the
+  guard the same cases still exit 13 (if that turns green, nats.js fixed it upstream — re-check the guard); a guard
+  install missing ClosedConnectionError (a connector hook not re-ported) throws. Re-run on every nats bump.
   `scripts/check-commands.ts` (`pnpm check:commands`) — the native commands' registration
   (summary/usage present) + pure helpers (formatPs, resolveStopName, stripChannel, formatWhen,
   idNames, renderTap, formatWho) under a temp PAW_HOME; hermetic, no daemons.
@@ -141,6 +146,10 @@ and in a full `--profile ci` run (no `--only`) a behaviour the plan could not sc
   if it recognises a manager per space or beta's mailbox in < 80% of samples, every behaviour fails as
   `harness-blind`, and a planned signal that matches no process is a `fault.error`), and
   `chaos/oracles/vocab.mjs` (the refusal vocabulary below).
+- **A drained event loop is always red** (`0-loop-drained`, chaos/check.mjs, across every behaviour): a `cli.end`
+  with exit 13 or node's "unsettled top-level await" warning is a violation of the step's behaviour (of every
+  behaviour that ran, for a setup step). Such a CLI printed no paw line and may already have printed a `✓`; before
+  this rule only B1 `3-no-reason` / B5 `2-unnamed` caught it, by accident (a reason-less stderr).
 - **"Once"** (`lib.notOnce`, used by every oracle that claims it): ONE distinct message (a receipt without cotal's
   `(redelivered, delivery N…)` / `…may be a repeat.)` marker), plus at most ONE more copy that carries the marker —
   cotal's hand-off to the agent is at-least-once and re-injects (marked) what it could not confirm. A second
@@ -229,6 +238,7 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
 | dm-loss | `src/dm.ts` `unicastResilient`: 1 in 4 sends exit 0 unpublished | B1 / 7 | B1 `1-lost` | red 2026-12-02 (seed 4242): `1-lost ×27` |
 | dm-dup | `src/dm.ts`: publish twice under two ids | B4 / 11 | B4 `1-twice`, B9 `1-twice` | B4 red (review run); B9 rule added after, not re-run |
 | rail-hang | manager control rail never answers, presence alive | B4,B8 / 18 | B8 (needs the rail-only hang shape — not built) | B4 vacuous, B6/B7/B9 red (review run) |
+| close-strands-flush | `src/broker-guard.ts`: drop the `guardTeardown(P, …)` call, and `src/control.ts` back to raw `nc.drain().catch(() => nc.close())` | B1,B5 / 8 | `check:nats-teardown` T1/T2 (red 2026-12-04, guard line alone: 7 ✕, exit 13); chaos `0-loop-drained`, B1 `3-no-reason`, B5 `2-unnamed` | hermetic red 2026-12-04; chaos not yet run |
 | untried | no-reconnect (revert the connector reconnect hunk / transport-node pin) → B7; inbox `--json` advances the cursor → B2 `2-json-moved-cursor`; chat outbox re-sends its head under a fresh id → B3 `3-twice`; restart skips a mesh-muted seat → B5 `1-not-revived`; hang watch reports every tick / never → B8; cron fires twice on concurrent ticks / doesn't collapse → B10 | B7 4 · B2 4 · B3 5 · B5 4 · B8/B10 18 | as named | not yet run |
 
 - **Baseline:** the weekly schedule is OFF (`.github/workflows/chaos.yml`) until the unmutated head has a recorded
@@ -239,8 +249,12 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
   - `paw dm twin --wait-for 20` started 1s before the broker stopped printed only `connection refused` and gave
     up in 1.3s (B9 `4-alpha-unnamed`; under B1 it is `3-no-reason`): no wait despite `--wait-for`, a raw library
     string on screen.
-  - `paw dm` / `paw restart` exiting **13** with only node's "unsettled top-level await" warning (B1
-    `3-no-reason`, B5 `2-unnamed`): the CLI's event loop drains mid-await.
+  - FIXED on `fix/chaos-known-reds` (chaos re-run pending): `paw dm` / `paw restart` exiting **13** with only
+    node's "unsettled top-level await" warning (B1 `3-no-reason`, B5 `2-unnamed`): the CLI's event loop drained
+    mid-await. nats-core 3.4.0's `close()` never rejects pending PINGs and `drain()` flushes once more after it,
+    so a control rail (`maxReconnectAttempts: 0`) drained while its link was down never settled. The broker guard
+    now rejects them (`guardTeardown`), paw's raw drains are cotal's bounded `drainAndClose`;
+    `pnpm check:nats-teardown` reproduces the exit 13 unguarded and proves both. Now judged as `0-loop-drained`.
   - `--wait-for 25` dms giving up after 86-89s (B1 `4-budget`), and a dm during an outage blaming an "auth-mode
     mismatch" (B1 `3-no-reason`) — seen in the dm-loss run's unmutated paths.
   - from the 25m seed-123 run (before this review's oracle changes): B4 round 0 `slow` boot `1-exit0-lost` (also

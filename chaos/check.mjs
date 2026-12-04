@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BEHAVIOURS } from "./plan.mjs";
-import { index, managerTrees } from "./oracles/lib.mjs";
+import { index, managerTrees, ref } from "./oracles/lib.mjs";
 import { b1 } from "./oracles/b1.mjs";
 import { b2 } from "./oracles/b2.mjs";
 import { b3 } from "./oracles/b3.mjs";
@@ -73,6 +73,15 @@ export function check(out, opts = {}) {
     } catch (e) {
       results.push({ id, key, verdict: "fail", liveness: {}, violations: [{ rule: "oracle-crashed", msg: String(e?.stack ?? e).slice(0, 800), refs: [] }], violationCount: 1, evidence: [] });
     }
+  }
+  // a paw CLI whose event loop drained under a pending await (node exit 13, "unsettled top-level await") broke its
+  // verb's promise whatever the step was: it printed no paw line, and a "✓" may already be out. Judged across every
+  // behaviour, so no oracle catches it only by accident (a reason-less stderr)
+  for (const e of events.filter((e) => e.kind === "cli.end" && (e.exit === 13 || /unsettled top-level await/.test(e.stderr ?? "")))) {
+    const owners = results.filter((r) => r.verdict !== "not run" && (r.key === e.behaviour || !Object.hasOwn(BEHAVIOURS, e.behaviour ?? "")));
+    const c = ix.byCid.get(e.cid);
+    for (const r of owners)
+      r.violations.unshift({ rule: "0-loop-drained", msg: `\`paw ${c?.argv?.join(" ") ?? `(cid ${e.cid})`}\` exited ${e.exit} with its event loop drained under a pending await: ${JSON.stringify((e.stderr ?? "").trim().slice(-300))}`, refs: [ref(c ?? e)] }), (r.verdict = "fail"), r.violationCount++;
   }
   // the kernel OOM-killed something inside paw-host: the harness starved the run (its memory budget), so no verdict
   // of this run is about paw — every behaviour that ran fails with that said, never silently
