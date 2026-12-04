@@ -28,6 +28,7 @@
  * Run:  pnpm check:rail          (ps/inspect/despawn/input over the rail — no claude)
  *       PAW_RAIL_SPAWN=1 pnpm check:rail   (also spawns a REAL claude agent, types a line into it, despawns it)
  */
+import "../src/broker-guard-nats.ts"; // paw's cotal patches read their retry waits from it, as in every paw process
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
