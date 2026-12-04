@@ -13,7 +13,7 @@
  * `extraKnownMarketplaces["cotal-mesh"].source = {git, url, ref: <sha>}` in claude's user settings and re-clones
  * at the commit; it enables nothing and adds no hook. The plugin is enabled PER LAUNCH only (src/launch-settings.ts).
  */
-import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ClaudeDirs, claudeDirs } from "./claude-dirs.ts";
@@ -39,11 +39,13 @@ export const PLUGIN_PINS: Readonly<Record<string, string>> = {
   "0.192.0": "1fa7d3f8b9c33aa3b4c6365f2cea16c409c96477",
 };
 
-/** The dev-channel flag claude seats joined the mesh through before the plugin channel; refused in a launch now. */
+/** claude's dev-channel flag: `server:cotal` behind it is the pre-plugin seat (refused in a launch now); the plugin behind
+ *  it is how a personal-plan account (Pro/Max) loads the cotal plugin channel, which no allowlist of its own admits. */
 export const LEGACY_DEV_CHANNELS_FLAG = "--dangerously-load-development-channels";
 
-/** A seat's `ps` marker: the plugin channel, or the dev channel a seat from an older release still runs on. */
-const MESH_FLAGS = [`--channels ${COTAL_PLUGIN_CHANNEL}`, `${LEGACY_DEV_CHANNELS_FLAG} server:cotal`];
+/** A seat's `ps` marker: the plugin channel (allowlisted or, on a personal plan, as a dev channel), or the dev channel a
+ *  seat from an older release still runs on. */
+const MESH_FLAGS = [`--channels ${COTAL_PLUGIN_CHANNEL}`, `${LEGACY_DEV_CHANNELS_FLAG} ${COTAL_PLUGIN_CHANNEL}`, `${LEGACY_DEV_CHANNELS_FLAG} server:cotal`];
 
 /** Is this `ps` command line a paw/cotal mesh seat? Every managed claude carries one of {@link MESH_FLAGS}. */
 export function isMeshCommand(cmd: string): boolean {
@@ -193,6 +195,7 @@ export function preparePluginCache(config: string, state: PluginState): string[]
     if (st === "foreign") throw new Error(`paw: ${join(cacheDir, f)} is neither the pinned cotal ${state.version} clone's nor paw's patched copy — remove ${cacheDir}; the next launch writes it again`);
     const target = join(cacheDir, f);
     const tmp = `${target}.paw-${process.pid}.tmp`;
+    mkdirSync(dirname(target), { recursive: true });
     writeFileSync(tmp, readFileSync(join(connector, f)), { mode: 0o644 });
     renameSync(tmp, target);
     written.push(target);
@@ -241,15 +244,45 @@ export function assertPluginLaunchable(what: string, claudePersonas: string[], d
   console.error(`paw: ⚠ ${what}: no persona here is a claude seat, so it goes ahead — but any claude spawn refuses on the cotal plugin:${list}`);
 }
 
-/** The org's channel policy as claude last cached it (`remote-settings.json`): channels on, and this plugin allowed. */
-export function channelPolicyProblem(dirs: ClaudeDirs = claudeDirs()): string | undefined {
+/**
+ * How claude admits the cotal plugin channel for this account:
+ * - `allowlist`: the organization's cached policy (`remote-settings.json`) has channels on and lists the plugin in
+ *   `allowedChannelPlugins` → `--channels plugin:cotal@cotal-mesh`, no prompt (Team/Enterprise);
+ * - `development`: a personal plan (Pro/Max: claude's `oauthAccount.organizationType`) has no organization policy, and
+ *   claude's own channel allowlist has no cotal-mesh — `--channels` drops it ("not on the approved channels allowlist",
+ *   seen 2026-12-04). It loads as `--dangerously-load-development-channels plugin:cotal@cotal-mesh`, whose one startup
+ *   prompt the startup watch answers (connector.ts).
+ * Anything else is a problem string: the launch refuses.
+ */
+export type ChannelAdmission = { mode: "allowlist" | "development" } | { problem: string };
+
+const PERSONAL_PLANS = new Set(["claude_max", "claude_pro"]);
+
+/** claude's `oauthAccount.organizationType` for the signed-in account, or undefined with no account in its user config
+ *  (a token-only login: CLAUDE_CODE_OAUTH_TOKEN). */
+function accountPlan(dirs: ClaudeDirs): string | undefined {
+  if (!existsSync(dirs.userJson)) return undefined;
+  const t = obj(obj(readJson(dirs.userJson))?.oauthAccount)?.organizationType;
+  if (t !== undefined && typeof t !== "string") throw new Error(`paw: ${dirs.userJson} oauthAccount.organizationType is ${JSON.stringify(t)}, not a string`);
+  return t;
+}
+
+export function channelAdmission(dirs: ClaudeDirs = claudeDirs()): ChannelAdmission {
   const file = join(dirs.config, "remote-settings.json");
-  if (!existsSync(file)) return `${file} is missing — claude has not cached the organization's settings; run \`claude\` once while signed in`;
-  const policy = obj(readJson(file));
-  if (policy?.channelsEnabled !== true) return `the organization's settings (${file}) do not set channelsEnabled: true — no channel reaches any seat`;
+  const policy = existsSync(file) ? obj(readJson(file)) : undefined;
   // No list = claude's default allowlist, which has no cotal-mesh: only an explicit entry admits the channel.
-  const allowed = policy.allowedChannelPlugins;
-  if (!Array.isArray(allowed) || !allowed.some((e) => obj(e)?.marketplace === COTAL_MARKETPLACE && obj(e)?.plugin === "cotal"))
-    return `the organization's allowedChannelPlugins (${file}) do not list {marketplace: ${COTAL_MARKETPLACE}, plugin: cotal} — claude drops the seat's channel`;
-  return undefined;
+  const allowed = policy?.allowedChannelPlugins;
+  const listed = Array.isArray(allowed) && allowed.some((e) => obj(e)?.marketplace === COTAL_MARKETPLACE && obj(e)?.plugin === "cotal");
+  if (policy?.channelsEnabled === true && listed) return { mode: "allowlist" };
+  const plan = accountPlan(dirs);
+  if (plan !== undefined && PERSONAL_PLANS.has(plan) && policy?.channelsEnabled !== false) return { mode: "development" };
+  if (!policy) return { problem: `${file} is missing — claude has not cached the organization's settings; run \`claude\` once while signed in` };
+  if (policy.channelsEnabled !== true) return { problem: `the organization's settings (${file}) do not set channelsEnabled: true — no channel reaches any seat` };
+  return { problem: `the organization's allowedChannelPlugins (${file}) do not list {marketplace: ${COTAL_MARKETPLACE}, plugin: cotal} — claude drops the seat's channel` };
+}
+
+/** The org's channel policy as a launch problem, or undefined when {@link channelAdmission} admits the channel. */
+export function channelPolicyProblem(dirs: ClaudeDirs = claudeDirs()): string | undefined {
+  const a = channelAdmission(dirs);
+  return "problem" in a ? a.problem : undefined;
 }

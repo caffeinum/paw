@@ -12,7 +12,7 @@
  * The hub writes each mesh wake into the FIFO as a stream-json user message (src/hub/headless.mjs).
  */
 import type { LaunchSpec } from "@cotal-ai/core";
-import { COTAL_PLUGIN_CHANNEL } from "./cotal-plugin.ts";
+import { COTAL_PLUGIN_CHANNEL, LEGACY_DEV_CHANNELS_FLAG } from "./cotal-plugin.ts";
 
 export const HEADLESS_SH = [
   `d=$1; shift`,
@@ -33,7 +33,7 @@ export function headlessLaunch(spec: LaunchSpec, dir: string): LaunchSpec {
   // The plugin channel flag STAYS although -p drops the channel push: it is how src/named.ts tells a mesh
   // agent from a hand-run claude (the two-writer guard). (The connector refuses headless today — the hub that
   // would wake it can't serve the plugin seat.)
-  if (!args.some((a, i) => a === "--channels" && args[i + 1] === COTAL_PLUGIN_CHANNEL)) throw new Error(`paw: headless launch lost --channels ${COTAL_PLUGIN_CHANNEL} — named.ts would take it for a hand-run claude`);
+  if (!args.some((a, i) => (a === "--channels" || a === LEGACY_DEV_CHANNELS_FLAG) && args[i + 1] === COTAL_PLUGIN_CHANNEL)) throw new Error(`paw: headless launch lost its ${COTAL_PLUGIN_CHANNEL} channel flag — named.ts would take it for a hand-run claude`);
   for (const f of ["-p", "--print", "--input-format", "--output-format"])
     if (args.includes(f)) throw new Error(`paw: a headless agent sets ${f} itself — remove it from the agent's claudeArgs`);
   // No TUI ⇒ no channel notice, no workspace-trust dialog and no input screen for a runtime to

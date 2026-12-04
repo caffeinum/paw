@@ -6,7 +6,7 @@
  * lands trust in ~/.claude.json and confines correctly. Runs against an isolated temp HOME so the real
  * config is never touched. Run: pnpm check:launch
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,6 +31,9 @@ const claudeCfg = fakeCotalPlugin({ enabledPlugins: { "mcpy@mk": true, "skills@m
 }
 
 const { pawConnector, niced } = await import("../src/connector.ts");
+const { claudeDirs } = await import("../src/claude-dirs.ts");
+/** claude's user config as paw resolves it NOW (CLAUDE_CONFIG_DIR is re-pointed by later imports). */
+const liveUserJson = () => claudeDirs().userJson;
 const { readResumeId, readNice } = await import("../src/session.ts");
 const { confineAndTrustCwd } = await import("../src/cwd.ts");
 
@@ -114,6 +117,39 @@ assert(!args.includes("--strict-mcp-config"), "no --strict-mcp-config (it connec
   for (const k of ["COTAL_LAUNCH_MATERIAL", "COTAL_CONTROL_SOCKET", "COTAL_NAME"]) assert(!!spec.env?.[k], `the seat env still carries ${k}`);
   assert(spec.env?.COTAL_CHANNEL === "1", "COTAL_CHANNEL=1 still set");
 }
+// ---- a personal plan (Pro/Max) admits the plugin channel only as a dev channel (src/cotal-plugin.ts channelAdmission) ----
+{
+  const { channelAdmission, isMeshCommand } = await import("../src/cotal-plugin.ts");
+  const { DEV_CHANNEL_PROMPT } = await import("../src/connector.ts");
+  const policyFile = join(process.env.CLAUDE_CONFIG_DIR!, "remote-settings.json");
+  const userJson = liveUserJson();
+  const policy = readFileSync(policyFile, "utf8");
+  const userBefore = existsSync(userJson) ? readFileSync(userJson, "utf8") : undefined;
+  const plan = (t: string | undefined) => writeFileSync(userJson, JSON.stringify(t === undefined ? {} : { oauthAccount: { organizationType: t } }));
+  const admission = () => JSON.stringify(channelAdmission());
+  writeFileSync(policyFile, "{}");
+  plan("claude_max");
+  const dev = pawConnector.buildLaunch({ space: "demo", workspaceRoot: work, name: "maxer" });
+  const d = dev.args;
+  const at = d.indexOf("--dangerously-load-development-channels");
+  assert(admission() === '{"mode":"development"}' && at !== -1 && d[at + 1] === "plugin:cotal@cotal-mesh" && !d.includes("--channels") && !d.includes("server:cotal"), "Max, no org policy: the seat loads plugin:cotal@cotal-mesh as a dev channel, no --channels");
+  assert(dev.confirm === DEV_CHANNEL_PROMPT && dev.confirmBefore === undefined && dev.confirmNotice === undefined, "the startup watch answers claude's dev-channel prompt (Enter = its default choice)");
+  assert(isMeshCommand(d.join(" ")), "the dev-channel plugin seat is a mesh seat in ps (named.ts never takes it for a hand-run claude)");
+  plan("claude_pro");
+  assert(admission() === '{"mode":"development"}', "Pro is a personal plan too");
+  writeFileSync(policyFile, JSON.stringify({ channelsEnabled: false }));
+  assert("problem" in channelAdmission(), "a personal plan whose cached policy turns channels OFF is refused");
+  writeFileSync(policyFile, "{}");
+  plan("claude_team");
+  assert("problem" in channelAdmission() && throws(() => pawConnector.buildLaunch({ space: "demo", workspaceRoot: work, name: "teamer" })), "a Team org without channelsEnabled refuses the launch (no dev-channel fallback for an org)");
+  plan(undefined);
+  assert("problem" in channelAdmission(), "no account and no policy: refused, never guessed personal");
+  writeFileSync(policyFile, policy);
+  plan("claude_max");
+  assert(admission() === '{"mode":"allowlist"}', "an org policy that admits the plugin wins over the plan: --channels");
+  if (userBefore === undefined) rmSync(userJson);
+  else writeFileSync(userJson, userBefore);
+}
 {
   const pf = join(home, "settings-persona.md");
   const sf = join(home, "gh-settings.json");
@@ -193,16 +229,16 @@ assert(modes(spec4.args).join() === "bypassPermissions", "default posture: exact
 // ---- cwd safety: confineAndTrustCwd (folder pre-trust + PAW_ROOT confinement) ----
 const canon = confineAndTrustCwd(work);
 assert(canon === realpathSync(work), "confineAndTrustCwd returns the canonical cwd");
-const config = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
+const config = JSON.parse(readFileSync(liveUserJson(), "utf8"));
 const workKey = realpathSync(work); // pre-trust canonicalises symlinks; tmpdir is symlinked
 assert(config.projects?.[workKey]?.hasTrustDialogAccepted === true, "target folder pre-trusted (under canonical realpath) in ~/.claude.json");
 assert(config.projects?.[workKey]?.hasCompletedProjectOnboarding === true, "project onboarding marked complete");
 
 // Pre-trust must create ~/.claude.json when Claude has never run (fresh machine).
-rmSync(join(home, ".claude.json"), { force: true });
+rmSync(liveUserJson(), { force: true });
 const fresh = mkdtempSync(join(tmpdir(), "paw-fresh-"));
 confineAndTrustCwd(fresh);
-const created = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
+const created = JSON.parse(readFileSync(liveUserJson(), "utf8"));
 assert(created.projects?.[realpathSync(fresh)]?.hasTrustDialogAccepted === true, "pre-trust creates ~/.claude.json when absent");
 
 // Fail-loud: invalid cwd inputs must throw, not silently misbehave.
@@ -219,7 +255,7 @@ assert(throws(() => confineAndTrustCwd(outside)), "out-of-root cwd throws (cwd c
 
 process.env.PAW_ALLOW_ANY_CWD = "1";
 assert(!throws(() => confineAndTrustCwd(outside)), "PAW_ALLOW_ANY_CWD=1 permits an out-of-root cwd");
-const outsideCfg = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
+const outsideCfg = JSON.parse(readFileSync(liveUserJson(), "utf8"));
 assert(outsideCfg.projects?.[realpathSync(outside)] === undefined, "allowed out-of-root cwd is not pre-trusted (override grants access, not silent trust)");
 delete process.env.PAW_ALLOW_ANY_CWD;
 

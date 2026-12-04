@@ -13,7 +13,7 @@ import { sandboxHomeDir, sandboxHostPath, sandboxLaunch } from "./sandbox.ts";
 import { channelRegistration, recordChannelLaunch } from "./channel-registration.ts";
 import { refuseHub } from "./hub/paths.ts";
 import { claudeDirs } from "./claude-dirs.ts";
-import { assertCotalPlugin, COTAL_PLUGIN_CHANNEL, preparePluginCache } from "./cotal-plugin.ts";
+import { assertCotalPlugin, channelAdmission, COTAL_PLUGIN_CHANNEL, preparePluginCache } from "./cotal-plugin.ts";
 import { assertPluginChannelOnly, toPluginChannel } from "./plugin-launch.ts";
 import { composeLaunchSettings, mcpPluginsToDisable, mcpServersToDeny } from "./launch-settings.ts";
 import { pawTrustedFolder, pretrustFolder } from "./cwd.ts";
@@ -137,6 +137,10 @@ export function niced(spec: LaunchSpec, nice: number): LaunchSpec {
  *  server. Whether the channel registered is {@link channelRegistration}'s answer, from claude's MCP log. */
 export const PLUGIN_CHANNEL_NOTICE = `messages from ${COTAL_PLUGIN_CHANNEL} inject directly in this session`;
 
+/** claude's prompt before a dev channel loads (a personal plan's plugin channel, src/cotal-plugin.ts channelAdmission):
+ *  its default choice is "I am using this for local development", so the startup watch answers it with Enter. */
+export const DEV_CHANNEL_PROMPT = "WARNING: Loading development channels";
+
 /** cotal's dev-channel wording, which a plugin-channel seat never shows. launchHint goes; the other two are reworded. */
 const { launchHint: _devLaunchHint, ...claudeCapabilities } = claudeConnector;
 
@@ -180,6 +184,8 @@ export const pawConnector: PawConnector = {
       throw new Error(`paw: "${opts.name}" is headless, which needs the cotal hub to deliver its messages — the hub can't serve the plugin channel seat, so headless agents are off; drop \`headless:\` from its persona`);
     const dirs = claudeDirs();
     const pluginState = assertCotalPlugin(dirs);
+    const admission = channelAdmission(dirs);
+    if ("problem" in admission) throw new Error(`paw: the cotal plugin channel can't reach this seat: ${admission.problem} (\`paw doctor\` cotal.plugin)`);
     // `mcpServersExclusive`: cotal hands claude only the servers `paw mcp` shares and passes no ambient server's
     // env. cwd is NOT passed on: cotal ≥0.145 then asserts a user-scope `cotal` MCP entry for its dev channel, which
     // the plugin channel replaces (and paw never writes). The folder's claude trust is paw's (below).
@@ -194,7 +200,7 @@ export const pawConnector: PawConnector = {
     if (opts.configPath) stampHost(opts.configPath, { host: localHost(), machine: machineName(opts.space) });
     const spec = claudeConnector.buildLaunch(cotalOpts);
     const args = [...spec.args];
-    toPluginChannel(args);
+    toPluginChannel(args, admission.mode);
     // `sandbox: container` (src/sandbox.ts): the seat runs inside the VM, so tracepaper's host-loopback server
     // doesn't apply to it.
     const sandboxed = readSandbox(opts.configPath) !== undefined;
@@ -265,7 +271,10 @@ export const pawConnector: PawConnector = {
     // `confirmBefore` cotal 0.192 matches `confirm` as a whole screen line, and claude's notice sits inside a longer
     // line that wraps at the pane's 120 cols — the watch would end `ready`, never `confirmed`
     // (docs/notes/cotal-dependency.md#the-plugin-channel-2026-12-03).
-    const { confirmBefore: _trustReplies, confirmNotice: _devNotice, ...plugin } = { ...spec, args, env, confirm: PLUGIN_CHANNEL_NOTICE };
+    // A personal plan's dev channel instead stops on claude's dev-channel prompt first: `confirm` is that prompt, which
+    // the watch answers with Enter (its default choice), then the seat is up — no notice to wait for.
+    const confirm = admission.mode === "allowlist" ? PLUGIN_CHANNEL_NOTICE : DEV_CHANNEL_PROMPT;
+    const { confirmBefore: _trustReplies, confirmNotice: _devNotice, ...plugin } = { ...spec, args, env, confirm };
 
     // A sandboxed seat is a VM with its own CPUs: `nice` on the host-side launcher would schedule nothing.
     if (sandboxed) return sandboxLaunch(plugin, { space: opts.space, name: opts.name, configPath: opts.configPath });

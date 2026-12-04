@@ -196,7 +196,12 @@ console.log("the persistent home ($PAW_HOME/containers/<name>)");
   const path = vmEnv.PATH.split(":");
   assert(path[0] === "/root/.local/bin" && ["/root/node_modules/.bin", "/root/.cargo/bin", "/root/go/bin", "/root/.bun/bin", "/root/.local/share/pnpm"].every((d) => path.includes(d)) && path.indexOf("/usr/local/bin") > path.indexOf("/root/go/bin"), "PATH: the home's tool dirs first, the image's own (/usr/local/bin: node) after");
   assert(vmEnv.BASH_ENV === sbx.SANDBOX_BASH_ENV && existsSync(join(stateDir, "seat", "bashenv.sh")), "BASH_ENV points at the seat's rc file, which paw wrote");
-  assert(r[r.indexOf(sbx.readSandboxImage(configPath)) + 1] === "/usr/local/bin/claude", "the image's claude runs by absolute path (a ~/.local/bin/claude can't shadow it)");
+  {
+    const at = r.indexOf(sbx.readSandboxImage(configPath));
+    const sh = r.slice(at + 1, at + 4);
+    assert(sh[0] === "/bin/sh" && sh[1] === "-c" && sh[2]!.startsWith("mkdir -m 700 /tmp/cotal-control && exec "), "the VM command first makes the seat's private control-socket dir (cotal 0.192: 0700 only)");
+    assert(r[at + 4] === "/usr/local/bin/claude", "the image's claude runs by absolute path (a ~/.local/bin/claude can't shadow it)");
+  }
   const pf = r.indexOf("--append-system-prompt-file");
   const brief = pf !== -1 ? readFileSync(r[pf + 1], "utf8") : r[r.indexOf("--append-system-prompt") + 1];
   assert(brief.includes("YOU RUN IN A SANDBOX") && brief.includes("~/.env"), "the sandboxed seat's brief tells it about its persistent home and ~/.env");

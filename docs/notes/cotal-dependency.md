@@ -116,6 +116,16 @@ cotal's own `send`/`console` do; each was run against the sealed broker. Two oth
 
 ### The plugin channel (2026-12-03)
 
+**Personal plans (2026-12-04).** `allowedChannelPlugins` is an ORGANIZATION policy: a Pro/Max account (claude's
+`oauthAccount.organizationType` `claude_max`/`claude_pro`) has none, and claude's own channel allowlist has no cotal-mesh —
+`--channels plugin:cotal@cotal-mesh` shows "not on the approved channels allowlist" and drops it (seen on the mac's Max login).
+`channelAdmission` (src/cotal-plugin.ts) picks `allowlist` (org policy admits the plugin → `--channels`) or `development`
+(personal plan, policy not OFF → `--dangerously-load-development-channels plugin:cotal@cotal-mesh`); the connector's
+`confirm` is then claude's "WARNING: Loading development channels" prompt, whose default choice the startup watch
+answers with Enter. A Team org without the policy, or no account and no policy, still refuses. The `ps` mesh marker
+knows the dev form. Proven 2026-12-04 on the Max login: isolated space, real seat, "Channel notifications registered"
+in claude's MCP log, a DM answered. `check:launch` covers the matrix.
+
 Every claude seat joins on the cotal plugin: `--channels plugin:cotal@cotal-mesh` (src/plugin-launch.ts), the only
 launch path. cotal ≥0.145 binds the old `--dangerously-load-development-channels server:cotal` only to a server a
 user-scope `cotal` MCP entry declares (global state paw never writes), and the organization admits the plugin

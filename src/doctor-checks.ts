@@ -60,7 +60,7 @@ import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
 import { claudeDirs } from "./claude-dirs.ts";
-import { PIN_COMMAND, channelPolicyProblem, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
+import { PIN_COMMAND, channelAdmission, channelPolicyProblem, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
@@ -1163,7 +1163,11 @@ export function checkCotalPlugin(ctx: DoctorCtx): Row[] {
     const pin = all.some((p) => p.includes(PIN_COMMAND)) ? { command: `${PIN_COMMAND}  (user-scope marketplace declaration + clone; enables nothing, touches no agent)` } : {};
     return [{ id: "cotal.plugin", status, fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — ${who}: ${all[0]}`, items: all, ...pin }];
   }
-  const rows: Row[] = [{ id: "cotal.plugin", status: "ok", fact: `cotal plugin ${state!.version} at ${state!.sha.slice(0, 12)} (pinned), allowed by the organization's channel policy` }];
+  const admitted = channelAdmission(dirs);
+  const how = "mode" in admitted && admitted.mode === "development"
+    ? "loaded as a dev channel (personal plan: no organization allowlist; the startup watch answers claude's dev-channel prompt)"
+    : "allowed by the organization's channel policy";
+  const rows: Row[] = [{ id: "cotal.plugin", status: "ok", fact: `cotal plugin ${state!.version} at ${state!.sha.slice(0, 12)} (pinned), ${how}` }];
   if (state!.strayCache.length)
     rows.push({ id: "cotal.plugin", status: "warn", fact: `claude caches other cotal plugin copies (${state!.strayCache.map(tildeOf(ctx.home)).join(", ")}) — residue of a \`cotal setup\`/\`up\``, command: `rm -rf ${state!.strayCache.join(" ")}` });
   return rows;

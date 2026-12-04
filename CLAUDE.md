@@ -42,7 +42,7 @@ with `pnpm patch`, never hand-edit); `@nats-io/transport-node@3.4.0` unchanged. 
 isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint.version`, `probeConnect`
 `tls-unsupported`, presence `asleep`, seat process `dist/seat.cjs`, control env `COTAL_CONTROL_KEY`+`_VERSION`
 (`COTAL_CONTROL_TOKEN` refused), control socket only in a private 0700 dir (sandbox: `/tmp/cotal-control/ctl.sock`).
-Claude seats join on the cotal PLUGIN channel only (`--channels plugin:cotal@cotal-mesh`, marketplace pinned per
+Claude seats join on the cotal PLUGIN channel only (`--channels plugin:cotal@cotal-mesh` where the org allowlists it; a personal Pro/Max plan has no org allowlist → `--dangerously-load-development-channels plugin:cotal@cotal-mesh`, the startup watch answers claude's one dev prompt — `channelAdmission` in src/cotal-plugin.ts, a Team org without the policy still refuses; marketplace pinned per
 cotal release in src/cotal-plugin.ts, checked every launch + doctor `cotal.plugin`, fixed by `paw plugin pin`
 (src/commands/plugin.ts: user-scope declaration + claude's `marketplace add url#sha`, never enables); per-launch `--settings`
 enablement; no `--strict-mcp-config`: the operator's user/local-scope MCP servers are `deniedMcpServers` per launch;

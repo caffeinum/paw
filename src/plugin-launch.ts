@@ -41,21 +41,33 @@ function dropCotalServer(args: string[]): void {
   else args[i + 1] = JSON.stringify(cfg);
 }
 
+/** The plugin channel's flag pair for how claude admits it (src/cotal-plugin.ts channelAdmission). */
+export function pluginChannelPair(mode: "allowlist" | "development"): [string, string] {
+  return [mode === "allowlist" ? "--channels" : DEV_FLAG, COTAL_PLUGIN_CHANNEL];
+}
+
 /** Rewrite args in place. `--strict-mcp-config` goes too: under it claude connects no plugin server at all. */
-export function toPluginChannel(args: string[]): void {
+export function toPluginChannel(args: string[], mode: "allowlist" | "development"): void {
   const root = claudeConnector.pluginRoot;
   if (!root) throw new Error("paw: @cotal-ai/connector-claude-code declares no pluginRoot — can't find its --plugin-dir");
-  replacePair(args, DEV_FLAG, DEV_REF, "the dev channel the plugin replaces", ["--channels", COTAL_PLUGIN_CHANNEL]);
+  replacePair(args, DEV_FLAG, DEV_REF, "the dev channel the plugin replaces", pluginChannelPair(mode));
   replacePair(args, "--plugin-dir", root, "cotal's node_modules plugin, whose hooks would run beside the marketplace plugin's");
   for (let i; (i = args.indexOf("--strict-mcp-config")) !== -1; ) args.splice(i, 1);
   dropCotalServer(args);
 }
 
-/** The finished launch (persona claudeArgs included) carries the plugin channel once and nothing that undoes it. */
+/** The finished launch (persona claudeArgs included) carries the plugin channel once — as `--channels`, or on a
+ *  personal plan as the dev channel naming only the plugin — and nothing that undoes it. */
 export function assertPluginChannelOnly(args: string[]): void {
-  const channels = args.flatMap((a, i) => (a === "--channels" ? [args[i + 1]] : []));
-  if (channels.length !== 1 || channels[0] !== COTAL_PLUGIN_CHANNEL)
-    throw new Error(`paw: a seat's only --channels is ${COTAL_PLUGIN_CHANNEL}, this launch passes ${JSON.stringify(channels)} — drop --channels from the agent's claudeArgs (\`paw doctor\` personas.channels)`);
-  for (const f of [DEV_FLAG, "--strict-mcp-config"])
-    if (args.includes(f)) throw new Error(`paw: this launch passes ${f}, which cuts the seat off its plugin channel — drop it from the agent's claudeArgs (\`paw doctor\` personas.channels names the fix)`);
+  const refsOf = (flag: string) => args.flatMap((a, i) => (a === flag ? [args[i + 1]] : []));
+  const channels = refsOf("--channels");
+  const dev = refsOf(DEV_FLAG);
+  const one = channels.length + dev.length === 1 && [...channels, ...dev][0] === COTAL_PLUGIN_CHANNEL;
+  if (!one) {
+    if (dev.length && dev.some((r) => r !== COTAL_PLUGIN_CHANNEL))
+      throw new Error(`paw: this launch passes ${DEV_FLAG} ${JSON.stringify(dev)}, which cuts the seat off its plugin channel — drop it from the agent's claudeArgs (\`paw doctor\` personas.channels names the fix)`);
+    throw new Error(`paw: a seat's only channel is ${COTAL_PLUGIN_CHANNEL}, this launch passes --channels ${JSON.stringify(channels)}${dev.length ? ` and ${DEV_FLAG} ${JSON.stringify(dev)}` : ""} — drop --channels from the agent's claudeArgs (\`paw doctor\` personas.channels)`);
+  }
+  if (args.includes("--strict-mcp-config"))
+    throw new Error(`paw: this launch passes --strict-mcp-config, which cuts the seat off its plugin channel — drop it from the agent's claudeArgs (\`paw doctor\` personas.channels names the fix)`);
 }
