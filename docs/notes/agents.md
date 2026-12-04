@@ -314,7 +314,7 @@ the seat, so an agent another machine's manager runs attaches too. paw therefore
 |---|---|---|
 | local, open (default) | `attach --name n --space s --server <local>` (cwd `pawCotalRoot`) | works — registry entry `open` → bare redeem (`scripts/e2e-attach-local.ts`: isolated `cotal up --open`, real claude) |
 | local, `PAW_AUTH=1` | same; the registry entry is `auth` → seed under the root | routed through cotal's standard seed arm; NOT verified live (paw's own PAW_AUTH ensure dies earlier on 0.84: presence-KV consumer-create permission) |
-| remote (`paw mesh add`) | `attach --name n --server <record>` with NO `--space` (cwd = record root) | works — e2e-remote 4a/4b |
+| remote (`paw mesh add`) | `attach --name n --server <record>` with NO `--space` (cwd = record root) | worked to cotal 0.110 (e2e-remote 4a/4b); **broken on 0.192**: attach re-resolves the space by name for a roster read and takes the raw open arm — [cotal-dependency.md](cotal-dependency.md#spawns-on-an-authed-space-the-control-instrument-is-an-issuance-2026-12-03-rollback) |
 | remote, agent on another machine's manager | same | works — cotal pins the hosting instance (e2e-remote 4b, two manager instances) |
 | unregistered local space (paw never ran `cotal up` for it, e.g. a hand-started `PAW_SERVER` broker) | — | paw refuses up front (`findMesh` empty): cotal would take its sealed arm and refuse for want of a seed; the message names why + `paw chat` / `paw log -f` / `paw runtime tmux` |
 

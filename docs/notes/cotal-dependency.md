@@ -71,6 +71,44 @@ execs claude.
 - The team2027 broker stays on cotal-ai 0.100.2 (cotal-host/Dockerfile): 0.192 clients against 0.100.2 delivery
   daemons are untested; prove it in the gate.
 
+### Spawns on an authed space: the control instrument is an issuance (2026-12-03 rollback)
+
+Released and rolled back the same night: after `paw restart --full --space team2027` (broker on cotal 0.192, issued
+stores recreated) the manager came up and every `paw start` failed with `spawn: the spawner holds no issued evidence
+(SPEC 13.15), so it hands on no grant: its credential carries no issued generation (an unissued mint or a legacy rail).
+This spawn asks for allowSubscribe >, allowPublish >, events …`. Since 0.111 a static manager bounds a spawn by the
+SPAWNER's issued evidence (manager `seat-launch.js` `staticSpawnBound`): the caller comes off the request subject, and a
+caller with no generation (the legacy `ep` rail) hands on NO grant — every paw persona asks for `allowSubscribe [">"]` +
+`allowPublish [">"]`, and the claude connector arms the event plane by default, so every spawn was refused. paw's rail
+(`callerFor`, src/control.ts) minted its `control-caller-privileged`/`-admin` instrument with a plain `mintCreds`: no
+issuance. cotal's own CLI mints the same instrument through `mintControlInstrument` (@cotal-ai/workspace): an `issuer`
+connection stages its ceiling in `KV_cotal_issued_<s>` and writes the accepted row BEFORE the material exists, the
+caller carries the generation, and every request rides `ep.v1`; evidence with no source and no presence key of its own
+classifies as `instrument`, which the bound exempts. paw now calls `mintControlInstrument` for both tiers on every
+authed space (one extra `issuer` dial per rail; the instrument's 5-minute life is unchanged; a failed issuance throws
+`paw: couldn't issue the <tier> control credential …`). Every path through `ManagerControl` gets it: `paw start`/`open`/
+`restart`, the `dm`/`chat` wake, the mailbox's sleep host, revive, hangwatch, `paw web`. An open mesh is unchanged (no
+static bound). The gate missed it because it ran on an OPEN broker; `scripts/e2e-authed-spawn.ts` runs every spawn path on
+a sealed 0.192 broker (`cotal up --no-manager`, JWT + TLS) with no model or login (`claude` on the manager's PATH is
+`scripts/fixtures/claude-seat-stub.mjs`, which runs cotal's real seat from the pinned plugin cache), plus a control: the
+pre-fix unissued mint asking that manager for the same spawn is refused by name. 17/17 with the fix, 12 failures without.
+
+The other credentials paw presents on an authed space, audited the same way: only manager SPAWN reads issued evidence
+(so do `define-persona`, workflow runs and registry listings, which paw never sends). The `operator`/`admin`/`agent` mints
+(dm, msg, inbox, history, who, chat's provisioned inbox, the mailbox's "you" beacon, sleep stand-ins), paw's scoped JWTs
+(sleep watch/forward, chat taps, inbox lag, probes) and `ps`/`inspect`/`despawn`/`input` ride unissued exactly as
+cotal's own `send`/`console` do; each was run against the sealed broker. Two other authed-space defects turned up:
+- `paw web`'s company channel card seeded the channel registry with a `control-caller-privileged` cred, which holds no
+  `$JS.API` row (`Permissions Violation for Publish to "$JS.API.INFO"`); it now mints `channel-writer`
+  (`channelWriterCreds`, src/addressing.ts), as `cotal channel` and `cotal team` do.
+- **OPEN: `paw attach` on a remote space fails on 0.192** — `✗ broker at tls://… requires auth, but no credentials were
+  supplied`. 0.192's `attachSeatWith` (@cotal-ai/workspace `attach/attach-seat.js`) reads the roster through
+  `rosterOf({space, server})` before asking for the grant, which re-resolves the space BY NAME; a paw remote space isn't in
+  cotal's registry (a signer-only root can't be registered), so `--space` + `--server` takes cotal's raw OPEN arm and the
+  sealed broker refuses the bare connect. 0.110's attach had no such read (`scripts/e2e-remote.ts` step 4 last passed
+  there). Fix belongs upstream (reuse the already-resolved target for that read); paw-side alternatives are a cotal
+  registry entry for the remote space or driving attach itself with an `expectedTarget`, which skips the read.
+
 ### The plugin channel (2026-12-03)
 
 Every claude seat joins on the cotal plugin: `--channels plugin:cotal@cotal-mesh` (src/plugin-launch.ts), the only
