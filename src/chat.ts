@@ -61,6 +61,7 @@ import { bangPlace, bangWhere, runBang, type BangPlace } from "./sandbox-exec.ts
 import { ManagerControl, withManagerControl } from "./control.ts";
 import { advanceCursor } from "./cursor.ts";
 import { attachConn, shortReason, type ConnLine, type ConnPhase } from "./conn-state.ts";
+import { setBrokerGuardLog } from "./broker-guard.ts";
 import { FAIL, LIVE, LOADER as GLYPH_LOADER, OFF, OK, RETRY, presenceIsLive, presenceWord, problemLine, reasonOf, secsText } from "./ux.ts";
 import { DEDUP_WINDOW_MS, draftDm, draftPost, publishDraft } from "./mesh-publish.ts";
 import { Outbox, type OutEvent } from "./outbox.ts";
@@ -1126,6 +1127,15 @@ async function chat(argv: string[]): Promise<void> {
   const emitConn = (lines: ConnLine[]): void => {
     for (const l of lines) emit(byGlyph(l.text));
   };
+  // The broker guard (src/broker-guard.ts) speaks per connection: a "holding" line on every stalled probe
+  // streak, a "flows again" line after it. On chat's screen those are the same degraded state the footer
+  // already shows: a hold feeds the conn state as a timeout, a recovery is the conn state's own business,
+  // and a spent budget (a loop hammering the broker) prints. PAW_CONN_DEBUG=1 shows every raw line.
+  setBrokerGuardLog((line) => {
+    if (process.env.PAW_CONN_DEBUG === "1") emit(c.dim(line));
+    if (line.includes(" budget spent")) emit(byGlyph(line));
+    else if (line.includes("answered none of the last") && conn) emitConn(conn.feed({ kind: "warning", error: Object.assign(new Error("timeout"), { name: "TimeoutError" }) }, Date.now()));
+  });
 
   // ── the mesh side, filled in by boot() ─────────────────────────────────────────────────────────────
   // The REPL is up before any of this exists (docs/notes/chat.md "instant UI"). Every read of the

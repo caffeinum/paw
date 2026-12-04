@@ -57,6 +57,12 @@ export const DIALS_ENV = "PAW_BROKER_DIALS_PER_MIN";
 export const PROBE_MS = 5_000;
 /** The process-global slot paw's cotal patches read their retry waits from (`globalThis[RETRY_HOOK]`). */
 export const RETRY_HOOK = Symbol.for("paw.brokerRetry");
+/** Where the guard's lines go when no `log` option was given: a process with a screen of its own (paw chat)
+ *  installs a sink here so the lines land in its connection state instead of tearing through the TUI. */
+export const GUARD_LOG = Symbol.for("paw.brokerGuardLog");
+export function setBrokerGuardLog(sink: ((line: string) => void) | undefined): void {
+  (globalThis as unknown as Record<symbol, ((line: string) => void) | undefined>)[GUARD_LOG] = sink;
+}
 export interface RetryHook {
   /** A flat retry loop's wait before attempt `attempt`: {@link backoffMs}. */
   backoffMs(attempt: number): number;
@@ -208,7 +214,11 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   const random = o.random ?? Math.random;
   const slot = globalThis as unknown as Record<symbol, RetryHook | undefined>;
   slot[RETRY_HOOK] ??= { backoffMs: (attempt) => backoffMs(attempt, random), spreadMs: (ms) => spreadMs(ms, random) };
-  const log = o.log ?? ((line: string) => console.error(line));
+  const log = o.log ?? ((line: string) => {
+    const sink = (globalThis as unknown as Record<symbol, ((line: string) => void) | undefined>)[GUARD_LOG];
+    if (sink) sink(line);
+    else console.error(line);
+  });
   const guard: BrokerGuard = {
     requestsPerMin: o.requestsPerMin ?? budgetFromEnv(process.env, REQUESTS_ENV, DEFAULT_REQUESTS_PER_MIN),
     dialsPerMin: o.dialsPerMin ?? budgetFromEnv(process.env, DIALS_ENV, DEFAULT_DIALS_PER_MIN),
