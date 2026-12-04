@@ -47,7 +47,7 @@ import { spaceChoice } from "./space.ts";
 import type { Elsewhere } from "./hosted.ts";
 import { checkKitArgs, ensureKitBinary, isKitProvider, KIT_AGENT, preflightKitArgs, readKitPersona } from "./kit.ts";
 import { HERMES_AGENT } from "./hermes-profile.ts";
-import { ACP_AGENT, acpRefusal } from "./acp-agent.ts";
+import { ACP_AGENT } from "./acp-agent.ts";
 import { resolveAcpHost } from "./acp-host.ts";
 import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime, unlessRefused } from "./session.ts";
 import { PERSONA_CWD_KEY, personaLockPath } from "./persona-cwd.ts";
@@ -1331,7 +1331,6 @@ export async function ensureAgentSpawned(
       }
     }
     const agentType = readAgentType(config);
-    if (agentType === ACP_AGENT) throw new Error(acpRefusal(opts.name));
     // Only Claude Code reads its .claude.json folder trust; other harnesses get confinement alone.
     const cwd = isClaudeHarness(agentType) ? confineAndTrustCwd(opts.cwd) : confineCwdOnly(opts.cwd);
     // Claude's one-time bypass-permissions consent dialog is answered by nobody (cotal's startup watch

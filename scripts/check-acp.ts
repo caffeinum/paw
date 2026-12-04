@@ -19,7 +19,7 @@ const temps = [home];
 
 const { applyAgentType, checkAgentSpec, personaFilePath, setFolderName } = await import("../src/addressing.ts");
 const { personaValue, readAgentType } = await import("../src/session.ts");
-const { pawAcpConnector: refusing, pawAcpLaunch: pawAcpConnector } = await import("../src/acp.ts");
+const { pawAcpConnector } = await import("../src/acp.ts");
 
 let fails = 0;
 function ok(name: string, cond: boolean, detail?: string): void {
@@ -35,7 +35,6 @@ function throws(fn: () => unknown, re: RegExp): boolean {
   }
 }
 
-ok("cotal 0.192: the registered acp connector refuses every spawn by name", throws(() => refusing.buildLaunch({ name: "fxbot" } as LaunchOpts), /"fxbot" is an `agent: acp` agent, and acp spawns are refused/));
 ok("checkAgentSpec: acp refuses --model", throws(() => checkAgentSpec({ agent: "acp", model: "grok-4.7" }), /put the model in the persona's acpCommand/));
 ok("checkAgentSpec: acp alone passes", checkAgentSpec({ agent: "acp" }).agent === "acp");
 

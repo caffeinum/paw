@@ -15,7 +15,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acpConnector } from "cotal-connector-acp";
-import type { Connector, LaunchOpts, LaunchSpec } from "@cotal-ai/core";
+import { discardLaunchArtifacts, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 import { resolveAcpHost } from "./acp-host.ts";
 import { beadsDir } from "./beads-dir.ts";
 import { BROKER_GUARD_IMPORT } from "./broker-guard-seat.ts";
@@ -23,8 +23,6 @@ import { ADDRESSING_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_RE
 import { niced, remoteTlsEnv } from "./connector.ts";
 import { briefWhere } from "./names.ts";
 import { personaValue, readNice } from "./session.ts";
-
-import { acpRefusal } from "./acp-agent.ts";
 
 export { ACP_AGENT } from "./acp-agent.ts";
 
@@ -70,37 +68,25 @@ function launchOnHost(opts: LaunchOpts): LaunchSpec {
   if (opts.launchOptions?.host !== undefined) return acpConnector.buildLaunch(opts);
   const host = resolveAcpHost(opts.configPath);
   if (host.kind === "persona") return acpConnector.buildLaunch(opts);
-  const hostPath = host.kind === "default" ? host.path : process.execPath;
-  const spec = acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: hostPath } });
-  if (host.kind === "default") return spec;
-  if (spec.command !== process.execPath || (spec.args ?? []).length !== 0)
+  if (host.kind === "default") return acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: host.path } });
+  const entry = tsHostEntry();
+  const spec = acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: process.execPath } });
+  if (spec.command !== process.execPath || (spec.args ?? []).length !== 0) {
+    discardLaunchArtifacts(spec.artifacts);
     throw new Error(`paw: acpHost: ts — the plugin built an unexpected launch (${spec.command} ${JSON.stringify(spec.args)})`);
-  return { ...spec, args: ["--import", BROKER_GUARD_IMPORT, tsHostEntry()] };
+  }
+  return { ...spec, args: ["--import", BROKER_GUARD_IMPORT, entry] };
 }
 
 export const pawAcpConnector: Connector = {
   ...acpConnector,
+  // Everything paw adds is read before the plugin mints the control socket dir and launch material, so a
+  // paw-side throw leaves no artifact behind; the spread keeps the plugin's control and artifacts.
   buildLaunch(opts: LaunchOpts): LaunchSpec {
-    throw new Error(acpRefusal(opts.name));
-  },
-};
-
-/** The launch the acp seat gets once cotal-connector-acp speaks 0.192's control protocol ({@link acpRefusal}). */
-export const pawAcpLaunch = {
-  buildLaunch(opts: LaunchOpts): LaunchSpec {
+    const pawEnv = { COTAL_ACP_INSTRUCTIONS: acpBrief(opts.name, briefWhere(opts.space)), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name };
+    const nice = readNice(opts.configPath);
     // A remote space on a private CA: the seat host must trust it too (the claude connector's same fix).
     const spec = launchOnHost(withPawPermission({ ...opts, ...remoteTlsEnv(opts) }));
-    return niced(
-      {
-        ...spec,
-        env: {
-          ...spec.env,
-          COTAL_ACP_INSTRUCTIONS: acpBrief(opts.name, briefWhere(opts.space)),
-          BEADS_DIR: beadsDir(),
-          BEADS_ACTOR: opts.name,
-        },
-      },
-      readNice(opts.configPath),
-    );
+    return niced({ ...spec, env: { ...spec.env, ...pawEnv } }, nice);
   },
 };
