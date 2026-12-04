@@ -45,9 +45,9 @@ const folders = join(home, "folders");
 const persona = (space: string, name: string, fields: Record<string, string> = {}) => {
   const dir = join(home, "spaces", space, "personas");
   mkdirSync(dir, { recursive: true });
-  const folder = fields.cwd ?? join(folders, name);
+  const folder = fields.pawCwd ?? join(folders, name);
   mkdirSync(folder, { recursive: true });
-  const fm = Object.entries({ cwd: folder, ...fields }).map(([k, v]) => `${k}: ${v}`);
+  const fm = Object.entries({ pawCwd: folder, ...fields }).map(([k, v]) => `${k}: ${v}`);
   writeFileSync(join(dir, `${name}.md`), `---\n${fm.join("\n")}\n---\n${name}\n`);
   return folder;
 };
@@ -84,8 +84,8 @@ link(persona(SPACE, "quiet", { artil: "off" }), "acc-quiet");
 const sharedFolder = join(folders, "evals");
 mkdirSync(sharedFolder, { recursive: true });
 link(sharedFolder, "acc-intern", "Intern");
-persona(SPACE, "evals-intern", { cwd: sharedFolder });
-persona(OTHER, "evals-workos", { cwd: sharedFolder });
+persona(SPACE, "evals-intern", { pawCwd: sharedFolder });
+persona(OTHER, "evals-workos", { pawCwd: sharedFolder });
 
 const plan = () => artilPlan(SPACE, () => HERE);
 let p = plan();
@@ -93,7 +93,7 @@ const names = p.mine.map((l) => l.agent).sort();
 ok("relays pm + devops only", JSON.stringify(names) === JSON.stringify(["devops", "pm"]), names.join(","));
 ok("an account two spaces link is refused", p.shared.length === 1 && p.shared[0]!.account === "acc-intern" && p.shared[0]!.agents.includes("evals-workos#test-artil-other"), JSON.stringify(p.shared));
 ok("the other space refuses it too", artilPlan(OTHER, () => HERE).mine.length === 0);
-persona(OTHER, "evals-workos", { cwd: sharedFolder, artil: "off" });
+persona(OTHER, "evals-workos", { pawCwd: sharedFolder, artil: "off" });
 p = plan();
 ok("`artil: off` on one resolves it", p.shared.length === 0 && p.mine.some((l) => l.agent === "evals-intern" && l.accountName === "Intern"));
 

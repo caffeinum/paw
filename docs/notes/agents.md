@@ -20,7 +20,9 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   and resume the pin for warm continuity, and are now the way to recover a crashed warm agent. The manager
   loads this connector at startup (tsx = no hot-reload), so connector changes need a manager restart;
   a half-applied state (new pinned personas + old manager) boot-fails (`--resume` on a missing id).
-  Pure composition; no cotal edits.
+  Pure composition; no cotal edits. Every claude seat joins on the cotal PLUGIN channel
+  (`--channels plugin:cotal@cotal-mesh`, one merged `--settings` enabling the plugin per launch, no
+  `--strict-mcp-config`, hub/headless refused) — [cotal-dependency.md#the-plugin-channel-2026-12-03](cotal-dependency.md#the-plugin-channel-2026-12-03).
   **NOTE:** it no longer handles cwd — as of cotal #43 the manager owns the working directory
   (`runtime.spawn(name, spec, cwd)`); the connector never sees it. cwd confinement + folder pre-trust
   moved to `src/cwd.ts`, applied at the spawn site.
@@ -203,6 +205,14 @@ once the broker is back (cotal's `superviseConnection` → `reestablishLoop`, fo
 
 ## acp
 
+**cotal 0.192 (2026-12-03).** The vendored plugin is `cotal-connector-acp` 0.2.0, packed at 59fa156 (the squash merge
+of its cotal 0.192 PR #1; `npm pack` there reproduces the lock's integrity). It mints a versioned control endpoint
+(`ControlEndpoint.version`, `COTAL_CONTROL_KEY`/`_VERSION` in launch material, the socket in a private 0700
+`cotal-ctl-*` dir) and returns its `artifacts`; its node and Rust hosts speak 0.192's control exchange, so the
+pre-0.192 `acpRefusal` is gone. paw's wrapper spreads the plugin's spec (control + artifacts kept through
+`niced()`) and reads everything it adds BEFORE the plugin mints them, so a paw-side throw leaves no artifact
+behind; the `acpHost: ts` shape check discards them (`discardLaunchArtifacts`) before it throws.
+
 `agent: acp` runs any Agent Client Protocol agent (fx acp, codex-acp, gemini, goose) through the standalone
 plugin `cotal-connector-acp` (~/Github/caffeinum/cotal-connector-acp), vendored as
 `vendor/cotal-connector-acp-<v>.tgz` (a file: dep keeps releases immutable; re-pack + `pnpm update
@@ -246,6 +256,12 @@ refuses. Live-verified 2026-10-16 on a private nats-server (`PAW_SERVER`): fx ac
 cold); a scripted ACP agent (the plugin's test/fake-acp-agent.mjs) came up idle on it (7 MB RSS, nice 10) and
 received a `paw dm` as its session/prompt. fx was not re-run: the grok access token had expired, and refreshing
 a throwaway copy could rotate the operator's refresh token.
+2026-12-03, cotal 0.192: `paw acp-host install` built 59fa156 into a throwaway PAW_HOME (2.7 MB, ~22 s; cotal-rs
+fetched over ssh via a per-command `GIT_CONFIG_*` `url.ssh://git@github.com/.insteadOf=https://github.com/`, since
+github.com https is blocked here). `scripts/e2e-acp.ts` (isolated nats-server, scripted ACP agent) passed: Rust host
+up idle under cotal's artifact watcher + nice, a DM as session/prompt with paw's brief, `paw stop` through the
+control exchange (host gone, control dir removed), revive + DM, then `acpHost: ts` start/DM/stop. No real ACP agent
+(fx, codex-acp) is installed on the mini, so none was run.
 
 ## src/session.ts
 

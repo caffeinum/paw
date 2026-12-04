@@ -5,6 +5,7 @@
  * scanning that index for an entry whose `name` matches AND whose `cwd` is the folder being adopted.
  * Read-only; tolerates partial/stale index files.
  */
+import { isMeshCommand } from "./cotal-plugin.ts";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -98,11 +99,11 @@ function isAlive(pid: number): boolean {
 }
 
 /** Best-effort: is `pid` a paw/cotal mesh agent rather than a hand-run `claude` TUI? A mesh agent is
- *  always launched with the development-channels wake flag, which an interactive session never carries. */
+ *  always launched on the cotal plugin channel (`--channels plugin:cotal@cotal-mesh`, src/cotal-plugin.ts). */
 function isMeshProc(pid: number): boolean {
   try {
     const cmd = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
-    return cmd.includes("--dangerously-load-development-channels");
+    return isMeshCommand(cmd);
   } catch {
     return false; // can't read it — treat as a plain process so the caller surfaces it (fail safe)
   }
@@ -149,7 +150,7 @@ export async function liveSessionProcsMany(sessionIds: Iterable<string>, index: 
   const cmds = await commandLines([...new Set(hits.map((e) => e.pid!))]);
   for (const e of hits) {
     const cmd = cmds.get(e.pid!);
-    out.get(e.sessionId)!.push({ pid: e.pid!, name: e.name, mesh: cmd !== undefined && cmd.includes("--dangerously-load-development-channels"), startedAt: e.startedAt });
+    out.get(e.sessionId)!.push({ pid: e.pid!, name: e.name, mesh: cmd !== undefined && isMeshCommand(cmd), startedAt: e.startedAt });
   }
   return out;
 }

@@ -3,8 +3,8 @@
  *
  * cotal's manager logs a seat's end as `seat reaped: <name> (…) - <cause>; exit code …; diagnostic: <why>`
  * and a failed launch as `<name> exited on launch - last output: …; diagnostic: <why>` — e.g. "Cotal
- * startup confirmation failed: prompt "WARNING: Loading development channels" did not appear within
- * 15000ms." paw's spawn error used to say only "its process is gone", so the reason sat unread in the
+ * startup confirmation failed: prompt "messages from plugin:cotal@cotal-mesh inject directly in this session"
+ * did not appear within 15000ms." paw's spawn error used to say only "its process is gone", so the reason sat unread in the
  * log (caffeinum/paw#1). Reads only what the manager appended AFTER the spawn began, so an older death
  * of the same name is never reported as this one's.
  */

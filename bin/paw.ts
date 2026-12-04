@@ -21,6 +21,9 @@ import { downSpace, explicitServer, explicitSpace, expandEqFlags, expandShortFor
 import { readRemoteMesh } from "../src/remote-mesh.ts";
 import { runCotalPassthrough } from "../src/cotal-tee.ts";
 import { defaultSpaceFor, noteSpaceChoice, spaceChoiceOf } from "../src/space.ts";
+import { pawHome } from "../src/chat-lookup.ts";
+import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
+import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-channels.ts";
 
 // A short form (`paw a` = `paw attach`) is expanded HERE, before anything reads the verb, so the
 // mesh/manager gating, --space injection and the command lookup all see the real name.
@@ -30,6 +33,35 @@ const cmd = raw[0];
 // `paw <verb> --help` / `-h` (as a flag — see helpRequested) prints the verb's usage and exits, answered
 // below before ANY gate: nothing loads the mesh, starts, spawns or registers (#78).
 const wantsHelp = cmd !== undefined && helpRequested(cmd, raw.slice(1));
+
+/** Verbs that write whole persona files with `pawCwd:` themselves, past setPersonaKeys' own refusal
+ *  (src/persona-cwd-gate.ts assertNotHeld): refused while any space is held. */
+const PERSONA_FILE_VERBS = new Set(["move", "relocate", "teleport"]);
+
+// Before any verb reads a persona, the chat pre-shell lookup included: legacy `cwd:` → `pawCwd:`
+// (src/persona-cwd-gate.ts), in every space no older daemon still reads. A file paw can't move is named on
+// every run and refused per agent by readCwd; a held space refuses only writes of `pawCwd:`.
+{
+  let pass;
+  try {
+    pass = migratePersonaCwd(pawHome());
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  reportPersonaCwd(pass, (line) => console.error(line));
+  // Same moment, claudeArgs: the dev-channel flag the plugin channel replaced (src/persona-channels.ts).
+  try {
+    reportPersonaChannels(migratePersonaChannels(pawHome()), (line) => console.error(line));
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  if (pass.held.length) {
+    console.error(heldMessage(pass.held));
+    if (cmd !== undefined && !wantsHelp && PERSONA_FILE_VERBS.has(cmd)) process.exit(1);
+  }
+}
 
 // FAST PATH: `paw chat` on a terminal paints its skeleton frame and holds the keyboard now
 // (src/chat-preshell.ts); chat.ts adopts the frame once it has loaded. A failure to lex argv here is
@@ -45,6 +77,7 @@ if (cmd === "chat" && process.stdin.isTTY && process.stdout.isTTY && !wantsHelp)
   if (args) paintPreshell(args);
 }
 
+await import("../src/broker-guard-nats.ts"); // before anything dials: backoff + a hard broker budget on every connection (src/broker-guard.ts)
 const { registry } = await import("@cotal-ai/core");
 const { cotaldViaNode, ensure, resolveSpace, stop } = await import("../src/lifecycle.ts");
 const { loadAllCommands, loadCommandsFor } = await import("../src/command-modules.ts");
@@ -81,9 +114,9 @@ const NEEDS_MESH = new Set(["inbox", "msg", "ask", "who", "history", "watch", "f
  *  (`sessions`/`log` are local reads; `adopt` runs its own ensure once it decides to start;
  *  `mailbox` is the daemon ensure() itself spawns — gating it would recurse into the lock.) */
 const NEEDS_MANAGER = new Set(["dm", "tidy"]); // status, chat, open, attach, rename, rm, stop and hire ensure() themselves — each shares ensure()'s probe rail (lifecycle.ts ensureManagerOn)
-/** Verbs that read EVERY space and so take no injected --space: `paw doctor` is a machine checkup, and the
- *  shell's PAW_SPACE must not narrow it (an explicit --space still does). */
-const ALL_SPACE_VERBS = new Set(["doctor"]);
+/** Verbs that read EVERY space or none and so take no injected --space: `paw doctor` is a machine checkup, and the
+ *  shell's PAW_SPACE must not narrow it (an explicit --space still does); `paw plugin` edits claude's config only. */
+const ALL_SPACE_VERBS = new Set(["doctor", "plugin"]);
 /** Verbs that write agent state (personas, pins, folders) — they name the space when PAW_SPACE picked it. */
 const SPACE_WRITING_VERBS = new Set(["adopt", "hire", "rename", "rm", "archive", "unarchive", "move", "relocate", "nice", "sleep", "claude", "teleport", "cron"]);
 

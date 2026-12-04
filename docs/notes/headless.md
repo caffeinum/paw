@@ -2,7 +2,7 @@
 
 Index: [CLAUDE.md](../../CLAUDE.md). Code: `src/headless.ts` (the launch), `src/hub/headless.mjs` (the
 wake path), the `readHeadless` branch at the end of `src/connector.ts`, the hook in `src/hub/daemon.mjs`
-`start()`. Tests: `check:headless` (hermetic), `scripts/e2e-headless.ts` (real claudes, own broker).
+`start()`. Tests: `check:headless` (hermetic). Headless agents are refused since the cotal plugin channel (cotal 0.192, [cotal-dependency.md#the-plugin-channel-2026-12-03](cotal-dependency.md#the-plugin-channel-2026-12-03)); `scripts/e2e-headless.ts` is retired, `scripts/e2e-plugin-refusals.ts` proves the refusal.
 
 ## Why
 

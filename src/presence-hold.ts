@@ -20,6 +20,8 @@
  * quiet verdict are passed in.
  */
 
+import { presenceIsLive } from "./ux.ts";
+
 /** cotal's presence TTL (the 6000ms in its presence-write-stuck message) × 2. */
 export const OFFLINE_DEBOUNCE_MS = 12_000;
 
@@ -57,7 +59,7 @@ export class PresenceHold<C, S extends string = string> {
    *  so a later real departure prints. */
   seed(peers: { id: string; card: C; status: S }[]): void {
     for (const p of peers) {
-      if (p.status === "offline") continue;
+      if (!presenceIsLive(p.status)) continue;
       this.said.add(p.id);
       this.cur.set(p.id, { online: true, card: p.card, status: p.status });
     }
@@ -79,6 +81,11 @@ export class PresenceHold<C, S extends string = string> {
     if (quiet) return [];
     this.held = 0;
     return [...this.cur.keys()].flatMap((id) => this.resolve(id, now));
+  }
+
+  /** Does the hold currently have this peer as present? Unknown ids are not. */
+  online(id: string): boolean {
+    return this.cur.get(id)?.online === true;
   }
 
   /** Events received while quiet and not yet resolved (for `/conn`). */

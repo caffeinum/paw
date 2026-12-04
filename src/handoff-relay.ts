@@ -82,7 +82,7 @@ export function deliver(space: string, machine: string, req: string): Delivery {
   const on = personaValue(persona, "machine");
   if (on && on !== machine) return { ok: false, error: `"${where}" runs on ${on}, not here; cross-machine handoff isn't supported` };
   const folder = listAgents(toSpace).find((a) => a.name === agent)?.folder;
-  if (!folder) return { ok: false, error: `"${where}" has no folder (no cwd: in its persona)` };
+  if (!folder) return { ok: false, error: `"${where}" has no folder (no pawCwd: in its persona)` };
   if (!existsSync(folder)) return { ok: false, error: `"${where}"'s folder ${folder} doesn't exist` };
   const store = join(folder, ".handoff");
   mkdirSync(store, { recursive: true, mode: 0o700 });

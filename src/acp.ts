@@ -15,9 +15,10 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acpConnector } from "cotal-connector-acp";
-import type { Connector, LaunchOpts, LaunchSpec } from "@cotal-ai/core";
+import { discardLaunchArtifacts, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 import { resolveAcpHost } from "./acp-host.ts";
 import { beadsDir } from "./beads-dir.ts";
+import { BROKER_GUARD_IMPORT } from "./broker-guard-seat.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
 import { niced, remoteTlsEnv } from "./connector.ts";
 import { briefWhere } from "./names.ts";
@@ -60,36 +61,32 @@ function tsHostEntry(): string {
  * The seat host. A launch option `host` always wins (the plugin reads it before the persona). Unset, the
  * default is paw's Rust binary. `acpHost: ts` cannot reach the plugin as is (it accepts only an absolute
  * executable, and would refuse "ts"), so paw shadows it with `host = node` and then adds the node host's
- * entry — exactly the spec the plugin builds when no host is set.
+ * entry — exactly the spec the plugin builds when no host is set — behind `--import` of paw's broker guard (the node
+ * host loads @cotal-ai/core unbundled, so the guard goes on that one nats-core copy). The Rust host is its own client.
  */
 function launchOnHost(opts: LaunchOpts): LaunchSpec {
   if (opts.launchOptions?.host !== undefined) return acpConnector.buildLaunch(opts);
   const host = resolveAcpHost(opts.configPath);
   if (host.kind === "persona") return acpConnector.buildLaunch(opts);
-  const hostPath = host.kind === "default" ? host.path : process.execPath;
-  const spec = acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: hostPath } });
-  if (host.kind === "default") return spec;
-  if (spec.command !== process.execPath || (spec.args ?? []).length !== 0)
+  if (host.kind === "default") return acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: host.path } });
+  const entry = tsHostEntry();
+  const spec = acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: process.execPath } });
+  if (spec.command !== process.execPath || (spec.args ?? []).length !== 0) {
+    discardLaunchArtifacts(spec.artifacts);
     throw new Error(`paw: acpHost: ts — the plugin built an unexpected launch (${spec.command} ${JSON.stringify(spec.args)})`);
-  return { ...spec, args: [tsHostEntry()] };
+  }
+  return { ...spec, args: ["--import", BROKER_GUARD_IMPORT, entry] };
 }
 
 export const pawAcpConnector: Connector = {
   ...acpConnector,
+  // Everything paw adds is read before the plugin mints the control socket dir and launch material, so a
+  // paw-side throw leaves no artifact behind; the spread keeps the plugin's control and artifacts.
   buildLaunch(opts: LaunchOpts): LaunchSpec {
+    const pawEnv = { COTAL_ACP_INSTRUCTIONS: acpBrief(opts.name, briefWhere(opts.space)), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name };
+    const nice = readNice(opts.configPath);
     // A remote space on a private CA: the seat host must trust it too (the claude connector's same fix).
     const spec = launchOnHost(withPawPermission({ ...opts, ...remoteTlsEnv(opts) }));
-    return niced(
-      {
-        ...spec,
-        env: {
-          ...spec.env,
-          COTAL_ACP_INSTRUCTIONS: acpBrief(opts.name, briefWhere(opts.space)),
-          BEADS_DIR: beadsDir(),
-          BEADS_ACTOR: opts.name,
-        },
-      },
-      readNice(opts.configPath),
-    );
+    return niced({ ...spec, env: { ...spec.env, ...pawEnv } }, nice);
   },
 };

@@ -250,6 +250,7 @@ rm.removeRemoteMesh("remotetest-r");
 delete process.env.NODE_EXTRA_CA_CERTS;
 
 console.log("TLS is REQUIRED on every remote dial");
+await (await import("./fixtures/cotal-plugin.ts")).fakeCotalPlugin();
 const { pawConnector } = await import("../src/connector.ts");
 const { natsTls } = await import("../src/server.ts");
 const { probePresenceWrites } = await import("../src/presence-health.ts");
@@ -615,7 +616,7 @@ await ctlNoMgr.close();
 assert(!psNoMgr.ok && /no manager of this machine has registered in remote space/.test(psNoMgr.error ?? ""), `before this machine's manager registered, control refuses to address any manager — ${psNoMgr.error}`);
 assert(localManagerInstanceId("remotetest-s") === undefined, "no local instance id before a manager registered");
 const LOCAL = "a".repeat(26);
-createManagerInstanceIdentity(sroot, "remotetest-s", { instanceId: LOCAL, serveIdentity: newIdentity() });
+createManagerInstanceIdentity(sroot, "remotetest-s", () => ({ instanceId: LOCAL, serveIdentity: newIdentity() }));
 assert(localManagerInstanceId("remotetest-s") === LOCAL, "the local instance id is cotal's persisted manager identity under the record root");
 const ours = { name: "a", id: "UAAA", instanceId: LOCAL, lifecycleUid: "b".repeat(26) };
 const theirs = { name: "x", id: "UXXX", instanceId: "c".repeat(26), lifecycleUid: "d".repeat(26) };

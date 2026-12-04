@@ -27,8 +27,9 @@ import {
   type Identity,
 } from "@cotal-ai/core";
 // auth-path helpers moved to @cotal-ai/workspace in cotal v0.8 (#120).
-import { authDir, loadSpaceAuth } from "@cotal-ai/workspace";
+import { authDir, isTrustedProject, loadSpaceAuth } from "@cotal-ai/workspace";
 import { pawCotalRoot } from "./cotal-root.ts";
+import { claudeDirs } from "./claude-dirs.ts";
 import { confineAndTrustCwd, confineCwdOnly, isFolderTrusted, pawTrustedFolder, pretrustFolder } from "./cwd.ts";
 import { readForeground } from "./foreground.ts";
 import { awaitStandInYield, clearSleep, prepareWake, sleepLog, sleepState, standInHolder } from "./sleep-state.ts";
@@ -48,7 +49,10 @@ import { checkKitArgs, ensureKitBinary, isKitProvider, KIT_AGENT, preflightKitAr
 import { HERMES_AGENT } from "./hermes-profile.ts";
 import { ACP_AGENT } from "./acp-agent.ts";
 import { resolveAcpHost } from "./acp-host.ts";
-import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime } from "./session.ts";
+import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime, unlessRefused } from "./session.ts";
+import { PERSONA_CWD_KEY, personaLockPath } from "./persona-cwd.ts";
+import { assertNotHeld } from "./persona-cwd-gate.ts";
+import { pawHome } from "./chat-lookup.ts";
 import { assertSandboxable, assertSandboxHostReady, sandboxSpawnFields } from "./sandbox.ts";
 import { assertSandboxKitReady } from "./sandbox-kit.ts";
 import { defaultTmuxEnv, managerLogPath, readRuntimeMarker } from "./lifecycle.ts";
@@ -63,6 +67,7 @@ import { GRANT_KEY, readOptIn, shareSelection } from "./mcp-select.ts";
 import type { ManagerControl, ManagerReply } from "./control.ts";
 import { resolveSpace } from "./space.ts";
 import { seatCapRefusal } from "./seat-cap.ts";
+import { presenceIsLive } from "./ux.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -131,9 +136,9 @@ export type AgentRecord = { name: string; folder: string; extra: boolean };
  * cotal's manager loads at spawn (`config`), carrying its name, `resume:` pin, `agent:` harness and
  * flags. It used to live beside two side-tables (folders.json: folder → default name, agents.json:
  * extra name → folder), and three stores for one fact is three places for it to disagree. The folder
- * now rides IN the persona as `cwd:` (cotal keeps unmodelled keys verbatim in `AgentDef.meta`), an extra
+ * now rides IN the persona as `pawCwd:` (cotal keeps unmodelled scalar keys in `AgentDef.meta`; it refuses `cwd:`), an extra
  * carries `paw-extra: true`, and the filename is the name — so global name-uniqueness is the
- * filesystem's, and forgetting an agent is deleting one file. A persona without `cwd:` is an ORPHAN
+ * filesystem's, and forgetting an agent is deleting one file. A persona without `pawCwd:` is an ORPHAN
  * (`paw rm` can still remove it by name, nothing addresses it). The manager itself cannot be the store:
  * it comes up empty after a restart and never knew the session id.
  */
@@ -150,7 +155,7 @@ export function listAgents(space: string): AgentRecord[] {
   migrateRegistry(space);
   return readdirSync(dirname(personaFilePath(space, "_")))
     .filter((f) => f.endsWith(".md"))
-    .flatMap((f) => agentRecord(space, f.slice(0, -".md".length)) ?? []);
+    .flatMap((f) => unlessRefused(() => agentRecord(space, f.slice(0, -".md".length))) ?? []);
 }
 
 /** Does `name`'s persona carry the `teleported:` marker — this machine's FROZEN copy of an agent that
@@ -229,6 +234,12 @@ export function agentNamesForFolder(space: string, canonical: string): string[] 
  *  A missing persona is created with an EMPTY body — a registered-but-unborn agent; `ensurePersonaFile`
  *  gives it a pin and a body at its first spawn. */
 export function setPersonaKeys(space: string, name: string, keys: Record<string, string | undefined>): void {
+  if (keys[PERSONA_CWD_KEY] !== undefined) assertNotHeld(pawHome(), space);
+  // Under the space's persona lock: the `cwd:` → `pawCwd:` pass (src/persona-cwd.ts) rewrites in place too.
+  withFileLock(personaLockPath(spaceDir(space)), () => writePersonaKeys(space, name, keys));
+}
+
+function writePersonaKeys(space: string, name: string, keys: Record<string, string | undefined>): void {
   const file = personaFilePath(space, name);
   // Normalize CRLF so the LF-anchored frontmatter regex matches a Windows-authored persona — otherwise
   // it would fall through and silently discard the body.
@@ -247,7 +258,7 @@ export function setPersonaKeys(space: string, name: string, keys: Record<string,
  *  left out of an absent selection and added for an agent its `mcpOptIn:` names. */
 function claudeShareSelection(space: string, name: string, config: string): string[] | undefined {
   const root = pawCotalRoot(space);
-  const connector = loadCotalConfig(root).connectors?.claude;
+  const connector = loadCotalConfig(root, isTrustedProject).connectors?.claude;
   return shareSelection({
     declared: Object.keys(connector?.mcpServers ?? {}),
     optIn: readOptIn(connector, `cotal config (${spaceConfigPath(root)} over the operator file) connectors.claude.`),
@@ -296,7 +307,7 @@ function claimLocalTwin(space: string, canonical: string, away: string): string 
   if (!nameFree(space, twin, canonical, true)) {
     throw new Error(`paw: "${away}" in space ${space} is a frozen copy and "${twin}" (this machine's name for the folder's agent) is already taken — pick a name with --name`);
   }
-  setPersonaKeys(space, twin, { cwd: canonical, "paw-extra": "true" });
+  setPersonaKeys(space, twin, { [PERSONA_CWD_KEY]: canonical, "paw-extra": "true" });
   return twin;
 }
 
@@ -313,7 +324,7 @@ function claimName(space: string, canonical: string, base: string, extra: boolea
   if (!nameFree(space, name, canonical, extra)) {
     throw new Error(`paw: could not derive a unique agent name for ${canonical} ("${name}" already in use)`);
   }
-  setPersonaKeys(space, name, { cwd: canonical, "paw-extra": extra ? "true" : undefined });
+  setPersonaKeys(space, name, { [PERSONA_CWD_KEY]: canonical, "paw-extra": extra ? "true" : undefined });
   return name;
 }
 
@@ -329,7 +340,7 @@ export function setFolderName(space: string, canonical: string, desired: string)
     // `teleport --back` clears the marker, and lookups would pick between them alphabetically.
     const extra = previous === undefined && teleportedDefaultAt(space, canonical) !== undefined;
     const name = claimName(space, canonical, cleaned, extra);
-    if (previous && previous !== name) setPersonaKeys(space, previous, { cwd: undefined });
+    if (previous && previous !== name) setPersonaKeys(space, previous, { [PERSONA_CWD_KEY]: undefined });
     return { name, previous };
   });
 }
@@ -351,17 +362,17 @@ export function registerInstance(space: string, canonical: string, name: string)
       const self = holder.folder === canonical ? " (this folder's own default agent)" : "";
       throw new Error(`paw: agent name "${cleaned}" is already ${what} for ${holder.folder}${self}; pick a different --name`);
     }
-    setPersonaKeys(space, cleaned, { cwd: canonical, "paw-extra": "true" });
+    setPersonaKeys(space, cleaned, { [PERSONA_CWD_KEY]: canonical, "paw-extra": "true" });
     return cleaned;
   });
 }
 
 /**
  * Bind an EXPLICIT name (`paw claude --name <n>`) to the folder it is launched from, before the spawn:
- * `cwd:` in its persona, plus `paw-extra: true` unless the name is the one the folder's default would
+ * `pawCwd:` in its persona, plus `paw-extra: true` unless the name is the one the folder's default would
  * get. Without it the agent ran in the folder but chat/log/status said "no registered folder" (eas-relay,
  * 2026-10-27). Idempotent for the same folder; a name already bound to ANOTHER folder fails loud — never
- * a silent rebind. An orphan persona (no `cwd:`) is simply given this one.
+ * a silent rebind. An orphan persona (no `pawCwd:`) is simply given this one.
  */
 export function bindNameToFolder(space: string, canonical: string, name: string): void {
   if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`paw: --name "${name}" is not an agent name (allowed: letters, digits, _ and -)`);
@@ -373,7 +384,7 @@ export function bindNameToFolder(space: string, canonical: string, name: string)
       return;
     }
     const extra = name !== (lookupOwnedFolderName(space, canonical) ?? sanitizeAgentName(canonical));
-    setPersonaKeys(space, name, { cwd: canonical, "paw-extra": extra ? "true" : undefined });
+    setPersonaKeys(space, name, { [PERSONA_CWD_KEY]: canonical, "paw-extra": extra ? "true" : undefined });
   });
 }
 
@@ -458,9 +469,9 @@ export function registerLivePeer(space: string, row: PsRow): string | undefined 
   const own = session?.agentFile && existsSync(session.agentFile) ? readFileSync(session.agentFile, "utf8").replace(/\r\n/g, "\n").match(/^---\n[\s\S]*?\n---\n?([\s\S]*)$/)?.[1] : undefined;
   if (own?.trim() && !existsSync(persona)) writeFileSync(persona, `---\n---\n${own}`);
   if (existsSync(persona) && readResumeId(persona)) {
-    setPersonaKeys(space, row.name, { cwd: row.cwd }); // an orphaned paw persona: keep its own pin
+    setPersonaKeys(space, row.name, { [PERSONA_CWD_KEY]: row.cwd }); // an orphaned paw persona: keep its own pin
   } else {
-    setPersonaKeys(space, row.name, { cwd: row.cwd, resume: session?.sessionId, agent: claude ? undefined : row.agent, model: row.model });
+    setPersonaKeys(space, row.name, { [PERSONA_CWD_KEY]: row.cwd, resume: session?.sessionId, agent: claude ? undefined : row.agent, model: row.model });
   }
   return row.cwd;
 }
@@ -477,7 +488,7 @@ export async function resolveAgentFolder(ctl: ManagerControl, space: string, nam
 
 /**
  * One-time migration from the pre-persona registry: fold every folders.json / agents.json entry into its
- * persona as `cwd:` (+ `paw-extra`), creating an unborn persona where none existed, then drop a
+ * persona as `pawCwd:` (+ `paw-extra`), creating an unborn persona where none existed, then drop a
  * `registry.v2` marker so the side-tables are never read again. The legacy files are LEFT in place on
  * purpose: daemons run from an immutable release (`paw web`) that still reads them until the next
  * `paw release`, and deleting them under it would empty its roster. Idempotent — only fills a persona
@@ -500,7 +511,7 @@ function migrateRegistry(space: string): void {
     }
     for (const [key, value] of Object.entries(map as Record<string, string>)) {
       const [folder, name] = extra ? [value, key] : [key, value];
-      if (!readCwd(personaFilePath(space, name))) setPersonaKeys(space, name, { cwd: folder, "paw-extra": extra ? "true" : undefined });
+      if (!readCwd(personaFilePath(space, name))) setPersonaKeys(space, name, { [PERSONA_CWD_KEY]: folder, "paw-extra": extra ? "true" : undefined });
     }
   }
   writeFileSync(join(dir, "registry.v2"), `personas are the registry (migrated ${new Date().toISOString()})\n`);
@@ -951,7 +962,7 @@ const LIVE_PRESENCE = new Set(["idle", "working", "waiting"]);
  */
 export function psRowAlive(row: PsRow): boolean {
   if (LIVE_PRESENCE.has(row.mesh ?? "")) return true;
-  return row.status !== "exited" && row.mesh !== "offline";
+  return row.status !== "exited" && (row.mesh === undefined || presenceIsLive(row.mesh));
 }
 
 /** Is this seat's PROCESS running — whatever its mesh presence says? Wider than {@link psRowAlive}: a
@@ -1320,10 +1331,10 @@ export async function ensureAgentSpawned(
       }
     }
     const agentType = readAgentType(config);
-    // Only Claude Code reads ~/.claude.json's folder trust; other harnesses get confinement alone.
+    // Only Claude Code reads its .claude.json folder trust; other harnesses get confinement alone.
     const cwd = isClaudeHarness(agentType) ? confineAndTrustCwd(opts.cwd) : confineCwdOnly(opts.cwd);
     // Claude's one-time bypass-permissions consent dialog is answered by nobody (cotal's startup watch
-    // knows only the trust dialog + dev-channels gate): pre-accept it like the folder trust (#1).
+    // answers only the plugin channel's notice): pre-accept it like the folder trust (#1).
     if (isClaudeHarness(agentType) && managedLaunchesBypass(readClaudeArgs(config))) ensureBypassConsent();
     // `sandbox: container` (src/sandbox.ts): refuse HERE, at the prompt, what the manager's buildLaunch would
     // refuse anyway — a local space, a harness that can't run in the VM, no folder, no `container`, no image, no token.
@@ -1468,10 +1479,9 @@ export async function ensureAgentSpawned(
       // The reply is the ACCEPTANCE, not the outcome (see ManagerControl.spawn): the agent is allocated,
       // not yet alive. Under the old blocking `start` a claude that never came up surfaced HERE as a
       // failed reply; now it would surface as a caller timing out somewhere later with no idea why. So
-      // paw does the readiness wait itself, re-writing an erased ~/.claude.json trust entry while claude
-      // boots and naming what the pane shows if it never comes up. Both startup prompts (trust dialog,
-      // dev-channels gate) are cotal's to answer since 0.80 (readStartupPrompt).
-      // kit has no TUI: no trust dialog, no dev-channels gate, nothing on a pane to answer.
+      // paw does the readiness wait itself, re-writing an erased .claude.json trust entry while claude
+      // boots and naming what the pane shows if it never comes up (readStartupPrompt).
+      // kit has no TUI: no trust dialog, no channel notice, nothing on a pane to answer.
       // Nor does hermes: its gateway is a daemon, not a pane to read.
       const watch = kit || hermes || acp ? { poll: () => {}, cause: () => "", stuck: () => false } : startupWatch(opts.space, opts.name, cwd, agentType);
       const uid = typeof (reply.data as { uid?: unknown } | undefined)?.uid === "string" ? (reply.data as { uid: string }).uid : undefined;
@@ -2032,7 +2042,7 @@ export async function waitForPeerId(ep: CotalEndpoint, name: string, timeoutMs: 
   const want = name.toLowerCase();
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && p.status !== "offline");
+    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status));
     if (peer) return peer.card.id;
     if (Date.now() >= deadline || signal?.aborted) return undefined;
     await sleep(200);
@@ -2090,14 +2100,14 @@ export async function waitForMeshLive(
  * the boot never completes.
  *
  * (a) TRUST, any runtime. paw pre-trusted the folder before the spawn, but claude rewrites
- *     ~/.claude.json without paw's lock, and a claude booting just before this one erased the fresh
+ *     its .claude.json without paw's lock, and a claude booting just before this one erased the fresh
  *     entry (3 of 5 isolated runs, 2026-10-03): the new claude then met its trust dialog. So the
  *     entry is re-checked every poll and re-written when it's gone — that saves every boot that
  *     hasn't READ the file yet, under pty too, where nothing can type into the terminal.
- * (b) PROMPTS, tmux only, READ and never typed at (readStartupPrompt): cotal ≥0.80's runtime answers
- *     the trust dialog ("Yes, I trust this folder") and then the dev-channels gate, each once and in
- *     order, so a paw key would race it. (paw answered the trust dialog itself until 0.81.1; the
- *     original blind Enter picked its default "No, exit" and the agent quit.)
+ * (b) PROMPTS, tmux only, READ and never typed at (readStartupPrompt): a plugin-channel launch carries no
+ *     trust replies (they went with the dev channel), so a trust dialog on screen is a lost pre-trust race
+ *     that ends at cotal's startup bound. (The original blind Enter picked its default "No, exit" and the
+ *     agent quit.)
  * (c) `cause()` names what was seen, for the readiness timeout: an erased trust entry, a prompt
  *     cotal's runtime did not clear, or an unrecognised prompt (its last lines).
  *
@@ -2111,7 +2121,7 @@ export function startupWatch(
   deps: { runtime?: string; tmuxEnv?: NodeJS.ProcessEnv; log?: (line: string) => void } = {},
 ): { poll: () => void; cause: () => string; stuck: () => boolean } {
   const log = deps.log ?? ((line: string) => console.error(line));
-  // Only Claude Code reads ~/.claude.json's folder trust: codex/opencode seats get no entry written.
+  // Only Claude Code reads its .claude.json folder trust: codex/opencode seats get no entry written.
   const folder = isClaudeHarness(agentType) ? pawTrustedFolder(cwd) : undefined;
   let erased = 0;
   let last: StartupScreen | undefined;
@@ -2129,7 +2139,7 @@ export function startupWatch(
         if (folder && !isFolderTrusted(folder)) {
           erased++;
           pretrustFolder(folder);
-          once("erased", `paw: "${name}": ~/.claude.json had lost the trust entry for ${folder} (a concurrent claude rewrite) — re-wrote it`);
+          once("erased", `paw: "${name}": ${claudeDirs().userJson} had lost the trust entry for ${folder} (a concurrent claude rewrite) — re-wrote it`);
         }
         if ((deps.runtime ?? readSeatRuntime(personaFilePath(space, name)) ?? readRuntimeMarker(space)) !== "tmux") return;
         const seen = readStartupPrompt(space, name, deps.tmuxEnv ?? defaultTmuxEnv(process.env));
@@ -2137,7 +2147,7 @@ export function startupWatch(
         last = seen.screen;
         lastText = seen.text;
         if (seen.screen.kind === "trust")
-          once("trust", `paw: "${name}": claude showed its folder-trust dialog for ${cwd} — cotal's runtime answers it`);
+          once("trust", `paw: "${name}": claude showed its folder-trust dialog for ${cwd} — a concurrent claude rewrite erased paw's pre-trust; nothing answers it, the seat ends at cotal's startup bound`);
         else if (seen.screen.kind === "other" && seen.screen.prompt) once(`other:${tail(seen.text)}`, `paw: "${name}": unrecognised prompt, sent nothing — «${tail(seen.text)}»`);
       } catch (e) {
         once("err", `paw: "${name}": startup watch failed (${(e as Error).message}) — carrying on`);
@@ -2145,14 +2155,13 @@ export function startupWatch(
     },
     cause: () => {
       const bits: string[] = [];
-      if (erased) bits.push(`its ~/.claude.json trust entry was erased ${erased}× during the boot (a concurrent claude rewrite; paw re-wrote it)`);
-      if (last?.kind === "trust") bits.push(`it was still at claude's folder-trust dialog, which cotal's runtime answers (see the manager log)`);
-      else if (last?.kind === "dev-channels") bits.push(`it was still at claude's dev-channels gate, which cotal's runtime answers (and ends the seat if it does not show within 15s — see the manager log)`);
+      if (erased) bits.push(`its ${claudeDirs().userJson} trust entry was erased ${erased}× during the boot (a concurrent claude rewrite; paw re-wrote it)`);
+      if (last?.kind === "trust") bits.push(`it was still at claude's folder-trust dialog (paw's pre-trust was erased by a concurrent claude rewrite; start it again)`);
       else if (last?.kind === "other" && last.prompt) bits.push(`it is waiting at an unrecognised prompt: «${tail(lastText)}»`);
       return bits.length ? ` — ${bits.join("; ")}` : "";
     },
     /** Parked at a prompt the last poll saw — a human (or cotal's runtime) has to act; waiting won't help. */
-    stuck: () => last?.kind === "trust" || last?.kind === "dev-channels" || (last?.kind === "other" && !!last.prompt),
+    stuck: () => last?.kind === "trust" || (last?.kind === "other" && !!last.prompt),
   };
 }
 

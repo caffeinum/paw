@@ -151,7 +151,7 @@ function shell(argv: string[]): void {
   if (!existsSync(persona)) throw new Error(`paw: no agent "${name}" on space "${space}" (no persona at ${persona})`);
   if (!readSandbox(persona)) throw new Error(`paw: "${name}" is not sandboxed (no \`sandbox: container\` in ${persona}) — its folder is on this machine; just cd there`);
   const cwd = readCwd(persona);
-  if (!cwd) throw new Error(`paw: "${name}"'s persona ${persona} has no cwd:`);
+  if (!cwd) throw new Error(`paw: "${name}"'s persona ${persona} has no pawCwd:`);
   const bin = containerBin();
   const r = spawnSync(bin, sandboxShellArgv(liveSandboxContainer(space, name, bin), cwd), { stdio: "inherit" });
   if (r.error) throw new Error(`paw: could not run \`${bin} exec\`: ${r.error.message}`);

@@ -1,0 +1,92 @@
+diff --git a/dist/endpoint-caller.js b/dist/endpoint-caller.js
+index 7bc1c02403ca30745aeb21f9001f01d3b1fa9220..df571330a57553742b57ab216a3b103011e11d23 100644
+--- a/dist/endpoint-caller.js
++++ b/dist/endpoint-caller.js
+@@ -125,14 +125,29 @@ export async function describeEndpoint(nc, space, endpoint, caller, opts = {}) {
+             // deadline expires; this neither extends the budget nor retries the command being resolved.
+             // `publish` throws synchronously after close/drain. A timer throw escapes the caller's promise
+             // and crashes the process, so make transport loss settle this describe instead.
+-            retryTimer = setInterval(() => {
++            // paw patch: the describe re-publish backs off (paw src/broker-guard.ts RETRY_HOOK), never a flat 250ms.
++            let pawAttempt = 0;
++            const pawRetry = () => {
++                let pawWait;
+                 try {
+-                    nc.publish(subject, request);
++                    pawWait = (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).backoffMs(++pawAttempt);
+                 }
+-                catch (e) {
+-                    reject(new EpEnvelopeError("unavailable", `the describe retry for ${endpoint} could not publish: ${caughtText(e, "unknown publish failure")}`));
++                catch (pawErr) {
++                    reject(pawErr);
++                    return;
+                 }
+-            }, DESCRIBE_RETRY_MS);
++                retryTimer = setTimeout(() => {
++                    try {
++                        nc.publish(subject, request);
++                    }
++                    catch (e) {
++                        reject(new EpEnvelopeError("unavailable", `the describe retry for ${endpoint} could not publish: ${caughtText(e, "unknown publish failure")}`));
++                        return;
++                    }
++                    pawRetry();
++                }, pawWait);
++            };
++            pawRetry();
+         });
+         const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(unanswered(deadlineMs)), deadlineMs); });
+         const { body: reply, responder } = await Promise.race([got, timeout, denialWatch.denied, cancelled]);
+diff --git a/dist/endpoint-credentials.js b/dist/endpoint-credentials.js
+index 2ea05a3e9b59d03f924550ad6427ba3ba75e2d7c..8bfe316910de18666712758c26ccc46d89ed0dfc 100644
+--- a/dist/endpoint-credentials.js
++++ b/dist/endpoint-credentials.js
+@@ -413,7 +413,7 @@ export class EndpointCredentials {
+             if (initial)
+                 throw e;
+             this.emitRecoverable(new Error(`creds refresh failed (${e instanceof Error ? e.message : String(e)}) - retrying; this connection dies at its current JWT's expiry if renewal keeps failing`));
+-            this.armCredsRefresh(EndpointCredentials.CREDS_RETRY_MS);
++            this.armCredsRefresh(/* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(EndpointCredentials.CREDS_RETRY_MS));
+         }
+     }
+     runCredsTxn(fn) {
+@@ -509,7 +509,7 @@ export class EndpointCredentials {
+         }
+         catch (e) {
+             this.emitRecoverable(new Error(`creds refresh failed (${e instanceof Error ? e.message : String(e)}) - retrying; this connection dies at its current JWT's expiry if renewal keeps failing`));
+-            this.armCredsRefresh(EndpointCredentials.CREDS_RETRY_MS);
++            this.armCredsRefresh(/* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(EndpointCredentials.CREDS_RETRY_MS));
+         }
+     }
+     /** Fetch, broker-prove and adopt the source credential, then refresh the same connection
+diff --git a/dist/endpoint-presence.js b/dist/endpoint-presence.js
+index 65105c457c3264b1867ec3b73023488e3a9137f1..3b74a6f7901ae2fe2506450cc1b3d9c50d90090a 100644
+--- a/dist/endpoint-presence.js
++++ b/dist/endpoint-presence.js
+@@ -77,6 +77,9 @@ export class EndpointPresence {
+     /** Wall-clock of the last rebind attempt, so a bucket that is silent because it is EMPTY (or a
+      *  broker that keeps refusing the consumer create) is retried once per TTL, not per sweep tick. */
+     presenceRebindAt = 0;
++    /** paw patch: rebinds in a row with no delivery between them, and the delivery mark at the last one. */
++    pawRebinds = 0;
++    pawRebindHeard = 0;
+     status = "idle";
+     activity;
+     /** When {@link status} or {@link activity} last changed. Heartbeats republish it unchanged. */
+@@ -600,9 +603,14 @@ export class EndpointPresence {
+     rebindStalePresenceWatch(now) {
+         if (this.lifecycle.stopped || this.lifecycle.reconnecting || !this.conn.kv || !this.conn.nc || this.conn.nc.isClosed())
+             return;
+-        if (this.presenceRebind || now - this.presenceRebindAt < this.identity.ttlMs)
++        if (this.presenceRebind || now < this.presenceRebindAt)
+             return;
+-        this.presenceRebindAt = now;
++        // paw patch: a watch that stays silent after a rebind backs off (paw src/broker-guard.ts RETRY_HOOK), jittered
++        // above the TTL so a fleet's rebinds never share a beat; the first delivery resets the count.
++        const pawHook = (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})());
++        this.pawRebinds = this.lastPresenceWatchAt > this.pawRebindHeard ? 1 : this.pawRebinds + 1;
++        this.pawRebindHeard = this.lastPresenceWatchAt;
++        this.presenceRebindAt = now + Math.max(pawHook.spreadMs(this.identity.ttlMs), pawHook.backoffMs(this.pawRebinds));
+         const old = this.presenceWatchIter;
+         const epoch = this.lifecycle.presenceEpoch;
+         this.presenceRebind = (async () => {

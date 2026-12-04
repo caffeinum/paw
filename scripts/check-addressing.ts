@@ -155,24 +155,24 @@ assert(folderForName(space, "../test/personas/api") === undefined, "folderForNam
 // keeps a pin adopt already wrote.
 {
   const unborn = readFileSync(personaPath(space, "api-worker"), "utf8");
-  assert(!/resume:/.test(unborn) && unborn.includes(`cwd: ${multi}`), "registration writes cwd, no pin yet");
+  assert(!/resume:/.test(unborn) && unborn.includes(`pawCwd: ${multi}`), "registration writes cwd, no pin yet");
   const born = readFileSync(ensurePersonaFile(space, "api-worker"), "utf8");
-  assert(/resume: \S+/.test(born) && /paw agent for the "api-worker"/.test(born) && born.includes(`cwd: ${multi}`), "first spawn mints pin + body, keeps cwd");
+  assert(/resume: \S+/.test(born) && /paw agent for the "api-worker"/.test(born) && born.includes(`pawCwd: ${multi}`), "first spawn mints pin + body, keeps cwd");
   assert(readFileSync(ensurePersonaFile(space, "api-worker"), "utf8") === born, "a born persona is never re-minted");
   setPersonaKeys(space, "api", { resume: "adopted-1" });
   assert(/resume: adopted-1\n/.test(readFileSync(ensurePersonaFile(space, "api"), "utf8")), "an adopted pin on an unborn persona survives birth");
   const custom = personaPath(space, "custom");
   writeFileSync(custom, "---\r\nname: custom\r\n---\r\nmy own words\r\n");
-  setPersonaKeys(space, "custom", { cwd: multi, "paw-extra": "true" });
+  setPersonaKeys(space, "custom", { pawCwd: multi, "paw-extra": "true" });
   assert(readFileSync(custom, "utf8").endsWith("my own words\n") && agentRecord(space, "custom")?.extra === true, "setPersonaKeys keeps a CRLF body");
   rmSync(custom);
   // A hand-written claude persona (body, no pin) is pinned on its next spawn; a non-claude one is not.
   const handmade = personaPath(space, "handmade");
-  writeFileSync(handmade, `---\nname: handmade\ncwd: ${multi}\n---\nmy own words\n`);
+  writeFileSync(handmade, `---\nname: handmade\npawCwd: ${multi}\n---\nmy own words\n`);
   const pinned = readFileSync(ensurePersonaFile(space, "handmade"), "utf8");
   assert(/resume: \S+/.test(pinned) && pinned.endsWith("my own words\n"), "a pinless hand-written claude persona gets a pin, body kept");
   assert(readFileSync(ensurePersonaFile(space, "handmade"), "utf8") === pinned, "…and is never re-pinned");
-  writeFileSync(handmade, `---\nname: handmade\nagent: codex\ncwd: ${multi}\n---\nmy own words\n`);
+  writeFileSync(handmade, `---\nname: handmade\nagent: codex\npawCwd: ${multi}\n---\nmy own words\n`);
   assert(!/resume:/.test(readFileSync(ensurePersonaFile(space, "handmade"), "utf8")), "a pinless codex persona is left alone");
   rmSync(handmade);
 }
@@ -352,7 +352,7 @@ assert(STARTING_GRACE_MS >= 10_000, "starting grace is generous — killing a li
   // `paw start <name>` in the wrong space names the space that holds it.
   const { notRegisteredSkip } = await import("../src/start.ts");
   const { resolveStopName } = await import("../src/commands/stop.ts");
-  setPersonaKeys("team2027-x", "evals-intern", { cwd: relay });
+  setPersonaKeys("team2027-x", "evals-intern", { pawCwd: relay });
   assert(spacesHoldingAgent("evals-intern", sp).join() === "team2027-x", "spacesHoldingAgent finds the other local space's persona");
   assert(notRegisteredSkip(sp, "evals-intern") === `evals-intern (not registered in "${sp}" — it's in "team2027-x": add --space team2027-x)`, "start: skip line points at the right space");
   assert(notRegisteredSkip(sp, "nobody") === "nobody (not registered)", "start: a name no space holds keeps the plain line");
@@ -400,7 +400,7 @@ rmSync(process.env.PAW_HOME!, { recursive: true, force: true });
 // Which process holds a session: cotal stamps COTAL_NAME/COTAL_SPACE into every agent it launches.
 {
   const { parseCotalIdentity } = await import("../src/named.ts");
-  const id = parseCotalIdentity("claude --dangerously-load-development-channels server:cotal TERM=xterm COTAL_NAME=evals COTAL_SPACE=paw HOME=/x");
+  const id = parseCotalIdentity("claude --channels plugin:cotal@cotal-mesh TERM=xterm COTAL_NAME=evals COTAL_SPACE=paw HOME=/x");
   assert(id.name === "evals" && id.space === "paw", "identity: COTAL_NAME/COTAL_SPACE parsed from ps -E");
   assert(parseCotalIdentity("claude --resume abc").name === undefined, "identity: a standalone claude has no cotal identity");
   assert(parseCotalIdentity("x MY_COTAL_NAME=nope COTAL_NAME=evals_2").name === "evals_2", "identity: a suffix-alike variable is not mistaken for COTAL_NAME");

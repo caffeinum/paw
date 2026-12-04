@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 // Short: the hub socket lives under PAW_HOME and unix socket paths are capped at 103 bytes.
 process.env.PAW_HOME = mkdtempSync("/tmp/pawhubchk-");
 const REPO = fileURLToPath(new URL("..", import.meta.url));
-const { hubEnabled, hubSocketPath, buildShim, writeHubMode, readHubMode, hubModePath, hubModeFile } = await import("../src/hub/paths.ts");
+const { hubEnabled, hubSocketPath, buildShim, writeHubMode, readHubMode, hubModePath, hubModeFile, refuseHub } = await import("../src/hub/paths.ts");
 const { routeCotalToHub } = await import("../src/hub/route.ts");
 const { parseHandshake, EXIT_LINE } = await import("../src/hub/daemon.mjs");
 const { hubMatchPattern, formatHubLine, daemonEnv } = await import("../src/lifecycle.ts");
@@ -52,6 +52,8 @@ ok("garbage env fails loud", throws(() => hubEnabled("m1", { PAW_COTAL_HUB: "yes
 writeHubMode("m1", "on");
 ok("sticky mode on ⇒ on with a bare env (a launchd job, the manager)", hubEnabled("m1", {}) === true);
 ok("env 0 overrides a sticky on (transient)", hubEnabled("m1", { PAW_COTAL_HUB: "0" }) === false);
+ok("hub mode on is refused for every claude launch (the plugin seat can't use the hub)", throws(() => refuseHub("m1", {})));
+ok("PAW_COTAL_HUB=1 is refused too", throws(() => refuseHub("m1", { PAW_COTAL_HUB: "1" })));
 writeHubMode("m1", "off");
 ok("sticky mode off ⇒ off", hubEnabled("m1", {}) === false && readHubMode("m1") === "off");
 writeFileSync(hubModePath("m1"), "maybe\n");
@@ -239,7 +241,7 @@ ok("shim builds with the system cc", spawnSync(shim, [], { stdio: "ignore" }).st
     ok(`hub survives: ${label}`, !exited);
   };
   const ctl = join(process.env.PAW_HOME!, "c");
-  mkdirSync(ctl, { recursive: true });
+  mkdirSync(ctl, { recursive: true, mode: 0o700 });
   const env = (name: string, extra: Record<string, string> = {}) => ({
     COTAL_NAME: name,
     COTAL_SPACE: space,
@@ -247,7 +249,8 @@ ok("shim builds with the system cc", spawnSync(shim, [], { stdio: "ignore" }).st
     COTAL_SERVERS: "nats://127.0.0.1:1",
     COTAL_CHANNEL: "1",
     COTAL_CONTROL_SOCKET: join(ctl, `${name}.sock`),
-    COTAL_CONTROL_TOKEN: `t-${name}`,
+    COTAL_CONTROL_KEY: `t-${name}`,
+    COTAL_CONTROL_VERSION: "1",
     ...extra,
   });
   const init = JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "0" } } }) + "\n";

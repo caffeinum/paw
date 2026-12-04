@@ -486,7 +486,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   const folder = join(home, "work", "boxed");
   mkdirSync(folder, { recursive: true });
   mkdirSync(join(home, "spaces", "chattest", "personas"), { recursive: true });
-  writeFileSync(join(home, "spaces", "chattest", "personas", "boxed.md"), `---\nname: boxed\ncwd: ${folder}\nresume: ${pin}\nsandbox: container\n---\n`);
+  writeFileSync(join(home, "spaces", "chattest", "personas", "boxed.md"), `---\nname: boxed\npawCwd: ${folder}\nresume: ${pin}\nsandbox: container\n---\n`);
   let threw: unknown;
   try {
     openAgentLog("chattest", "boxed", folder);
@@ -1020,6 +1020,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
     const events: { kind: string; label: string; transient?: boolean; error?: string }[] = [];
     const box = new Outbox<{ id: string; text: string }>({
       now: () => t,
+      random: () => 0,
       schedule: (fn, ms) => {
         const tm = { at: t + ms, fn };
         timers.push(tm);
@@ -1562,7 +1563,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   const work = mk(join(tmpdir(), "paw-lookup-cwd-"));
   const persona = (space: string, name: string, cwd?: string) => {
     mkdirSync(join(home, "spaces", space, "personas"), { recursive: true });
-    writeFileSync(join(home, "spaces", space, "personas", `${name}.md`), `---\nname: ${name}\n${cwd ? `cwd: ${cwd}\n` : ""}---\n`);
+    writeFileSync(join(home, "spaces", space, "personas", `${name}.md`), `---\nname: ${name}\n${cwd ? `pawCwd: ${cwd}\n` : ""}---\n`);
   };
   mkdirSync(join(work, "harbor"), { recursive: true });
   mkdirSync(join(work, "afolder"), { recursive: true });

@@ -12,7 +12,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TranscriptParser, primaryArg, resultSummary, tailRead, type Block } from "../src/transcript.ts";
+import { TranscriptParser, meshTool, primaryArg, resultSummary, tailRead, type Block } from "../src/transcript.ts";
 
 let failures = 0;
 function assert(cond: boolean, msg: string): void {
@@ -57,19 +57,22 @@ assert(mesh[0].kind === "reply" && mesh[0].to === "helium" && mesh[0].text === "
 {
   const { meshAction } = await import("../src/transcript.ts");
   const long = "short answer: no. " + "x".repeat(400) + "\n\n- point one\n- point two";
-  const r = meshAction("mcp__cotal__cotal_dm", { to: "you", text: long }) as { kind: string; text: string; full?: string };
+  const r = meshAction("mcp__plugin_cotal_cotal__cotal_dm", { to: "you", text: long }) as { kind: string; text: string; full?: string };
   assert(r.kind === "reply" && r.text.length <= 180 && r.text.endsWith("…"), "reply: `text` is still the one-line gist the web trace shows");
   assert(r.full === long, "reply: `full` is the message exactly as sent — newlines and all (it was cut at 180 chars)");
 }
 
 // ── the rules must fire on the name agents ACTUALLY call ───────────────────────────────────────
-// An agent never calls a bare `cotal_dm`; it calls `mcp__cotal__cotal_dm`. Keying the mesh rules on a
+assert(meshTool("mcp__plugin_cotal_cotal__cotal_dm") === "cotal_dm", "a plugin seat's cotal tool is a mesh tool");
+assert(meshTool("mcp__cotal__cotal_dm") === "cotal_dm", "a pre-plugin transcript's cotal tool is still a mesh tool");
+assert(meshTool("mcp__plugin_other_cotal__cotal_dm") === undefined, "another plugin's cotal_dm is not the mesh");
+// An agent never calls a bare `cotal_dm`; it calls `mcp__plugin_cotal_cotal__cotal_dm`. Keying the mesh rules on a
 // `cotal_` prefix meant they silently never fired on a real transcript — replies rendered as ordinary
 // tool calls and the discovery plumbing meant to be hidden was printed in full.
 const mcpMesh = feedAll([
   rec({ type: "assistant", message: { role: "assistant", content: [
-    { type: "tool_use", id: "m4", name: "mcp__cotal__cotal_roster", input: {} },
-    { type: "tool_use", id: "m5", name: "mcp__cotal__cotal_dm", input: { to: "via", text: "ack" } },
+    { type: "tool_use", id: "m4", name: "mcp__plugin_cotal_cotal__cotal_roster", input: {} },
+    { type: "tool_use", id: "m5", name: "mcp__plugin_cotal_cotal__cotal_dm", input: { to: "via", text: "ack" } },
   ] } }),
 ]);
 assert(mcpMesh.length === 1, "mcp-namespaced cotal discovery is hidden like the bare form");
@@ -79,8 +82,8 @@ assert(mcpMesh[0].kind === "reply" && mcpMesh[0].to === "via", "an mcp-namespace
 // role. Keying on the name alone printed "↩ ?" for every tool whose recipient lives under another key.
 const routed = feedAll([
   rec({ type: "assistant", message: { role: "assistant", content: [
-    { type: "tool_use", id: "r1", name: "mcp__cotal__cotal_send", input: { channel: "general", text: "hi all" } },
-    { type: "tool_use", id: "r2", name: "mcp__cotal__cotal_anycast", input: { role: "reviewer", text: "who's free" } },
+    { type: "tool_use", id: "r1", name: "mcp__plugin_cotal_cotal__cotal_send", input: { channel: "general", text: "hi all" } },
+    { type: "tool_use", id: "r2", name: "mcp__plugin_cotal_cotal__cotal_anycast", input: { role: "reviewer", text: "who's free" } },
   ] } }),
 ]);
 assert(routed[0].kind === "channelReply" && routed[0].channel === "general", "cotal_send with a channel is a channel post");
@@ -97,7 +100,7 @@ assert(foreign.length === 1 && foreign[0].kind === "tool", "another server's cot
 // the agent draining its inbox. Hiding the whole cotal_* family once hid that too, leaving a log with
 // every reply the agent sent and nothing anyone said to it.
 const incoming = feedAll([
-  rec({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "i1", name: "mcp__cotal__cotal_inbox", input: {} }] } }),
+  rec({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "i1", name: "mcp__plugin_cotal_cotal__cotal_inbox", input: {} }] } }),
   rec({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "i1", content: "1 message:\n[DM from you] ship it, and here is a very long instruction that must not be summarized away" } ] } }),
 ]);
 assert(incoming.length === 1 && incoming[0].kind === "incoming", "the inbox CALL is hidden but its body survives as one incoming block");
@@ -105,7 +108,7 @@ assert(incoming[0].kind === "incoming" && incoming[0].text.includes("must not be
 
 // An empty drain is an empty envelope, not something a peer said.
 const emptyDrain = feedAll([
-  rec({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "i2", name: "mcp__cotal__cotal_inbox", input: {} }] } }),
+  rec({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "i2", name: "mcp__plugin_cotal_cotal__cotal_inbox", input: {} }] } }),
   rec({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "i2", content: "No new messages." }] } }),
 ]);
 assert(emptyDrain.length === 0, "a drain that found nothing renders nothing");
@@ -382,7 +385,7 @@ assert(tailRead(file, 10_000).split("\n")[0] === "AAAAAAAAAA", "a window larger 
 {
   // Claude Code writes the assistant turn, then an `api-request-blob` record holding the same message
   // (with `message.role`). Read by role, goat-film's one DM to "you" rendered as two `↩ you` lines.
-  const dm = { type: "tool_use", id: "t9", name: "mcp__cotal__cotal_dm", input: { to: "local.f415", text: "first seedance result" } };
+  const dm = { type: "tool_use", id: "t9", name: "mcp__plugin_cotal_cotal__cotal_dm", input: { to: "local.f415", text: "first seedance result" } };
   const out = feedAll([
     rec({ type: "assistant", message: { role: "assistant", content: [dm] } }),
     rec({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: "DM stored as seq 1" }] } }),

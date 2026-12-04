@@ -36,7 +36,7 @@ const port = await new Promise<number>((r) => {
   });
 });
 const store = mkdtempSync(join(tmpdir(), "pawmcpjs-"));
-const home = mkdtempSync(join(tmpdir(), "pawmcphome-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "pawmcphome-"))); // 0700: cotal ≥0.192 binds the control socket only in a private dir
 const t0 = Date.now();
 const log = (...a: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -63,7 +63,8 @@ const mcp = spawn(process.execPath, [MCP], {
     COTAL_SPACE: space,
     COTAL_SERVERS: `nats://127.0.0.1:${port}`,
     COTAL_CONTROL_SOCKET: join(home, "ctl.sock"),
-    COTAL_CONTROL_TOKEN: "t".repeat(32),
+    COTAL_CONTROL_KEY: "t".repeat(32),
+    COTAL_CONTROL_VERSION: "1",
     COTAL_CHANNEL: "1",
   },
 });

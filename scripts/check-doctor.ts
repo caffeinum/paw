@@ -122,6 +122,11 @@ function fakeNet(over: Partial<DoctorNet> = {}): DoctorNet {
     diagnose: async () => okTrace([["tcp", "ok", 1], ["info", "ok", 2], ["tls", "not-offered", 0]]),
     managerPs: async () => [],
     presence: async () => ({ kind: "ok" }),
+    issuedStores: async () => [],
+    brokerLeases: async () => ({ delivery: { holder: "UDLV", acquiredAt: Date.now() - days(1), since: Date.now(), ready: true } }),
+    brokerAuth: async () => {
+      throw new Error("brokerAuth not expected here");
+    },
     sweep: async () => ({ retired: [], skipped: [] }),
     problems: async (s) => problemsReport(s, []),
     ...over,
@@ -658,10 +663,10 @@ console.log("agents.folder, frozen, pins");
   listing = [];
   const here = join(ROOT, "folder-a");
   mkdirSync(here, { recursive: true });
-  persona("test-ag", "a", { cwd: here });
+  persona("test-ag", "a", { pawCwd: here });
   expectRow(await dc.checkAgentsFolder(ctx(), "test-ag"), "agents.folder", "ok", "1 agent, every folder present", "none", "every folder present");
-  persona("test-ag", "b", { cwd: "/nonexistent/repo/.claude/worktrees/agent-1" });
-  persona("test-ag", "c", { cwd: "/nonexistent/x" });
+  persona("test-ag", "b", { pawCwd: "/nonexistent/repo/.claude/worktrees/agent-1" });
+  persona("test-ag", "c", { pawCwd: "/nonexistent/x" });
   const r = expectRow(await dc.checkAgentsFolder(ctx(), "test-ag"), "agents.folder", "warn", "2 agents' folders are gone (1 under .claude/worktrees) — paw status shows them ⚠", "command", "folder-gone agents");
   assert(r!.items!.length === 2 && r!.items![0]!.startsWith("paw rm b#test-ag"), "items name one `paw rm` per agent", r?.items);
   listing = [`100 1 /n/node /x/bin/cotald.ts supervise --space test-ag --server nats://127.0.0.1:4222`];
@@ -670,7 +675,7 @@ console.log("agents.folder, frozen, pins");
 
   // the 2026-11-11 replica: a teleported copy whose pinned session was written here after it left
   const pin = "2ac38184-6e52-4eb9-a6d3-d3539a98c438";
-  persona("test-fz", "tracepaper", { cwd: here, teleported: "ssh:mini", teleportedAt: "2026-10-23T17:04:15.118Z", resume: pin });
+  persona("test-fz", "tracepaper", { pawCwd: here, teleported: "ssh:mini", teleportedAt: "2026-10-23T17:04:15.118Z", resume: pin });
   const tdir = join(HOME, ".claude", "projects", "-slug");
   mkdirSync(tdir, { recursive: true });
   const tfile = join(tdir, `${pin}.jsonl`);
@@ -684,8 +689,8 @@ console.log("agents.folder, frozen, pins");
 
   // pins: the frozen copy is skipped; two live personas on one pin are ✕
   expectRow(dc.checkPins(ctx()), "pins", "ok", "no session pinned by two agents", "none", "no pin shared");
-  persona("test-pin", "x", { cwd: here, resume: pin });
-  persona("test-pin", "y", { cwd: here, resume: pin });
+  persona("test-pin", "x", { pawCwd: here, resume: pin });
+  persona("test-pin", "y", { pawCwd: here, resume: pin });
   expectRow(dc.checkPins(ctx()), "pins", "fail", "session 2ac38184 is pinned by x#test-pin and y#test-pin — two writers on one transcript", "command", "two personas on one pin");
 }
 
@@ -741,7 +746,7 @@ console.log("cmux, container");
   const ap = ctx({ env: cc.env, sh: fakeSh({ containerStatus: async () => ({ timedOut: false, ok: false, out: "apiserver is not running" }) }) });
   expectRow(await dc.checkContainerApiserver(ap), "container.apiserver", "warn", "apiserver isn't running (after a reboot?) — paw starts it on the next sandboxed wake", "command", "a stopped apiserver");
   expectRow(await dc.checkContainerApiserver(cc), "container.apiserver", "ok", "apiserver running", "none", "a running apiserver");
-  persona("test-sb", "boxed", { cwd: ROOT, sandbox: "container" });
+  persona("test-sb", "boxed", { pawCwd: ROOT, sandbox: "container" });
   expectRow(dc.checkContainerToken(ctx({ env: { ...process.env, PAW_CLAUDE_TOKEN_FILE: join(ROOT, "no-token") } })), "container.token", "fail", `a sandboxed claude signs in with your Claude OAuth token, and ${join(ROOT, "no-token")} does not exist — \`claude setup-token\`, save the token there, chmod 600`, "command", "a sandboxed agent with no token file");
   writeFileSync(join(ROOT, "tok"), "t", { mode: 0o600 });
   chmodSync(join(ROOT, "tok"), 0o600);
@@ -795,7 +800,7 @@ console.log("a check that throws");
   wipe();
   listing = [];
   space("test-th");
-  persona("test-th", "a", { cwd: ROOT });
+  persona("test-th", "a", { pawCwd: ROOT });
   chmodSync(join(sp("test-th"), "personas"), 0o000);
   const rows = await dc.spaceChecks(ctx({ offline: true, spaces: ["test-th"] }), "test-th");
   chmodSync(join(sp("test-th"), "personas"), 0o755);
@@ -1016,6 +1021,17 @@ console.log("safety guard");
 }
 
 // ── A1: no manager-fingerprint input changed (restart-free) ───────────────────────────────────────
+// A branch that NEEDS a manager restart declares exactly what it changes in the manager graph; anything
+// else that moves still fails A1. beads-mz792 step 0: personas move from `cwd:` to `pawCwd:`, migrated by
+// cotald supervise and restartManager once no older daemon reads them, and read by readCwd — a full restart
+// is the point (docs/notes/cotal-dependency.md#persona-pawcwd).
+// Step 3: src/remote-mesh.ts gains the record's `flyApp` (doctor's broker.creds reads it); the cotal 0.192 bump restarts
+// every manager anyway.
+const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
+  bead: "beads-mz792",
+  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts"],
+  decls: [],
+};
 console.log("restart-free (A1)");
 {
   const fp = await import("../src/manager-fingerprint.ts");
@@ -1039,8 +1055,9 @@ console.log("restart-free (A1)");
   const diff = (x: Record<string, unknown>, y: Record<string, unknown>) => [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => JSON.stringify(x[k]) !== JSON.stringify(y[k]));
   const df = diff(a.files, b.files);
   const dd = diff(a.decls, b.decls);
-  assert(df.length === 0, `no manager-graph file differs from ${base.slice(0, 7)}`, df);
-  assert(dd.length === 0, `no launch-closure declaration differs from ${base.slice(0, 7)}`, dd);
+  const undeclared = (changed: string[], declared: string[]) => changed.filter((k) => !declared.includes(k));
+  assert(undeclared(df, DECLARED_RESTART.files).length === 0, `no manager-graph file differs from ${base.slice(0, 7)} but ${DECLARED_RESTART.bead}'s declared restart`, undeclared(df, DECLARED_RESTART.files));
+  assert(undeclared(dd, DECLARED_RESTART.decls).length === 0, `no launch-closure declaration differs from ${base.slice(0, 7)} but ${DECLARED_RESTART.bead}'s declared restart`, undeclared(dd, DECLARED_RESTART.decls));
   assert(JSON.stringify(a.pkg) === JSON.stringify(b.pkg), "package.json's dependency manifest is unchanged");
 }
 

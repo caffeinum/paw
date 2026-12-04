@@ -38,20 +38,20 @@ const tmp = mkdtempSync(join(tmpdir(), "pawhl-"));
 // ── headlessLaunch ────────────────────────────────────────────────────────────────────────────
 const tui = {
   command: "/x/claude",
-  args: ["--dangerously-load-development-channels", "server:cotal", "--plugin-dir", "/p", "--resume", "abc", "--model", "haiku"],
+  args: ["--channels", "plugin:cotal@cotal-mesh", "--resume", "abc", "--model", "haiku"],
   env: { COTAL_NAME: "a" },
-  confirm: "WARNING: Loading development channels",
+  confirm: "messages from plugin:cotal@cotal-mesh inject directly in this session",
   confirmBefore: [{ prompt: "❯ No, exit\nYes, I trust this folder", key: "Down" as const }],
   confirmReady: ["? for shortcuts"],
   confirmBlockers: [{ prompt: "Choose the text style", reason: "first-run setup" }],
-  control: { path: "/c", token: "t" },
+  control: { path: "/c", token: "t", version: 1 },
 };
 const hl = headlessLaunch(tui, "/d/a");
 ok("command is /bin/sh -c HEADLESS_SH", hl.command === "/bin/sh" && hl.args[0] === "-c" && hl.args[1] === HEADLESS_SH);
 ok("then $0, the dir, the claude binary", hl.args[2] === "paw-headless" && hl.args[3] === "/d/a" && hl.args[4] === "/x/claude");
 const cargs = hl.args.slice(5);
 ok("claude gets -p stream-json in/out + --verbose", cargs.join(" ").startsWith("-p --input-format stream-json --output-format stream-json --verbose"));
-ok("keeps the dev-channels flag (named.ts mesh marker) and the resume pin", cargs.includes("--dangerously-load-development-channels") && cargs.join(" ").includes("--resume abc"));
+ok("keeps the plugin channel flag (named.ts mesh marker) and the resume pin", cargs.join(" ").includes("--channels plugin:cotal@cotal-mesh") && cargs.join(" ").includes("--resume abc"));
 ok("drops confirm, keeps env + control", hl.confirm === undefined && hl.env?.COTAL_NAME === "a" && hl.control?.token === "t");
 // cotal ≥0.80: every runtime refuses startup choices without a final confirm, so both go together.
 ok("drops confirmBefore with it (cotal's runtimes refuse one without the other)", hl.confirmBefore === undefined);
@@ -61,7 +61,7 @@ ok("drops confirmReady with it (cotal ≥0.85 refuses it without a confirm)", hl
 ok("drops confirmBlockers with it (cotal ≥0.109.14 refuses it without a confirm)", hl.confirmBlockers === undefined);
 ok("refuses an initial prompt", throws(() => headlessLaunch({ ...tui, args: ["hello", ...tui.args] }, "/d"), /initial prompt/));
 ok("refuses a claudeArgs -p", throws(() => headlessLaunch({ ...tui, args: [...tui.args, "-p"] }, "/d"), /sets -p itself/));
-ok("refuses a launch without the mesh marker", throws(() => headlessLaunch({ ...tui, args: ["--model", "x"] }, "/d"), /dev-channels/));
+ok("refuses a launch without the mesh marker", throws(() => headlessLaunch({ ...tui, args: ["--model", "x"] }, "/d"), /--channels plugin:cotal@cotal-mesh/));
 
 // ── HEADLESS_SH for real (a fake claude: cat) ─────────────────────────────────────────────────
 {

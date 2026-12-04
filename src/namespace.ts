@@ -17,7 +17,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { personaValue, readCwd, readResumeId } from "./session.ts";
+import { personaValue, readCwd, readResumeId, unlessRefused } from "./session.ts";
 import { ORIGIN, readTeleported } from "./teleport-plan.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { localHost, machineName } from "./host-stamp.ts";
@@ -59,7 +59,7 @@ export function classify(p: PersonaFact): Where {
 }
 
 /** Pure: a persona counts as an identity when it names a folder or carries the teleport marker
- *  (the origin copy teleport leaves has no `cwd:`). An orphan persona is nobody. */
+ *  (the origin copy teleport leaves has no `pawCwd:`). An orphan persona is nobody. */
 const counts = (p: PersonaFact): boolean => p.cwd !== undefined || p.teleported !== undefined;
 
 const identity = (space: string, p: PersonaFact): Identity => ({
@@ -160,12 +160,12 @@ export function loadFacts(target: Target, home: string = pawHomeRoot()): SpaceFa
     const remote = readRemoteMesh(space) !== undefined;
     let personas: PersonaFact[] = [];
     if ("name" in target) {
-      const p = NAME_RE.test(target.name) ? readPersonaFact(join(personasDir, `${target.name}.md`), target.name) : undefined;
+      const p = NAME_RE.test(target.name) ? unlessRefused(() => readPersonaFact(join(personasDir, `${target.name}.md`), target.name)) : undefined;
       personas = p ? [p] : [];
     } else if (existsSync(personasDir)) {
       personas = readdirSync(personasDir)
         .filter((f) => f.endsWith(".md"))
-        .flatMap((f) => readPersonaFact(join(personasDir, f), f.slice(0, -".md".length)) ?? []);
+        .flatMap((f) => unlessRefused(() => readPersonaFact(join(personasDir, f), f.slice(0, -".md".length))) ?? []);
     }
     return { space, remote, personas, ledger: "name" in target && remote ? foreignLedgerNames(dir) : [] };
   });
@@ -183,7 +183,7 @@ export function folderIdentitiesIn(space: string, folder: string, home: string =
   return readdirSync(dir)
     .filter((f) => f.endsWith(".md"))
     .flatMap((f) => {
-      const p = readPersonaFact(join(dir, f), f.slice(0, -".md".length));
+      const p = unlessRefused(() => readPersonaFact(join(dir, f), f.slice(0, -".md".length)));
       return p && p.cwd === folder ? [identity(space, p)] : [];
     })
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));

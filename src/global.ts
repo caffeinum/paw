@@ -22,6 +22,8 @@ import { tidySweep } from "./commands/tidy.ts";
 import { revivePendingElsewhere } from "./revive.ts";
 import { cronSweep } from "./commands/cron.ts";
 import { recordLive, recordLiveElsewhere } from "./boot-live.ts";
+import { LegacyCwdError } from "./session.ts";
+import { HeldSpaceError } from "./persona-cwd-gate.ts";
 
 /** The always-on agent's fixed mesh name. Exported so other surfaces can reference it without a literal. */
 export const GLOBAL_NAME = "global";
@@ -63,17 +65,6 @@ async function globalUp(argv: string[]): Promise<void> {
   // this space's own ensure() included. Every manager of this home, probed with a hard cap; a sustained
   // silence is reported once, never acted on. A failure is logged, never fails the tick.
   await import("./hangwatch.ts").then((m) => m.hangwatchSweep()).catch((e: Error) => console.error(`paw keeper: hang watch failed: ${e.message}`));
-  const folder = canonicalDir(globalFolder()); // dedicated ~/.paw/global workspace (full machine access, neutral cwd)
-  // Fail loud rather than CLOBBER: the dedicated folder should only ever map to `global`. If it somehow
-  // already holds a different name, force-renaming would orphan that agent — refuse and guide instead.
-  const existing = lookupFolderName(space, folder);
-  if (existing && existing !== GLOBAL_NAME) {
-    throw new Error(
-      `paw: ${folder} is already registered as agent "${existing}" (not "${GLOBAL_NAME}") — refusing to clobber it.\n` +
-        `  \`paw rename ${folder} ${GLOBAL_NAME}\` to make it the global agent, or \`paw rm ${folder}\` to reset.`,
-    );
-  }
-  const name = setFolderName(space, folder, GLOBAL_NAME).name; // pin the folder→name mapping to `global`
   // `paw cron` fires on this tick too (every space), AFTER global and even when bringing global up fails:
   // a scheduled wake-up must not depend on the wake authority being healthy. A fire is a DM, nothing else.
   const cronAfter = () => cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`));
@@ -91,48 +82,66 @@ async function globalUp(argv: string[]): Promise<void> {
     // after a reboot (src/boot-live.ts). After the sleep sweep, so a sleeper is never recorded live.
     await recordLiveElsewhere(space).catch((e: Error) => console.error(`paw keeper: recording other spaces' live agents failed: ${e.message}`));
   };
-  const { spawned, starting, stuck } = await withEnsuredManager(space, async (ctl) => {
-    const r = await ensureAgentSpawned(ctl, { space, name, cwd: folder, brief: GLOBAL_BRIEF });
-    // The hibernation sweep rides this 60s keeper tick (this space here; the others after, see othersAfter). It only ever touches agents the operator OPTED IN
-    // (`hibernate:` in the persona, via `paw sleep <name> --after 60m`), logs every sleep to sleep.log, and
-    // costs nothing when nobody has opted in. A sweep failure is logged, never fails the tick.
-    if (optedIn(space).length) {
-      await sleepSweep(space, ctl).then(
-        (s) => s.slept.length && console.error(`paw keeper: put to sleep: ${s.slept.join(", ")}`),
-        (e: Error) => console.error(`paw keeper: sleep sweep failed: ${e.message}`),
+  // The duties above run whatever becomes of global: a throw anywhere in bringing it up (its persona held on
+  // `cwd:` by an older daemon included) must not end cron, the GitHub relay or the other spaces' sweeps.
+  try {
+    const folder = canonicalDir(globalFolder()); // dedicated ~/.paw/global workspace (full machine access, neutral cwd)
+    // Fail loud rather than CLOBBER: the dedicated folder should only ever map to `global`. If it somehow
+    // already holds a different name, force-renaming would orphan that agent — refuse and guide instead.
+    const existing = lookupFolderName(space, folder);
+    if (existing && existing !== GLOBAL_NAME) {
+      throw new Error(
+        `paw: ${folder} is already registered as agent "${existing}" (not "${GLOBAL_NAME}") — refusing to clobber it.\n` +
+          `  \`paw rename ${folder} ${GLOBAL_NAME}\` to make it the global agent, or \`paw rm ${folder}\` to reset.`,
       );
     }
-    // What the login fleet job brings back after a reboot (src/boot-live.ts) — after the sleep sweep, so a
-    // sleeper is never recorded live. Never fails the tick.
-    await recordLive(space, ctl);
-    // Every 6h: ask agents holding NEW background processes whether they still use them (paw tidy). A DM,
-    // never a kill or restart — the agent decides. A failure is logged, never fails the tick.
-    await tidySweep(space).then(
-      (asked) => asked.length && console.error(`paw keeper: tidy asked: ${asked.join(", ")}`),
-      (e: Error) => console.error(`paw keeper: tidy sweep failed: ${e.message}`),
+    const name = setFolderName(space, folder, GLOBAL_NAME).name; // pin the folder→name mapping to `global`
+    const { spawned, starting, stuck } = await withEnsuredManager(space, async (ctl) => {
+      const r = await ensureAgentSpawned(ctl, { space, name, cwd: folder, brief: GLOBAL_BRIEF });
+      // The hibernation sweep rides this 60s keeper tick (this space here; the others after, see othersAfter). It only ever touches agents the operator OPTED IN
+      // (`hibernate:` in the persona, via `paw sleep <name> --after 60m`), logs every sleep to sleep.log, and
+      // costs nothing when nobody has opted in. A sweep failure is logged, never fails the tick.
+      if (optedIn(space).length) {
+        await sleepSweep(space, ctl).then(
+          (s) => s.slept.length && console.error(`paw keeper: put to sleep: ${s.slept.join(", ")}`),
+          (e: Error) => console.error(`paw keeper: sleep sweep failed: ${e.message}`),
+        );
+      }
+      // What the login fleet job brings back after a reboot (src/boot-live.ts) — after the sleep sweep, so a
+      // sleeper is never recorded live. Never fails the tick.
+      await recordLive(space, ctl);
+      // Every 6h: ask agents holding NEW background processes whether they still use them (paw tidy). A DM,
+      // never a kill or restart — the agent decides. A failure is logged, never fails the tick.
+      await tidySweep(space).then(
+        (asked) => asked.length && console.error(`paw keeper: tidy asked: ${asked.join(", ")}`),
+        (e: Error) => console.error(`paw keeper: tidy sweep failed: ${e.message}`),
+      );
+      return r;
+    });
+    // No automatic unstick sweep here any more. The keeper pressed Esc on canary-env-52 at a permission
+    // prompt (2026-09-16), rejecting the call; the operator's rule is that nothing touches a live agent
+    // without their go. `paw unstick <name>` is the manual tool.
+    console.log(
+      stuck
+        ? stuckWarning(name, stuck, false)
+        : starting
+        ? `… global agent @${name} still starting (process running, not on the mesh yet) — messages wait in its inbox`
+        : spawned
+          ? `✓ global agent up @${name} — full machine access, cwd ${folder}`
+          : `✓ global agent already live @${name}`,
     );
-    return r;
-  }).finally(async () => {
+    console.log(`  DM it: \`paw dm ${name} "…"\`  ·  from a bridge it's in /switch and the /help footer`);
+    console.log(`  stays warm (resume-pinned), revived by \`paw restart\`; \`paw stop ${name}\` ends it`);
+    if (name !== GLOBAL_NAME) {
+      console.log(`  ⚠ note: the name "${GLOBAL_NAME}" was already taken by another folder, so it's "${name}"`);
+    }
+  } catch (e) {
+    if (!(e instanceof LegacyCwdError || e instanceof HeldSpaceError)) throw e;
+    console.error(`paw keeper: global held in space ${space} — ${(e as Error).message}`);
+  } finally {
     await othersAfter();
     await cronAfter();
     await githubAfter();
-  });
-  // No automatic unstick sweep here any more. The keeper pressed Esc on canary-env-52 at a permission
-  // prompt (2026-09-16), rejecting the call; the operator's rule is that nothing touches a live agent
-  // without their go. `paw unstick <name>` is the manual tool.
-  console.log(
-    stuck
-      ? stuckWarning(name, stuck, false)
-      : starting
-      ? `… global agent @${name} still starting (process running, not on the mesh yet) — messages wait in its inbox`
-      : spawned
-        ? `✓ global agent up @${name} — full machine access, cwd ${folder}`
-        : `✓ global agent already live @${name}`,
-  );
-  console.log(`  DM it: \`paw dm ${name} "…"\`  ·  from a bridge it's in /switch and the /help footer`);
-  console.log(`  stays warm (resume-pinned), revived by \`paw restart\`; \`paw stop ${name}\` ends it`);
-  if (name !== GLOBAL_NAME) {
-    console.log(`  ⚠ note: the name "${GLOBAL_NAME}" was already taken by another folder, so it's "${name}"`);
   }
 }
 

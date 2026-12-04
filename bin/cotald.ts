@@ -20,6 +20,7 @@
  * OPINIONATED connector under "claude" (+ a "cotal" alias for any explicit 0.11-era `--agent cotal`).
  */
 import "../src/log-stamp-boot.ts"; // first: timestamps a log-redirected daemon's lines (src/log-stamp.ts)
+import "../src/broker-guard-nats.ts"; // before anything dials: backoff + a hard broker budget on every connection (src/broker-guard.ts)
 import { runCli } from "@cotal-ai/cli";
 import { Manager } from "@cotal-ai/manager"; // named import also runs the module → registers up/ps/start/stop/attach
 import "@cotal-ai/tmux"; // self-registers the `tmux` runtime (manager ships only `pty`)
@@ -27,12 +28,16 @@ import "@cotal-ai/cmux"; // self-registers the `cmux` runtime + terminal-layout 
 import "@cotal-ai/connector-codex"; // self-registers the `codex` connector (host-mode peer over codex app-server)
 import "@cotal-ai/connector-opencode"; // self-registers the `opencode` connector (in-process plugin)
 import "@cotal-ai/connector-hermes"; // self-registers cotal's `hermes` connector (gateway + plugin), replaced below
-import { isReachable, registry } from "@cotal-ai/core";
+import { isReachable, registry, type Connector } from "@cotal-ai/core";
 import { parseSeatCapFlag } from "@cotal-ai/workspace";
 import { pawServer } from "../src/server.ts";
 import { pawConnector } from "../src/connector.ts"; // importing this self-registers the VANILLA `claude` connector (0.12) + paw's `paw`
 import { kitConnector } from "../src/kit.ts";
 import { pawHermesConnector } from "../src/hermes.ts";
+import { pawHome } from "../src/chat-lookup.ts";
+import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
+import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-channels.ts";
+import { withBrokerGuard } from "../src/broker-guard-seat.ts";
 import { pawAcpConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
 
 // Replace the vanilla `claude` connector (just self-registered by the connector-claude-code import) with
@@ -49,6 +54,13 @@ registry.register(pawHermesConnector);
 // `agent: acp` personas: any ACP agent (fx acp, codex-acp, …) via the cotal-connector-acp plugin (src/acp.ts).
 registry.unregister("connector", "acp");
 registry.register(pawAcpConnector);
+// codex's seat host and opencode's in-process plugin bundle their own nats.js; paw's patch hook in each installs the
+// broker guard when the seat env names it (src/broker-guard-seat.ts).
+for (const name of ["codex", "opencode"]) {
+  const c = registry.resolve<Connector>("connector", name);
+  registry.unregister("connector", name);
+  registry.register(withBrokerGuard(c));
+}
 
 /**
  * Minimal DIRECT-Manager `supervise` (installedExtensions:false → registry-only resolution) — the
@@ -71,6 +83,22 @@ async function supervise(argv: string[]): Promise<void> {
   // record: paw's own setting is the one source, so nothing sticky hides in the cotal root.
   const seatCap = parseSeatCapFlag("--seat-cap", flag("--seat-cap"));
   if (!(await isReachable(server))) throw new Error(`cotald: can't reach NATS at ${server} — run \`cotal up\` first`);
+  // Before the manager loads any persona, THIS space only: cotal 0.192 refuses a `cwd:` agent file
+  // (src/persona-cwd-gate.ts). A file paw can't move, a space an older daemon still reads, or a pass that
+  // can't read the process table is logged, and each agent left on `cwd:` is refused alone (readCwd,
+  // unlessRefused in scans) — never the manager. ensureManagerUp already replaced the space's own old mailbox.
+  try {
+    const pass = migratePersonaCwd(pawHome(), { only: space });
+    reportPersonaCwd(pass, (line) => console.error(line));
+    if (pass.held.length) console.error(heldMessage(pass.held));
+  } catch (e) {
+    console.error(`cotald: the \`cwd:\` → \`pawCwd:\` pass failed — agents still on \`cwd:\` stay refused: ${(e as Error).message}`);
+  }
+  try {
+    reportPersonaChannels(migratePersonaChannels(pawHome(), { only: space }), (line) => console.error(line));
+  } catch (e) {
+    console.error(`cotald: the claudeArgs dev-channel pass failed — agents whose claudeArgs carry it stay refused at spawn: ${(e as Error).message}`);
+  }
 
   const mgr = new Manager({ space, servers: server, runtime, installedExtensions: false, ...(seatCap !== undefined ? { seatCap } : {}) });
   await mgr.start();

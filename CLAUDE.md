@@ -32,27 +32,30 @@ This file is the INDEX. The full design notes, incident narratives and rationale
 - **`ensure()` never switches the manager runtime implicitly** — only `paw runtime <r>` / explicit
   `PAW_RUNTIME` (a switch despawns the whole fleet; 802ad0d).
 
-## cotal 0.110.0 (2026-11-19)
-Pinned **0.110.0** (all `@cotal-ai/*` exact; published 2026-10-27, past the 7-day age gate, so
-pnpm-workspace.yaml carries NO `minimumReleaseAgeExclude`). It is the last cotal before three breaks paw
-can't take yet (0.111 issued-store retention refusal, 0.145 declared-`cotal`-server launch refusal, 0.165
-persona `cwd:` refusal) — the 0.170 migration is drafted in caffeinum/paw#138 (its notes list what
-0.111–0.170 need). pnpm patches re-keyed every
-bump and REGENERATED for 0.110's dist (stale hunk offsets fail `pnpm install` with ERR_PNPM_PATCH_FAILED):
-the core patch (meta-validator perf + agent/observer/admin/supervisor CONSUMER.DELETE on the
-presence/channels(/membership) KV streams, reversing #691 there, + the presence-rebind consumer delete;
-`check:kv-consumer-perms`, [cotal-dependency.md#kv-watch-consumer-delete-patch](docs/notes/cotal-dependency.md#kv-watch-consumer-delete-patch))
-and the connector's bundled-nats reconnect patch + Stop-hook background report (+ `@nats-io/transport-node@3.4.0`:
-a stale link with a backed-up write buffer never redialed; `check:nats-reconnect`,
-[sandbox.md#mesh-reconnect](docs/notes/sandbox.md#mesh-reconnect)). Since 0.109.14 the claude launch also
-carries `confirmBlockers`, refused without `confirm` like `confirmBefore`/`confirmReady` — headless launches
-drop all four. Since 0.101 a Cotal home reached through a symlink (macOS `/var`, `/tmp`) is refused, so tests realpath their
-temp dirs. Since 0.95 the embedded cotal CLI sends opt-out usage telemetry (`COTAL_TELEMETRY_DISABLED=1`; paw
-leaves it to the operator; since 0.109.4 the opt-out also reaches spawned agents). #1629's self-exec guard is
-unchanged (under `PAW_AUTH=1` cotal's delivery daemon still can't start via cotald). Since 0.84 `pawConnector`
-passes `mcpServersExclusive: true`; a manager SIGTERM spares its agents, so `stopOwnedManager` despawns every
-agent first. → [cotal-dependency.md#cotal-01100](docs/notes/cotal-dependency.md#cotal-01100), older bumps
-(0.100.0, 0.84.0, 0.81.1…) in the same note; [sleep.md](docs/notes/sleep.md)
+## cotal 0.192.0 (2026-12-03)
+Pinned **0.192.0** (all `@cotal-ai/*` exact; `@nats-io/transport-node`/`jetstream` exact 3.4.0, as every 0.192
+package pins). Patches: the core patch is DROPPED (meta Ajv + rebind consumer delete upstream; the KV
+CONSUMER.DELETE grants stay refused upstream but 0.192 intercepts the own-watch delete client-side, #4123 —
+`check:kv-consumer-perms` retired with the patch); the connector patch is RE-PORTED to 0.192's one-line
+minified `dist/mcp.cjs` (goodbye-flush bound + PAW_BACKGROUND_PROBE on Stop/StopFailure/interrupt-idle; regenerate
+with `pnpm patch`, never hand-edit); `@nats-io/transport-node@3.4.0` unchanged. API delta: `loadCotalConfig(root,
+isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint.version`, `probeConnect`
+`tls-unsupported`, presence `asleep`, seat process `dist/seat.cjs`, control env `COTAL_CONTROL_KEY`+`_VERSION`
+(`COTAL_CONTROL_TOKEN` refused), control socket only in a private 0700 dir (sandbox: `/tmp/cotal-control/ctl.sock`).
+Claude seats join on the cotal PLUGIN channel only (`--channels plugin:cotal@cotal-mesh`, marketplace pinned per
+cotal release in src/cotal-plugin.ts, checked every launch + doctor `cotal.plugin`, fixed by `paw plugin pin`
+(src/commands/plugin.ts: user-scope declaration + claude's `marketplace add url#sha`, never enables); per-launch `--settings`
+enablement; no `--strict-mcp-config`: the operator's user/local-scope MCP servers are `deniedMcpServers` per launch;
+paw writes its PATCHED connector runtime into claude's plugin cache before each launch; release/restart/manager start
+refuse on plugin problems when they cover a claude persona (else a warning); persona `claudeArgs` dev-channel flag: `server:cotal`-only dropped by paw, anything else
+refused per agent + doctor `personas.channels`; hub/headless refused, `scripts/e2e-plugin-refusals.ts`; cotal's trust replies stay off — they would make the notice match line-exact; the channel verdict is claude's MCP log `Channel notifications registered`, never its screen, via paw's manager patch + `channelRegistration`, `scripts/e2e-plugin-channel.ts`). Open: 0.111's issued-store retention refusal on `paw`/`team2027` (stop-the-world recreate; the 0.100.2 broker
+can't run it). Persona folder key is `pawCwd:` (0.165 refuses `cwd:`, below). Since 0.109.14 the claude launch carries
+`confirmBlockers`, refused without `confirm` like `confirmBefore`/`confirmReady` — headless launches drop all four.
+Since 0.101 a Cotal home reached through a symlink (macOS `/var`, `/tmp`) is refused, so tests realpath their temp
+dirs. Since 0.95 the embedded cotal CLI sends opt-out usage telemetry (`COTAL_TELEMETRY_DISABLED=1`). Since 0.84
+`pawConnector` passes `mcpServersExclusive: true`; a manager SIGTERM spares its agents, so `stopOwnedManager` despawns
+every agent first. → [cotal-dependency.md#cotal-01920](docs/notes/cotal-dependency.md#cotal-01920), older bumps in the
+same note; [sleep.md](docs/notes/sleep.md)
 
 ## Layout
 Each entry: what it is + the most load-bearing rule. Full notes behind the link.
@@ -164,6 +167,29 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   bin/paw.ts's gate (`serverFlagFor`, every verb but `mesh`/`cotal`) before anything boots or dials; the verb gets the
   vetted value. Kept out of src/server.ts (manager graph). `cotal web`'s admin-only reads are upstream. → [remote-mesh.md#participant-credentials-142](docs/notes/remote-mesh.md#participant-credentials-142)
 
+- `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
+  holder other than the broker's `doctor:` pass = the squat only on a self-renewing `flyApp` broker, else a fact, no `lease.0` = daemon down) and `broker.creds` (the box's
+  read-only `cotal doctor auth --json` over `fly ssh`, record `flyApp` via `paw mesh set <s> --fly-app`: last re-sign +
+  life per cred, overdue/<1h/expired fail). The broker renews its own 24h daemon creds (start.sh `doctor auth --fix`);
+  paw patches `@cotal-ai/manager` so a manager whose store lacks delivery creds never takes `renewal` while the daemon
+  is absent. start.sh changes ship in a separate cotal-host PR (merging to main redeploys the broker).
+  `check:broker-creds`. → [cotal-dependency.md#broker-cred-renewal](docs/notes/cotal-dependency.md#broker-cred-renewal)
+- `src/broker-guard.ts` + `src/broker-guard-nats.ts` + `src/broker-guard-seat.ts` — one looping client can't hammer the
+  shared broker (the 2026-12-02 client flood): on every connection of every paw process (installed first in bin/cotald.ts +
+  bin/paw.ts) and every seat whose connector bundles nats.js — claude (host AND sandboxed: copied to `/paw/seat`), codex
+  host/personal, opencode plugin, hermes launcher — via paw's patch hook in each bundle (`PAW_BROKER_GUARD` in the seat
+  env); acp's node host via `--import`. Reconnects and fresh connects back off exponentially with full jitter (1s..60s,
+  flapping links too; only unreachable-server failures feed the shared per-server backoff, never a refused cred); 3
+  broker-answered timeouts hold that connection's `$JS/$KV/$O/$SYS` asks (unsent) but one probe per step; a hard
+  per-process budget: 6000 asks/60s (requests + every publish that is not an answer — cotal's endpoint calls/describe/casts
+  ride publish; endpoint reply rails `cotal.<s>.ep[.v1].reply.…` are answers, free) — a request fails as a timeout, a
+  publish is dropped, never thrown; a held connection's pulls are dropped (counted) until a PING probe past the step
+  answers; 300 dials/60s — a dial WAITS, never fails (`PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one
+  loud line per trip/hold and per recovery. cotal's own fixed retry loops (core/workspace/manager + connector bundles,
+  paw patches; presence-watch rebinds back off while the watch stays silent) read their waits from the guard's `RETRY_HOOK`
+  global (backoff or a jittered rung; absent = throw). A link up 30s+ restarts its redial backoff from the floor ONCE. NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
+  acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
+
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)
 - `src/control.ts` — the ONE door to the manager: v0.4 service endpoint (`resolveService` once, invoke
   many); ops `ps`/`spawn`/`inspect`/`despawn`/`attach`/`input` (despawn/attach/input targeted by principal triple;
@@ -191,7 +217,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   beads, nice, `acpPermission: allow` default; seat host = Rust `$PAW_HOME/bin/cotal-acp-host-<rev>` built
   from the SAME plugin commit as the vendored tgz (`ACP_HOST_REV`; `paw acp-host install` = git archive +
   cargo --locked, never the working tree; missing → fail loud, `acpHost: ts` = node host); re-vendor = bump
-  `ACP_HOST_REV` + `ACP_PLUGIN_INTEGRITY` together; `check:acp`. → [agents.md#acp](docs/notes/agents.md#acp)
+  `ACP_HOST_REV` + `ACP_PLUGIN_INTEGRITY` together (0.2.0 @ 59fa156, cotal 0.192 control exchange); `check:acp`,
+  `scripts/e2e-acp.ts` (isolated mesh, scripted agent, both hosts). → [agents.md#acp](docs/notes/agents.md#acp)
 - `src/sandbox-kit.ts` + `bin/paw-sandbox-kitauth.mjs` — `agent: kit` + `sandbox: container`: a linux/arm64 kit
   (`$PAW_HOME/bin/linux-arm64/kit`, cross-built from KIT_SRC) runs in the VM, `/paw/kit` ro; ONE provider's ACCESS token
   mirrored ro at `/paw/kit-auth` (`~/.kit/auth.json` symlink; never a refresh token; the launcher refreshes kit's own
@@ -221,7 +248,18 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   Secret handoff FROM a VM (`src/handoff-relay.ts`, in the mailbox): `handoff --to` in a VM drops a request in its own
   folder's `.handoff/.outbox/`; the mailbox resolves the recipient on the host, stores it 0600, answers with a receipt;
   value never on the mesh or in logs. `check:handoff-relay`. → [sandbox.md#handoff](docs/notes/sandbox.md#handoff)
-- `src/session.ts` — `readResumeId`, `transcriptExists`; leaf module. → [agents.md#srcsessionts](docs/notes/agents.md#srcsessionts)
+- `src/session.ts` — `readResumeId`, `transcriptExists`, `readCwd`; leaf module. → [agents.md#srcsessionts](docs/notes/agents.md#srcsessionts)
+- `src/persona-cwd.ts` + `src/persona-cwd-gate.ts` — the persona folder key is `pawCwd:` (cotal 0.192 refuses `cwd:`; a
+  flat scalar stays in `AgentDef.meta`). paw rewrites a space's legacy `cwd:` (live, archived, replaced-by-teleport, moved-to-*)
+  only once no daemon from before pawCwd (manager/mailbox/`paw web` whose root lacks src/persona-cwd.ts, or that started before the file appeared — a checkout's
+  `paw web` across a pull) reads it: `paw restart`
+  between stopping and starting manager+mailbox, cotald `supervise` (own space), bin/paw.ts (every space), and a fresh manager start beside
+  the space's own old mailbox (the only holder → stopped, migrated first). A held space refuses only `pawCwd:` writes
+  (`setPersonaKeys` → `assertNotHeld`; `move`/`relocate`/`teleport` exit 1 while any space is held); reads and messages run.
+  supervise's pass never throws (logged); the keeper runs cron/github/other spaces whatever global does (held → logged). Only
+  daemons of this PAW_HOME hold (`--home`, else env via `ps -E`; unreadable throws). Key name only, idempotent, under `spaces/<s>/personas.lock`
+  (also held by `setPersonaKeys`). An ambiguous file is named every run + doctor `personas.cwd`, blocks nothing else; `readCwd`
+  throws `LegacyCwdError` for that agent and roster scans skip it loudly (`unlessRefused`, once per process). NO reverse rewrite. `check:persona-cwd`; check-doctor A1 `DECLARED_RESTART`. → [cotal-dependency.md#persona-pawcwd](docs/notes/cotal-dependency.md#persona-pawcwd)
 - **Two-writer guard** — never start an agent whose pinned session a standalone claude holds. → [agents.md#two-writer-guard](docs/notes/agents.md#two-writer-guard)
 - `src/open.ts` — `paw open`/`paw attach`: runtime-aware; tmux → real window, cmux → names the tab, pty
   → cotal's own grant-based `attach` subprocess (remote space: cwd = record root, `--server`, NO
@@ -238,7 +276,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   CLAUDE.md; logins never copied; refuses on any blocker; persona `teleported:` makes every wake path refuse;
   failed start there restarts it here. Folder there: `<PAW_HOME>/agents/<name>` (no repo) or the paw clone
   `<PAW_HOME>/repos/<owner>/<repo>` (+ branch worktree); sessions move to its slug, `cwd` rewritten.
-  Target paw must answer `paw __teleport probe` = `paw-teleport 2`. `--beads` moves its ASSIGNED open beads (bd export→import, ids kept,
+  Target paw must answer `paw __teleport probe` = `paw-teleport 3` (3 = persona `pawCwd:`). `--beads` moves its ASSIGNED open beads (bd export→import, ids kept,
   collisions refused), source copies closed "teleported to <where>" only after the cutover. Memory comes from
   Claude Code's real key (canonical git root — worktrees share it) + its sessions'/worktrees' dirs, merged, clashes
   block. `--folder` moves a non-git cwd's tree (modes kept); `--env` (opt-in) its named secrets; missing commands/
@@ -283,7 +321,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `renaming.json` marks it mid-rename);
   grok = kit `grok-4.7`, codex = kit provider codex (kit's default model). `check:hire`. → [cli.md#paw-hire](docs/notes/cli.md#paw-hire)
 - `src/move.ts` — `paw move <a>#<from> --to-space <to> [--as <n>]`: another space, SAME machine — persona, kit dir, restart/unstick state, paw-owned hermes profile; source copies kept in `spaces/<from>/moved-to-<to>/`; session + beads stay (`--as` reassigns open beads); wake-gate consent, rollback on failure. → [addressing.md#paw-move](docs/notes/addressing.md#paw-move)
-- `src/relocate.ts` — `paw relocate <a>[#<s>] <new-folder> [--all]`: its folder moved (or paw `rename(2)`s it, same fs only); re-points persona `cwd:` + legacy registry, COPIES the session chain (cwd rewritten) + memory (git-root key) to the new slug — originals kept, a differing file blocks; other agents under the folder need `--all`; live = consent, stop → start resumes; self-relocate hands off to a detached child (lifecycle `spawnDetachedHandoff`, shared with self-adopt); `--archive-old` sets a clashing old folder aside; a defaulted space yields to the one space holding the agent. → [addressing.md#paw-relocate](docs/notes/addressing.md#paw-relocate)
+- `src/relocate.ts` — `paw relocate <a>[#<s>] <new-folder> [--all]`: its folder moved (or paw `rename(2)`s it, same fs only); re-points persona `pawCwd:` + legacy registry, COPIES the session chain (cwd rewritten) + memory (git-root key) to the new slug — originals kept, a differing file blocks; other agents under the folder need `--all`; live = consent, stop → start resumes; self-relocate hands off to a detached child (lifecycle `spawnDetachedHandoff`, shared with self-adopt); `--archive-old` sets a clashing old folder aside; a defaulted space yields to the one space holding the agent. → [addressing.md#paw-relocate](docs/notes/addressing.md#paw-relocate)
 - `src/rm.ts` — forget an agent; transcript always kept. → [addressing.md#paw-rm](docs/notes/addressing.md#paw-rm)
 - `src/archive.ts` (+ `archive-store.ts`, `archive-worktree.ts`) — `paw archive [<name>]` / `--list` / `paw unarchive <name>`: retire a
   done agent; no name inside an agent = itself via a detached child keyed `archive.<name>` that waits (≤30m, never mid-turn) for the
@@ -393,7 +431,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   the first sign of trouble); ONE line per sustained (2m) streak + one on recovery; auth/permission/unknown print at
   once; `/conn`, `PAW_CONN_DEBUG=1`. → [chat.md#connection-state](docs/notes/chat.md#connection-state)
 - `src/outbox.ts` + `src/mesh-publish.ts` — every chat send: paw-owned msg id (`msgID` dedup; reads cotal's
-  private `js`, loud if renamed), transient → `◌ sending…` + backoff ≤90s, then ONE `✕ not sent … /retry`;
+  private `conn.js` (0.192), loud if renamed), transient → `◌ sending…` + backoff ≤90s, then ONE `✕ not sent … /retry`;
   degraded never prints, DNS errors are conn state, status flips live in the footer. → [chat.md#connection-state](docs/notes/chat.md#connection-state)
 - `src/link-probe.ts` — a send whose ack timed out PINGs the socket (cotal's public `onConnection`); no PONG in 5s →
   `nc.reconnect()` (nats.js alone takes 4–6 min to notice a silently dropped flow); a reconnect re-sends the in-flight head. → [chat.md#connection-state](docs/notes/chat.md#connection-state)
@@ -500,7 +538,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 | [docs/notes/lifecycle.md](docs/notes/lifecycle.md) | lifecycle.ts, releases, cotal root, node/tsx, manager failures, env hygiene, locks, full Env knobs (cmux socket gate), full Dev |
 | [docs/notes/remote-mesh.md](docs/notes/remote-mesh.md) | remote spaces: records, routing, ensure(), human identity, cotal gaps, e2e |
 | [docs/notes/control-rail.md](docs/notes/control-rail.md) | the manager control rail (src/control.ts) |
-| [docs/notes/cotal-dependency.md](docs/notes/cotal-dependency.md) | cotal 0.110 and every bump back to 0.9; the 0.170 migration's blockers (#138) |
+| [docs/notes/cotal-dependency.md](docs/notes/cotal-dependency.md) | cotal 0.192 and every bump back to 0.9 |
 | [docs/notes/agents.md](docs/notes/agents.md) | connector, cwd, paw claude, foreground, open/attach, waking |
 | [docs/notes/cron.md](docs/notes/cron.md) | paw cron: interface, store, keeper-tick firing, catch-up, tests |
 | [docs/notes/sleep.md](docs/notes/sleep.md) | paw sleep / sleep host |

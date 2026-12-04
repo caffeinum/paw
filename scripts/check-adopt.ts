@@ -134,7 +134,7 @@ writeFileSync(persona, "Plain instructions, no frontmatter.");
 await runAdopt([folder, "--no-start"]);
 const wrapped = readFileSync(persona, "utf8");
 assert(/Plain instructions, no frontmatter\./.test(wrapped), "frontmatter-free persona body preserved (wrapped, not clobbered)");
-assert(/^---\nname: myproj\n(cwd: .*\n)?resume: new-sess\n---/.test(wrapped), "frontmatter prepended to a frontmatter-free persona");
+assert(/^---\nname: myproj\n(pawCwd: .*\n)?resume: new-sess\n---/.test(wrapped), "frontmatter prepended to a frontmatter-free persona");
 
 // NAMED SESSIONS: `claude --session-name`/`/rename` records the name in ~/.claude/sessions/<pid>.json
 // (NOT the transcript). `--resume <name>` must resolve name → session id, scoped to the folder.
@@ -164,7 +164,7 @@ assert(resolveNamedSession(canonical, "dup") === "new-sess", "resolveNamedSessio
 
 // TWO-WRITERS GUARD: a session open in a live, non-mesh process must block the start path.
 // Use this test runner's own pid as a guaranteed-alive process; its command line is `node …/tsx …`
-// (no --dangerously-load-development-channels), so liveSessionProcs marks it mesh:false = foreign.
+// (no --channels plugin:cotal@cotal-mesh), so liveSessionProcs marks it mesh:false = foreign.
 const { liveSessionProcs } = await import("../src/named.ts");
 writeFileSync(join(sessIndex, "666.json"), JSON.stringify({ sessionId: "new-sess", cwd: canonical, name: "open-tui", pid: process.pid }));
 const procs = liveSessionProcs("new-sess");

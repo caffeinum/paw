@@ -55,7 +55,7 @@ const persona = (name: string, fields: Record<string, string> = {}) => {
   mkdirSync(dir, { recursive: true });
   const folder = join(home, "folders", name);
   mkdirSync(folder, { recursive: true });
-  const fm = Object.entries({ cwd: folder, ...fields }).map(([k, v]) => `${k}: ${v}`);
+  const fm = Object.entries({ pawCwd: folder, ...fields }).map(([k, v]) => `${k}: ${v}`);
   writeFileSync(join(dir, `${name}.md`), `---\n${fm.join("\n")}\n---\n${name}\n`);
   return join(dir, `${name}.md`);
 };

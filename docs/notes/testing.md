@@ -103,13 +103,12 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   config (`XDG_CONFIG_HOME` is set inside the script, which refuses to run unless `globalConfigPath()`
   lands in it). It reads the `--mcp-config` each claude launched with, found by its COTAL_NAME. Probe
   servers record which claude listed their tools. Proves: alice (`--only`) has the server, bob doesn't
-  but keeps the shared one, `only --all` restarts nobody and names bob, and a respawned bob gets it.
-  ~2min. See [cli.md#paw-mcp](cli.md#paw-mcp).
-  `scripts/check-kv-consumer-perms.ts` (`pnpm check:kv-consumer-perms`) — a private JWT + TLS broker: each
-  KV-watching cotal role (agent, observer, admin, supervisor) rebuilds its watch with no Publish Violation
-  and no leftover consumer under the patched core, the unpatched grant reproduces both, and the patched cred
-  still cannot touch CHAT/DM/manager-KV consumers or purge a stream. ~5s. See
-  [cotal-dependency.md#kv-watch-consumer-delete-patch](cotal-dependency.md#kv-watch-consumer-delete-patch).
+  but keeps the shared one, `only --all` restarts nobody and names bob, and a respawned bob gets it. Every
+  launch carries `--channels plugin:cotal@cotal-mesh` and no `cotal` entry in its `--mcp-config` (the plugin's
+  server is the seat). ~2min. See [cli.md#paw-mcp](cli.md#paw-mcp).
+  `scripts/e2e-plugin-refusals.ts` (`PAW_HOME=/tmp/<short> PAW_SPACE=refusal-test-<n> PAW_RELEASE=dev PAW_COTAL_ROOT=<tmp>`,
+  own nats-server) — `paw hub on`, `PAW_COTAL_HUB=1` ensure() and a `headless: true` spawn each fail loudly, no claude
+  launched. Replaces the retired e2e-hub / e2e-headless.
   `scripts/e2e-echo-renewal.ts` (`COTAL_BIN=… node scripts/e2e-echo-renewal.ts`, `E2E_TTL` default 20) — a
   private JWT + TLS broker: a static paw-signed connection is cut at its cred's `exp`, while chat's `chat-echo`
   (`startEcho`, a `CotalEndpoint` with a creds SOURCE) still delivers after 2×TTL — cotal renews it, paw has no

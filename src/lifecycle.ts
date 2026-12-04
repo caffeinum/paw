@@ -57,8 +57,9 @@ import { outsideGuiSession, spawnInGuiSession } from "./gui-session.ts";
 import { withManagerControl, type ManagerControl } from "./control.ts";
 import { withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
 import { customServer, isRemoteSpace, pawServer } from "./server.ts";
+import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
-import { ensureShim, hubEnabled, hubModeFile, hubSocketPath } from "./hub/paths.ts";
+import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
 import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
 import { logOffset } from "./manager-log.ts";
@@ -99,6 +100,11 @@ export interface EnsureOpts {
 /** The single space all paw agents share unless explicitly overridden. */
 import { resolveSpace } from "./space.ts";
 import { PS_ENV } from "./ps-env.ts";
+import { mailboxOwnerHome, managerOwnerHome, sameHome } from "./daemon-home.ts";
+export { mailboxOwnerHome, managerOwnerHome, sameHome };
+import { heldMessage, holdOn, migratePersonaCwd, reportPersonaCwd } from "./persona-cwd-gate.ts";
+import { migratePersonaChannels, reportPersonaChannels } from "./persona-channels.ts";
+import { assertPluginLaunchable, claudeSeatPersonas } from "./cotal-plugin.ts";
 import { resolveSeatCap, seatCapArgs, seatCapOfCommands, seatCapText, MAX_SEATS_ENV } from "./seat-cap.ts";
 export { resolveSpace };
 
@@ -1039,6 +1045,8 @@ async function ensureRemoteMesh(space: string, server: string): Promise<void> {
       `paw: the mesh ${space} at ${server} rejected our credentials — the signer under ${rec.root} is not this mesh's account signer (re-run \`cotal auth signer --out …\` — \`cotal mint --signer\` before cotal 0.100 — on the box and copy it again)`,
     );
   if (r.reason === "stale-auth") throw new Error(`paw: the mesh ${space} at ${server} read our credentials as expired — check this machine's clock`);
+  if (r.reason === "tls-unsupported")
+    throw new Error(`paw: the mesh ${space} at ${server} answered without TLS — a remote space is dialed with TLS required; point \`paw mesh add ${space} --force …\` at the broker's TLS listener`);
   const trace = await diagnoseConnect(server);
   const v = connectVerdict(r.reason, trace);
   const { host, port } = serverHostPort(server);
@@ -1868,6 +1876,8 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     // Assert we CAN start the target BEFORE we kill the known-good manager, else a cmux-no-surface
     // switch would strand us with none.
     assertRuntimeUsable(runtime);
+    await assertIssuedStoresRetained(space, server);
+    assertPluginLaunchable(`switching ${space}'s manager runtime`, claudeSeatPersonas([pawDir(space)]));
     console.error(
       `paw: switching manager runtime ${running} → ${runtime} — restarting (durable agents re-wake on next chat/open)`,
     );
@@ -1900,6 +1910,10 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     }
     // No manager running → we're about to START one fresh under `runtime`; cmux needs a surface.
     assertRuntimeUsable(runtime);
+    // The personas move BEFORE the issued-store gate: a refused start must not also leave them on `cwd:`.
+    await migrateBeforeFreshStart(space);
+    await assertIssuedStoresRetained(space, server);
+    assertPluginLaunchable(`starting ${space}'s manager`, claudeSeatPersonas([pawDir(space)]));
   }
 
   if (previous === undefined) {
@@ -1943,56 +1957,6 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
  *  {@link mailboxMatchPattern}'s space-exact anchor still holds and a home with spaces stays one value. */
 export function mailboxArgs(space: string): string[] {
   return ["mailbox", "--space", space, "--home", pawHomeDir()];
-}
-
-/** Two PAW_HOME paths name the same directory (a `mktemp -d` under /var is /private/var). */
-export function sameHome(a: string, b: string): boolean {
-  const canon = (p: string) => {
-    const abs = resolve(p);
-    try {
-      return realpathSync(abs);
-    } catch {
-      return abs;
-    }
-  };
-  return canon(a) === canon(b);
-}
-
-/**
- * The PAW_HOME a running mailbox beacon belongs to. `cmd` is its command line, `envCmdOf` the same with
- * its environment appended (`ps -E`, a thunk read only when needed). A beacon from this paw carries the `--home` marker; an older one
- * (spawned before the marker) is read from its environment — `PAW_HOME=…`, or `~/.paw` when its env
- * has none. Throws when neither tells: guessing would let two homes share one space. Pure.
- */
-export function mailboxOwnerHome(cmd: string, envCmdOf: string | undefined | (() => string | undefined)): string {
-  const args = cmd.trim();
-  const marker = / --home (.+)$/.exec(args);
-  if (marker) return marker[1];
-  return envHome(args, envCmdOf, "mailbox", "no --home");
-}
-
-/**
- * The PAW_HOME a running manager (`cotald.ts supervise`) belongs to: the home its release lives under
- * (`<home>/releases/<id>/bin/cotald.ts`), else its environment's `PAW_HOME` (none = `~/.paw`) — a checkout
- * manager (`PAW_RELEASE=dev`) names no release. Throws when neither tells, never a guess. Pure.
- */
-export function managerOwnerHome(cmd: string, envCmdOf: string | undefined | (() => string | undefined)): string {
-  const fromRelease = /(\S+)\/releases\/[^/\s]+\/bin\/cotald\.ts/.exec(cmd)?.[1];
-  if (fromRelease) return fromRelease;
-  return envHome(cmd.trim(), envCmdOf, "manager", "no release path");
-}
-
-/** `PAW_HOME` from a process's `ps -E` line (`args` = its bare command line); `~/.paw` when the env has none. */
-function envHome(args: string, envCmdOf: string | undefined | (() => string | undefined), what: string, missing: string): string {
-  const envCmd = typeof envCmdOf === "function" ? envCmdOf() : envCmdOf; // read lazily: only when the command line doesn't tell
-  const env = envCmd?.startsWith(args) ? envCmd.slice(args.length) : envCmd;
-  if (!env || !/(^| )PATH=/.test(env)) {
-    throw new Error(
-      `paw: can't tell which PAW_HOME the running ${what} belongs to — its command line has ${missing} and its environment is unreadable (\`${args}\`)`,
-    );
-  }
-  const m = /(?:^| )PAW_HOME=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/.exec(env);
-  return m && m[1].trim() ? m[1].trim() : join(homedir(), ".paw");
 }
 
 function psCommandSync(pid: number, env: boolean): string | undefined {
@@ -2062,6 +2026,11 @@ export function ensureMailbox(space: string, running?: MailboxScan): void {
         env: loggedDaemonEnv(),
         cwd: pawCotalRoot(space),
       });
+      // Heard only while this process lives (the child is unref'd): the restart and the keeper tick, which is
+      // when a beacon that refuses to start must not go unnoticed in mailbox.log.
+      child.once("exit", (code, signal) =>
+        console.error(`paw: the "you" mailbox beacon for space ${space} exited (${signal ?? `code ${code}`}) — replies are presence-TTL bounded until it's up; see ${mailboxLogPath(space)}`),
+      );
       child.unref();
       if (child.pid) writePid(mailboxPidPath(space), child.pid);
     } finally {
@@ -2185,6 +2154,7 @@ const HUB_READY_MS = 15_000;
  *  every new agent's MCP server at it. */
 export async function ensureHub(space: string): Promise<void> {
   if (!hubEnabled(space)) return;
+  refuseHub(space);
   const path = hubSocketPath(space);
   if (hubProcs(space).length > 0) return;
   ensureShim(daemonRoot());
@@ -2247,6 +2217,7 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
     // The hub before the manager: the connector points every agent the manager spawns at it.
     if (opts.needMesh || opts.needManager) await ensureHub(space);
     let mailboxes: MailboxScan | undefined;
+    let managerError: unknown;
     if (opts.needManager) {
       let probe = opts.managerProbe;
       if (proveByProbe) {
@@ -2254,10 +2225,16 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
         if (!answered) await ensureRemoteMesh(space, server);
         probe = async () => answered;
       }
-      mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager);
+      try {
+        mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager);
+      } catch (e) {
+        managerError = e;
+      }
     }
-    // Any mesh-up context keeps "you" reachable — so a fire-and-forget `paw dm` gets a reply later.
+    // Any mesh-up context keeps "you" reachable — so a fire-and-forget `paw dm` gets a reply later. Even after a
+    // refused manager start: the fresh start may have stopped the old mailbox to move the personas.
     if (opts.needMesh || opts.needManager) ensureMailbox(space, mailboxes);
+    if (managerError !== undefined) throw managerError;
   });
   // A `paw restart` that failed after despawning left its revive list; the manager is up now, so bring
   // those agents back (src/revive.ts). Lazy import: revive.ts reaches addressing.ts, which imports this.
@@ -2307,6 +2284,43 @@ export async function withEnsuredManager<T>(
   });
 }
 
+/** The restart's persona pass (src/persona-cwd-gate.ts), its old daemons already down. Any outcome is printed and
+ *  the restart goes on: the new supervise runs the same pass, and readCwd refuses each agent left on `cwd:`. */
+function migrateBeforeStart(space: string): void {
+  try {
+    const pass = migratePersonaCwd(pawHomeDir(), { only: space });
+    reportPersonaCwd(pass, (line) => console.error(line));
+    if (pass.held.length) console.error(heldMessage(pass.held));
+  } catch (e) {
+    console.error(`paw: the restart's \`cwd:\` → \`pawCwd:\` pass failed — ${(e as Error).message}`);
+  }
+  try {
+    reportPersonaChannels(migratePersonaChannels(pawHomeDir(), { only: space }), (line) => console.error(line));
+  } catch (e) {
+    console.error(`paw: the restart's claudeArgs dev-channel pass failed — ${(e as Error).message}`);
+  }
+}
+
+/**
+ * A fresh manager start (a crash, then any ensure) runs the persona pass itself, before the issued-store gate
+ * can refuse the start: a refused start would otherwise leave every persona on `cwd:` and readCwd refusing each.
+ * The space's own mailbox from before pawCwd alone would hold the space, so when it is the only holder it is
+ * stopped first (ensure() starts the current one after, even on a refused start). Any other holder (a `paw web`)
+ * is left running and the pass names it.
+ */
+async function migrateBeforeFreshStart(space: string): Promise<void> {
+  try {
+    const held = holdOn(pawHomeDir(), space);
+    if (held?.blockers.every((d) => d.kind === "mailbox" && d.space === space)) {
+      console.error(`paw: space ${space}'s mailbox (pid ${held.blockers.map((d) => d.pid).join(", ")}) predates \`pawCwd:\` — replacing it before the manager starts`);
+      await stopMailbox(space);
+    }
+    migrateBeforeStart(space);
+  } catch (e) {
+    console.error(`paw: couldn't replace space ${space}'s mailbox from before \`pawCwd:\` — ${(e as Error).message}`);
+  }
+}
+
 /**
  * Force-restart the paw-owned manager under the resolved runtime — the bounce `paw restart` needs
  * that ensure()/ensureManagerUp() won't do on its own (they only restart on a runtime MISMATCH, so
@@ -2320,6 +2334,7 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
   const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
+  assertPluginLaunchable(`restarting ${space}'s manager`, claudeSeatPersonas([pawDir(space)])); // every claude it revives would refuse — the old manager keeps serving
   await withLock(space, async () => {
     await ensureMeshFor(space, server);
     if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first
@@ -2335,10 +2350,22 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     // runtime ensureManagerUp brings up next — always reap the OLD one, not the new.
     const running = readRuntimeMarker(space);
     if (wasRunning) {
+      // A new manager would die on issued stores from before bounded retention: refuse while the old one still serves.
+      // With none running, the personas move first and ensureManagerUp's fresh start refuses after them.
+      await assertIssuedStoresRetained(space, server);
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
       await stopOwnedManager(space, opts.onDespawnTargets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
     }
+    // Refresh the beacon too — a restart renews the whole daemon set. A STALE beacon (old paw code or
+    // an old @cotal-ai in its long-lived memory) can hold "you" under a mismatched id (e.g. a
+    // server-minted nkey instead of the current stableHumanId), so agents reply to a "you" that
+    // `paw inbox` doesn't read → replies vanish. Kill it by SIGNATURE (all beacons, stale wrapper pid
+    // and all) so a fresh one registers under the current identity. Stopped HERE, with the manager:
+    // once neither old daemon reads the space, its personas move from `cwd:` to `pawCwd:` before the
+    // new ones start (src/persona-cwd-gate.ts).
+    await stopMailbox(space);
+    migrateBeforeStart(space);
     // A restart renews the hub too, so it runs the code the new manager's connector expects.
     let managerError: unknown;
     try {
@@ -2348,14 +2375,8 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     } catch (e) {
       managerError = e;
     }
-    // Refresh the beacon too — a restart renews the whole daemon set. A STALE beacon (old paw code or
-    // an old @cotal-ai in its long-lived memory) can hold "you" under a mismatched id (e.g. a
-    // server-minted nkey instead of the current stableHumanId), so agents reply to a "you" that
-    // `paw inbox` doesn't read → replies vanish. Kill it by SIGNATURE (all beacons, stale wrapper pid
-    // and all) so a fresh one registers under the current identity.
     // EVEN WHEN the manager failed: the beacon needs only the mesh (proved above), not the manager's
     // lease — a failed restart used to leave the OLD release's beacon running beside no manager.
-    await stopMailbox(space);
     ensureMailbox(space);
     if (managerError !== undefined) throw managerError;
   });

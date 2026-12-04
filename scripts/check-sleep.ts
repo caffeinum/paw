@@ -147,9 +147,9 @@ ok("#4 stopAgent drops the sleep record, so a DM can't resurrect it", !isAsleep(
 ok("#4 clearSleep reports when there was nothing", !clearSleep("s", "a"));
 
 // #5 runtime channel joins since the process started
-const join1 = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cotal__cotal_join", input: { channel: "team2027" } }] } });
-const joinGen = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cotal__cotal_join", input: { channel: "general" } }] } });
-const leave1 = t("2026-10-02T10:10:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cotal__cotal_leave", input: { channel: "team2027" } }] } });
+const join1 = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__plugin_cotal_cotal__cotal_join", input: { channel: "team2027" } }] } });
+const joinGen = t("2026-10-02T10:00:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__plugin_cotal_cotal__cotal_join", input: { channel: "general" } }] } });
+const leave1 = t("2026-10-02T10:10:00Z", { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__plugin_cotal_cotal__cotal_leave", input: { channel: "team2027" } }] } });
 const now5 = at("2026-10-02T11:00:00Z");
 ok("#5 a runtime cotal_join is found", scanActivity([join1], since, now5).joined.join() === "team2027");
 ok("#5 #general is not a blocker", scanActivity([joinGen], since, now5).joined.length === 0);
@@ -239,7 +239,7 @@ ok("B an agent with no sleep record keeps the immediate zombie restart", calls[0
 // B: `paw sleep` proves the seat is gone before it records the agent asleep.
 const { seatLingers, sleepAgent } = await import("../src/sleep.ts");
 ensurePersonaFile("s", "z");
-setPersonaKeys("s", "z", { cwd: "/x" });
+setPersonaKeys("s", "z", { pawCwd: "/x" });
 const sleepCtl = (stays: boolean) => {
   let gone = false;
   return {
@@ -315,9 +315,9 @@ ok("G2 host attribution: only its own orphans younger than its claude", groupOrp
 // G3: sandboxed agents — read INSIDE the VM (container exec … ps).
 const vmPs = (extra: string[] = []) =>
   [
-    "      1       0  309735 /.cz-init -- docker-entrypoint.sh /usr/local/bin/claude --dangerously-load-development-channels server:cotal",
-    "      2       1  309735 /usr/local/bin/claude --dangerously-load-development-channels server:cotal --resume PIN",
-    "     31       2  309734 node --optimize-for-size /x/connector-claude-code/dist/mcp.cjs",
+    "      1       0  309735 /.cz-init -- docker-entrypoint.sh /usr/local/bin/claude --channels plugin:cotal@cotal-mesh",
+    "      2       1  309735 /usr/local/bin/claude --channels plugin:cotal@cotal-mesh --resume PIN",
+    "     31       2  309734 node --optimize-for-size /paw/cotal-mesh/claude-plugin/cotal/dist/seat.cjs",
     " 250238       0       0 ps -eo pid=,ppid=,etimes=,args=",
     " 250100       0       3 cat /proc/net/tcp /proc/net/tcp6",
     ...extra,
@@ -337,7 +337,7 @@ const mkAgent = (space: string, name: string, keys: Record<string, string>) => {
   const folder = mkdtempSync(join(tmpdir(), `pawsleep-${name}-`));
   setFolderName(space, folder, name);
   ensurePersonaFile(space, name);
-  setPersonaKeys(space, name, { cwd: folder, resume: `PIN-${name}`, ...keys });
+  setPersonaKeys(space, name, { pawCwd: folder, resume: `PIN-${name}`, ...keys });
   return folder;
 };
 mkAgent("sb", "vm1", { hibernate: "60m", sandbox: "container" });
@@ -596,7 +596,7 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   const SL = await import("../src/sleep.ts");
   const { personaFilePath: pfp } = await import("../src/addressing.ts");
   mkdirSync(join(pfp(sp, "vercel"), ".."), { recursive: true });
-  writeFileSync(pfp(sp, "vercel"), "---\ncwd: /v\n---\n");
+  writeFileSync(pfp(sp, "vercel"), "---\npawCwd: /v\n---\n");
   SS.writeWakingRecord(sp, { name: "vercel", folder: "/v", since: 1, cursorSeq: 5601, reason: "idle", forwarded: [5610] });
   let psCalls = 0;
   const vCtl = {
@@ -657,8 +657,8 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   // the CJS require path the patched hook uses
   const viaRequire = (await import("node:module")).createRequire(import.meta.url)(join(import.meta.dirname, "..", "src", "background-scan.ts"));
   ok("H6 the probe loads through require() (the patched mcp.cjs is CommonJS)", typeof viaRequire.stopBackground === "function");
-  const patch = readFileSync(join(import.meta.dirname, "..", "patches", "@cotal-ai__connector-claude-code@0.110.0.patch"), "utf8");
-  ok("H7 the connector patch wires the probe into Stop", patch.includes("PAW_BACKGROUND_PROBE") && patch.includes("+          await idleOrBackground(agent, ev.transcript_path);"));
+  const patch = readFileSync(join(import.meta.dirname, "..", "patches", "@cotal-ai__connector-claude-code@0.192.0.patch"), "utf8");
+  ok("H7 the connector patch wires the probe into Stop", patch.includes("PAW_BACKGROUND_PROBE") && patch.includes("await idleOrBackground(agent,ev.transcript_path);"));
 }
 
 process.env.HOME = realHome;

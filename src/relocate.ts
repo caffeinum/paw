@@ -5,7 +5,7 @@
  * Two shapes, read from the disk, never guessed:
  *  - old folder there, new one not → paw MOVES it (`rename(2)`: same filesystem only), then re-points;
  *  - old folder gone, new one there → the operator already moved it: re-point only.
- * Re-point = the persona's `cwd:`, legacy folders.json/agents.json entries, and Claude Code's per-folder
+ * Re-point = the persona's `pawCwd:`, legacy folders.json/agents.json entries, and Claude Code's per-folder
  * state: the session chain (transcripts + sidecar dirs) COPIED into the new folder's project dir with
  * `cwd` rewritten (teleport's helpers), and the auto-memory merged into the dir the new folder is keyed by
  * (canonical git root — teleport-memory.ts). The originals stay where they were, as the backup.
@@ -41,7 +41,8 @@ import { readForeground } from "./foreground.ts";
 import { finishDetachedHandoff, handoffEnvKey, handoffInFlight, handoffLogPath, resolveSpace, spawnDetachedHandoff, wakeAgent, withEnsuredManager } from "./lifecycle.ts";
 import { isSelfAncestor, liveSessionProcs, meshIdentity } from "./named.ts";
 import { spaceWasChosen } from "./space.ts";
-import { personaTranscriptRoots, readAgentType, readCwd, readResumeId, transcriptExists, transcriptMtime, transcriptPath, writesClaudeTranscript } from "./session.ts";
+import { personaTranscriptRoots, readAgentType, readCwd, readResumeId, transcriptExists, transcriptMtime, transcriptPath, unlessRefused, writesClaudeTranscript } from "./session.ts";
+import { isKeyLine, PERSONA_CWD_KEY } from "./persona-cwd.ts";
 import { sleepState } from "./sleep-state.ts";
 import { readTeleported, rewriteCwdText, sessionChain } from "./teleport-plan.ts";
 import { claudeMemoryBase, LAST_DREAM, MEMORY_SLUG_MAX, memoryManifest, memoryOverride, memoryPathOf, memorySlug, sanitizePath, type MemorySource } from "./teleport-memory.ts";
@@ -162,7 +163,7 @@ export type RelocateDisk = {
 
 type Deps = { home?: string; cwd?: string; env?: NodeJS.ProcessEnv };
 
-/** Every local persona whose `cwd:` is `root` or under it, across all spaces on this machine. */
+/** Every local persona whose `pawCwd:` is `root` or under it, across all spaces on this machine. */
 function agentsUnder(root: string): Mover[] {
   const spaces = join(pawHome(), "spaces");
   if (!existsSync(spaces)) return [];
@@ -172,7 +173,7 @@ function agentsUnder(root: string): Mover[] {
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
       const persona = join(dir, f);
-      const cwd = readCwd(persona);
+      const cwd = unlessRefused(() => readCwd(persona));
       if (!cwd || !under(cwd, root)) continue;
       const pin = readResumeId(persona);
       out.push({ space: s, name: f.slice(0, -".md".length), persona, agent: readAgentType(persona) || "claude", ...(pin ? { pin } : {}), from: cwd, to: cwd });
@@ -211,7 +212,7 @@ export function relocateDisk(a: { space: string; name: string; target: string; a
   const persona = personaFilePath(space, name);
   if (!existsSync(persona)) throw new Error(`paw: no agent named "${name}" in space "${space}"${elsewhereHint(space, name)} (\`paw status --space ${space}\` lists them)`);
   const from = readCwd(persona);
-  if (!from) throw new Error(`paw: "${name}" in "${space}" has no \`cwd:\` in ${persona} — an orphan persona has no folder to follow; \`paw rm ${name}#${space}\` it instead`);
+  if (!from) throw new Error(`paw: "${name}" in "${space}" has no \`pawCwd:\` in ${persona} — an orphan persona has no folder to follow; \`paw rm ${name}#${space}\` it instead`);
   const to = resolveNewFolder(a.target, deps.cwd ?? process.cwd(), home);
   const blockers: string[] = [];
   const notes: string[] = [];
@@ -265,8 +266,8 @@ export function relocateDisk(a: { space: string; name: string; target: string; a
     if (sleep) blockers.push(`${at} is ${sleep} (paw sleep) — wake it (\`paw start ${at}\`) or \`paw stop ${at}\` first`);
     for (const p of [m.from, m.to]) if (sanitizePath(p).length > MEMORY_SLUG_MAX) blockers.push(`${p} is over ${MEMORY_SLUG_MAX} chars — Claude Code names its project dir by a hash paw can't reproduce`);
     const text = readFileSync(m.persona, "utf8");
-    const elsewhere = text.split("\n").filter((l) => !/^cwd:/.test(l) && l.includes(from));
-    if (elsewhere.length) notes.push(`${m.persona} still names ${from} outside \`cwd:\` (not rewritten): ${elsewhere.map((l) => l.trim().slice(0, 80)).join(" | ")}`);
+    const elsewhere = text.split("\n").filter((l) => !isKeyLine(l, PERSONA_CWD_KEY) && l.includes(from));
+    if (elsewhere.length) notes.push(`${m.persona} still names ${from} outside \`pawCwd:\` (not rewritten): ${elsewhere.map((l) => l.trim().slice(0, 80)).join(" | ")}`);
   }
 
   // ── sessions ──────────────────────────────────────────────────────────────────────────────────
@@ -661,8 +662,9 @@ export async function applyRelocate(d0: RelocateDisk, live: RelocateLive, deps: 
       withRegistryLock(space, () => {
         for (const m of d.movers.filter((x) => x.space === space)) {
           const was = readFileSync(m.persona, "utf8");
-          if (!/^cwd:.*$/m.test(was)) throw new Error(`${m.persona} lost its \`cwd:\` line during the relocate`);
-          writeFileSync(m.persona, was.replace(/^cwd:.*$/m, `cwd: ${m.to}`));
+          const line = new RegExp(`^${PERSONA_CWD_KEY}:.*$`, "m");
+          if (!line.test(was)) throw new Error(`${m.persona} lost its \`${PERSONA_CWD_KEY}:\` line during the relocate`);
+          writeFileSync(m.persona, was.replace(line, `${PERSONA_CWD_KEY}: ${m.to}`));
           undo.push({ what: `restore ${m.persona}`, run: () => writeFileSync(m.persona, was) });
         }
       });

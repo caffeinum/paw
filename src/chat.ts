@@ -61,7 +61,7 @@ import { bangPlace, bangWhere, runBang, type BangPlace } from "./sandbox-exec.ts
 import { ManagerControl, withManagerControl } from "./control.ts";
 import { advanceCursor } from "./cursor.ts";
 import { attachConn, shortReason, type ConnLine, type ConnPhase } from "./conn-state.ts";
-import { FAIL, LIVE, LOADER as GLYPH_LOADER, OFF, OK, RETRY, presenceWord, problemLine, reasonOf, secsText } from "./ux.ts";
+import { FAIL, LIVE, LOADER as GLYPH_LOADER, OFF, OK, RETRY, presenceIsLive, presenceWord, problemLine, reasonOf, secsText } from "./ux.ts";
 import { DEDUP_WINDOW_MS, draftDm, draftPost, publishDraft } from "./mesh-publish.ts";
 import { Outbox, type OutEvent } from "./outbox.ts";
 import { LinkProbe, PROBE_MS, isAckTimeout } from "./link-probe.ts";
@@ -332,8 +332,8 @@ export function peerStatusTag(
   const others = roster.filter((p) => p.card.id !== me);
   if (target) {
     const same = others.filter((p) => p.card.name.toLowerCase() === target.toLowerCase());
-    const st = (same.find((p) => p.status !== "offline") ?? same[0])?.status ?? "offline";
-    return { text: `${target} ${st === "offline" ? OFF : LIVE} ${presenceWord(st)}`, status: st };
+    const st = (same.find((p) => presenceIsLive(p.status)) ?? same.find((p) => p.status === "asleep") ?? same[0])?.status ?? "offline";
+    return { text: `${target} ${presenceIsLive(st) ? LIVE : OFF} ${presenceWord(st)}`, status: st };
   }
   const names = [...new Set(others.filter((p) => p.status === "working" && visible(p.card.name)).map((p) => p.card.name))];
   if (!names.length) return undefined;
@@ -341,10 +341,18 @@ export function peerStatusTag(
 }
 
 function statusBadge(status: PresenceStatus): string {
-  if (status === "working") return c.yellow(`${LIVE} working`);
-  if (status === "waiting") return c.magenta(`${LIVE} waiting`);
-  if (status === "offline") return c.dim(`${OFF} offline`);
-  return c.dim(`${LIVE} online`);
+  switch (status) {
+    case "working":
+      return c.yellow(`${LIVE} working`);
+    case "waiting":
+      return c.magenta(`${LIVE} waiting`);
+    case "asleep":
+      return c.dim(`${OFF} asleep`);
+    case "offline":
+      return c.dim(`${OFF} offline`);
+    case "idle":
+      return c.dim(`${LIVE} online`);
+  }
 }
 
 /**
@@ -1170,7 +1178,7 @@ async function chat(argv: string[]): Promise<void> {
 
   const findPeer = (to: string) => {
     const peers = (roster() ?? []).filter((p) => p.card.name.toLowerCase() === to.toLowerCase() && p.card.id !== me);
-    return peers.find((p) => p.status !== "offline") ?? peers[0];
+    return peers.find((p) => presenceIsLive(p.status)) ?? peers[0];
   };
   /** Where `name` runs when that is NOT this machine (teleported, or another machine's agent on a
    *  remote space) — then its logs, ctx, folder and files are there, and only messaging works from here. */
@@ -1181,7 +1189,7 @@ async function chat(argv: string[]): Promise<void> {
   const here = localMachine(space);
   const machineFor = (name: string): Machine | undefined => {
     const peer = findPeer(name);
-    const live = !!peer && peer.status !== "offline";
+    const live = !!peer && presenceIsLive(peer.status);
     const persona = /^[A-Za-z0-9_-]+$/.test(name) ? personaFilePath(space, name) : undefined;
     const personaHere = !!persona && existsSync(persona);
     const teleportedTo = personaHere ? readTeleported(persona!)?.to : undefined;
@@ -1227,7 +1235,7 @@ async function chat(argv: string[]): Promise<void> {
   const refreshTarget = (): void => {
     if (!curName) return;
     const live = findPeer(curName);
-    if (live && live.status !== "offline") curId = live.card.id;
+    if (live && presenceIsLive(live.status)) curId = live.card.id;
   };
 
   // The target named on the command line is the sticky target from the first frame; its mesh id comes
@@ -1482,7 +1490,7 @@ async function chat(argv: string[]): Promise<void> {
     const shown = curName ?? pendingName();
     if (!shown) {
       const r = roster();
-      const names = r ? [...new Set(r.filter((p) => p.card.id !== me && p.status !== "offline").map((p) => p.card.name))] : undefined;
+      const names = r ? [...new Set(r.filter((p) => p.card.id !== me && presenceIsLive(p.status)).map((p) => p.card.name))] : undefined;
       return { mode: "all", space, remote: remoteSpace, room: ROOM, roster: names ? okSlot(names) : loadingSlot(), ...spaceFrom };
     }
     // Running on another machine: this machine's folder, transcript and model/ctx readings are the
@@ -2106,7 +2114,7 @@ async function chat(argv: string[]): Promise<void> {
     for (const l of lines) {
       if (!presenceVisible(filter, l.card.name)) continue;
       if (l.type === "join") emit(`${c.green(LIVE)} ${who(l.card)} joined ${c.dim(`(${presenceWord(l.status)})`)}`);
-      else emit(c.dim(`${OFF} ${who(l.card)} went offline`));
+      else emit(c.dim(`${OFF} ${who(l.card)} went ${l.status === "asleep" ? "asleep" : "offline"}`));
     }
   };
   /**
@@ -2151,17 +2159,19 @@ async function chat(argv: string[]): Promise<void> {
   const onPresence = (ev: { type: string; presence: Presence }): void => {
     const card = ev.presence.card;
     if (card.id === me) return;
-    if (ready && ev.type !== "offline" && ev.presence.status !== "offline" && (targetAway?.name.toLowerCase() === card.name.toLowerCase() || heldAway.count(card.name)))
+    if (ready && presenceIsLive(ev.presence.status) && (targetAway?.name.toLowerCase() === card.name.toLowerCase() || heldAway.count(card.name)))
       cameBack(card);
     onRosterSeen();
-    if (rosterSeen && (ev.type === "join" || ev.type === "offline"))
-      printPeerLines(peerHold.feed({ type: ev.type, id: card.id, card, status: ev.presence.status }, presenceQuiet(Date.now()), Date.now()));
+    // cotal 0.192 reports live→asleep and asleep→live as `update`, not offline/join: judge the edge by liveness.
+    const liveNow = presenceIsLive(ev.presence.status);
+    if (rosterSeen && liveNow !== peerHold.online(card.id))
+      printPeerLines(peerHold.feed({ type: liveNow ? "join" : "offline", id: card.id, card, status: ev.presence.status }, presenceQuiet(Date.now()), Date.now()));
     // A restarted agent comes back under a NEW id. Follow it, or every later line goes to the dead id —
     // the send still succeeds (the DM stream stores it) and nobody ever reads it (benmore-intern, 2026-09-16).
-    if (ready && ev.type !== "offline" && curName && card.name === curName && card.id !== curId) curId = card.id;
-    if (ready && ev.type !== "offline" && ev.presence.status !== "offline" && renameHold.active) settleRename(lastRenameRead.stillPending, lastRenameRead.renamedTo);
+    if (ready && presenceIsLive(ev.presence.status) && curName && card.name === curName && card.id !== curId) curId = card.id;
+    if (ready && presenceIsLive(ev.presence.status) && renameHold.active) settleRename(lastRenameRead.stillPending, lastRenameRead.renamedTo);
     // The agent that couldn't be reached at startup came up after all: lines to it send again.
-    if (ready && ev.type !== "offline" && ev.presence.status !== "offline" && targetLost && card.name.toLowerCase() === targetLost.name.toLowerCase()) {
+    if (ready && presenceIsLive(ev.presence.status) && targetLost && card.name.toLowerCase() === targetLost.name.toLowerCase()) {
       targetLost = undefined;
       if (lookup === "absent" || lookup === "unreachable") {
         lookup = "found";
@@ -2554,7 +2564,7 @@ async function chat(argv: string[]): Promise<void> {
    *  answers "who am I talking to?" as well as "who is there?". */
   const pickerAgents = (): Array<{ name: string; note: string }> => {
     const r = roster();
-    const live = (r ?? []).filter((p) => p.card.id !== me && p.status !== "offline").map((p) => ({ name: p.card.name, note: statusBadge(p.status) }));
+    const live = (r ?? []).filter((p) => p.card.id !== me && presenceIsLive(p.status)).map((p) => ({ name: p.card.name, note: statusBadge(p.status) }));
     const seen = new Set(live.map((a) => a.name.toLowerCase()));
     // Before the roster is read nobody is known to be offline: registered agents show a loader.
     const offline = listAgents(space)
@@ -2904,7 +2914,7 @@ async function chat(argv: string[]): Promise<void> {
   /** The target's presence as the title row shows it; nothing when it isn't on the mesh. */
   function liveStatus(name: string): { status?: string } {
     const key = name.toLowerCase();
-    const p = (roster() ?? []).find((r) => r.card.name.toLowerCase() === key && r.card.id !== me && r.status !== "offline");
+    const p = (roster() ?? []).find((r) => r.card.name.toLowerCase() === key && r.card.id !== me && presenceIsLive(r.status));
     if (!p) return {};
     return { status: statusBadge(p.status) + (p.activity ? c.dim(" — " + activityLine(p.activity, 60)) : "") };
   }
@@ -3734,11 +3744,11 @@ async function chat(argv: string[]): Promise<void> {
           // A roster that was never read is not one with nobody in it: wait for it (≤5s), and never
           // wake (respawn) an agent on the word of a roster that hasn't loaded.
           const fresh = await rosterReady();
-          let peer = fresh ? findPeer(to) : needEp().getRoster().find((p) => p.card.name.toLowerCase() === to.toLowerCase() && p.card.id !== me && p.status !== "offline");
+          let peer = fresh ? findPeer(to) : needEp().getRoster().find((p) => p.card.name.toLowerCase() === to.toLowerCase() && p.card.id !== me && presenceIsLive(p.status));
           let stuckId: string | undefined; // a stuck seat's inbox address: queue there instead of stranding
           if (!fresh && !peer) emit(c.dim(`(presence still loading — not waking ${to} from a roster that hasn't loaded)`));
           // Another machine's agent, offline: nothing here can start it — switch to it and hold lines.
-          const awayTo = fresh && (!peer || peer.status === "offline") ? awayTargetFor(peer?.card.name ?? to) : undefined;
+          const awayTo = fresh && (!peer || !presenceIsLive(peer.status)) ? awayTargetFor(peer?.card.name ?? to) : undefined;
           if (awayTo) {
             const switched = awayTo.name.toLowerCase() !== curName?.toLowerCase();
             if (awayTo.name !== curName) bang = false;
@@ -3761,7 +3771,7 @@ async function chat(argv: string[]): Promise<void> {
           }
           // Not live? If we know the agent's folder, resurrect it (resumed) — `@name` wakes an agent
           // you exited earlier, with full history, instead of just saying "offline".
-          if (fresh && (!peer || peer.status === "offline")) {
+          if (fresh && (!peer || !presenceIsLive(peer.status))) {
             const home = folderForName(space, to);
             if (home && existsSync(home)) {
               emit(c.dim(`↻ ${to} is offline — respawning from ${home}…`));
@@ -3804,7 +3814,7 @@ async function chat(argv: string[]): Promise<void> {
               mentionRetry = mentionTo ? text : undefined;
               if (mentionTo) emit(c.dim(`  a mention, not an address? Enter again sends the whole line to ${mentionTo}`));
             }
-          } else if (peer.status === "offline") {
+          } else if (!presenceIsLive(peer.status)) {
             emit(c.red(`"${peer.card.name}" hasn't come up yet — a cold start can outlast the wait; try \`@${to}\` again in a moment`));
             warnStranded(to, body);
             if (body) keep(to);
@@ -3858,7 +3868,7 @@ async function chat(argv: string[]): Promise<void> {
         const lost = targetLost?.name === curName ? targetLost : undefined;
         const away = targetAway?.name.toLowerCase() === curName.toLowerCase() ? targetAway : undefined;
         const backPeer = away && findPeer(curName);
-        if (backPeer && backPeer.status !== "offline") cameBack(backPeer.card); // a missed presence event
+        if (backPeer && presenceIsLive(backPeer.status)) cameBack(backPeer.card); // a missed presence event
         const switching = renameHold.active;
         if (switching && (curName === switching.from || curName === switching.to)) {
           // Mid-rename: the old seat is about to stop and the new one isn't up — held, sent to the new name.
@@ -4024,7 +4034,7 @@ async function chat(argv: string[]): Promise<void> {
     lastRenameRead = { stillPending, renamedTo };
     const live = (nm: string): boolean => {
       const p = findPeer(nm);
-      return !!p && p.status !== "offline";
+      return !!p && presenceIsLive(p.status);
     };
     const done = renameHold.settle({ stillPending, renamedTo, live });
     if (!done) return;
@@ -4053,7 +4063,7 @@ async function chat(argv: string[]): Promise<void> {
     const from = curName;
     const live = findPeer(to);
     curName = to;
-    curId = live && live.status !== "offline" ? live.card.id : undefined; // onPresence fills it in when it joins
+    curId = live && presenceIsLive(live.status) ? live.card.id : undefined; // onPresence fills it in when it joins
     bang = false;
     targetLost = undefined;
     if (filter?.kind === "agent") filter = { kind: "agent", name: to };
@@ -4169,7 +4179,7 @@ async function chat(argv: string[]): Promise<void> {
     if (peer) {
       lookup = "found";
       targetLost = undefined;
-      curId = peer.status !== "offline" ? peer.card.id : await waitForPeerId(ep!, nm, 5000, signal);
+      curId = presenceIsLive(peer.status) ? peer.card.id : await waitForPeerId(ep!, nm, 5000, signal);
       const away = curId ? undefined : awayTargetFor(nm);
       if (away) markAway(away);
       else fields.status = curId ? okSlot(undefined) : failedSlot("offline");
@@ -4384,7 +4394,7 @@ async function chat(argv: string[]): Promise<void> {
       everReady = true;
       // It came up between the check and now (presence events before `ready` are not acted on).
       const backNow = targetAway && findPeer(targetAway.name);
-      if (backNow && backNow.status !== "offline") cameBack(backNow.card);
+      if (backNow && presenceIsLive(backNow.status)) cameBack(backNow.card);
       if (bootFailWhy !== undefined) emit(c.green(`${OK} connected to ${space} after ${secsText(Date.now() - bootFailedAt)}`));
       bootRetries = 0;
       bootFailWhy = undefined;

@@ -13,11 +13,12 @@
  * One FIFO: only the head is in flight, so a line typed while an earlier one is still retrying lands
  * after it. Pure apart from the injected publish and timers — check:chat drives it with a fake clock.
  */
+import { spreadMs } from "./broker-guard.ts";
 import { classifyEndpointError } from "./conn-state.ts";
 
 /** Stop retrying a transient failure this long after the first attempt (< the 2m dedup window). */
 export const GIVE_UP_MS = 90_000;
-/** Waits between attempts; the last repeats. */
+/** Waits between attempts, each spread with jitter above itself (src/broker-guard.ts spreadMs); the last repeats. */
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000];
 
 /** Why an in-flight attempt was abandoned by {@link Outbox.kick} (transient by construction). */
@@ -61,6 +62,8 @@ export interface OutboxOpts<M> {
   schedule?: (fn: () => void, ms: number) => () => void;
   giveUpMs?: number;
   backoffMs?: number[];
+  /** The jitter source; tests pin it (`() => 0` = each wait exactly its rung). */
+  random?: () => number;
 }
 
 const defaultSchedule = (fn: () => void, ms: number): (() => void) => {
@@ -81,6 +84,7 @@ export class Outbox<M> {
   private readonly schedule: (fn: () => void, ms: number) => () => void;
   private readonly giveUpMs: number;
   private readonly backoff: number[];
+  private readonly random: () => number;
   private readonly waiters = new Map<number, (it: OutItem<M>) => void>();
   private readonly o: OutboxOpts<M>;
 
@@ -90,6 +94,7 @@ export class Outbox<M> {
     this.schedule = o.schedule ?? defaultSchedule;
     this.giveUpMs = o.giveUpMs ?? GIVE_UP_MS;
     this.backoff = o.backoffMs ?? BACKOFF_MS;
+    this.random = o.random ?? Math.random;
   }
 
   /** Queue a message; resolves with the item once it is sent or has failed for good. */
@@ -201,7 +206,8 @@ export class Outbox<M> {
       this.o.onEvent({ kind: "pending", item, error: text });
     }
     item.state = "retrying";
-    const wait = Math.min(this.backoff[Math.min(item.attempts - 1, this.backoff.length - 1)], Math.max(0, this.giveUpMs - elapsed));
+    const rung = this.backoff[Math.min(item.attempts - 1, this.backoff.length - 1)];
+    const wait = Math.min(spreadMs(rung, this.random), Math.max(0, this.giveUpMs - elapsed));
     this.cancelWait = this.schedule(() => {
       this.cancelWait = undefined;
       void this.pump();

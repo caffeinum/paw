@@ -66,7 +66,7 @@ mkdirSync(folder);
 const persona = (name: string, sandboxed: boolean) => {
   const p = personaFilePath(SPACE, name);
   mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, `---\nname: ${name}\ncwd: ${folder}\n${sandboxed ? "sandbox: container\n" : ""}---\n`);
+  writeFileSync(p, `---\nname: ${name}\npawCwd: ${folder}\n${sandboxed ? "sandbox: container\n" : ""}---\n`);
 };
 persona("plain", false);
 persona("boxed", true);

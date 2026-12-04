@@ -193,7 +193,7 @@ assert(zombieOut.includes("⚠ 1 stuck inbox(es)"), "footer counts stuck inboxes
 const idx = join(home, ".claude", "sessions");
 mkdirSync(idx, { recursive: true });
 const SID = "deadbeef-1111-2222-3333-444455556666";
-// our own pid is alive and not a mesh agent (no --dangerously-load-development-channels) → foreign
+// our own pid is alive and not a mesh agent (no --channels plugin:cotal@cotal-mesh) → foreign
 writeFileSync(join(idx, "self.json"), JSON.stringify({ sessionId: SID, cwd: home, pid: process.pid }));
 // a long-dead pid for the same session → excluded
 writeFileSync(join(idx, "dead.json"), JSON.stringify({ sessionId: SID, cwd: home, pid: 2147480000 }));
@@ -908,7 +908,7 @@ assert(!inferBusy("idle", true, BUSY_NOW + 5_000, BUSY_NOW), "an mtime in the FU
     mkdirSync(pdir, { recursive: true });
     for (const n of ["ex", "om", "ok", "unlisted"]) {
       mkdirSync(join(home, "seat", n), { recursive: true });
-      writeFileSync(join(pdir, `${n}.md`), `---\nname: ${n}\ncwd: ${join(home, "seat", n)}\n---\n`);
+      writeFileSync(join(pdir, `${n}.md`), `---\nname: ${n}\npawCwd: ${join(home, "seat", n)}\n---\n`);
     }
     const ps = new Map([
       ["ex", { name: "ex", status: "exited", mesh: "offline" }],

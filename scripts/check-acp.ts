@@ -94,7 +94,7 @@ const withHost = (value: string) => {
 };
 ok("host: persona acpHost: /abs overrides", launched(opts(withHost(custom))).command === custom);
 const ts = launched(opts(withHost("ts")));
-ok("host: acpHost: ts = node + the plugin's host.js", ts.command === process.execPath && ts.args?.length === 1 && /cotal-connector-acp\/dist\/host\.js$/.test(ts.args[0]));
+ok("host: acpHost: ts = node + paw's broker guard + the plugin's host.js", ts.command === process.execPath && ts.args?.length === 3 && ts.args[0] === "--import" && /src\/broker-guard-nats\.ts$/.test(ts.args[1]) && /cotal-connector-acp\/dist\/host\.js$/.test(ts.args[2]));
 ok("host: acpHost: relative is refused by the plugin", throws(() => pawAcpConnector.buildLaunch(opts(withHost("cotal-acp-host"))), /absolute path/));
 ok("host: a spawn host option wins over the persona", launched(opts(withHost("ts"), { host: custom })).command === custom);
 rmSync(hostBin);

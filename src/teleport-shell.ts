@@ -17,8 +17,8 @@ import { depsProbeScript, parseDestDeps } from "./teleport-deps.ts";
 import { memoryProbeScript, parseDestMemory } from "./teleport-memory.ts";
 import { HASH_SH, type DestFacts, type DestFolder, type Manifest, type RepoInfo, type Transport, type What, transportLabel } from "./teleport-plan.ts";
 
-/** The oldest target paw this one can drive: 2 = the agents folder and `__teleport rewrite-cwd`. */
-export const TELEPORT_MIN_PROTOCOL = 2;
+/** The oldest target paw this one can drive: 3 = persona `pawCwd:` (2 added the agents folder and `__teleport rewrite-cwd`). */
+export const TELEPORT_MIN_PROTOCOL = 3;
 
 export interface Side {
   label: string;
@@ -219,7 +219,7 @@ if [ -n "$REPO" ]; then
   for f in "$PH"/spaces/*/personas/*.md; do
     [ -f "$f" ] || continue
     grep -q '^teleported:' "$f" && continue
-    c=$(sed -n 's/^cwd: //p' "$f" | head -n 1)
+    c=$(sed -n 's/^pawCwd: //p' "$f" | head -n 1)
     [ -n "$c" ] && out agentcwd "$(basename "$(dirname "$(dirname "$f")")")/$(basename "$f" .md)	$c"
   done
 fi

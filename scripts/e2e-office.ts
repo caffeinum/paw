@@ -103,7 +103,7 @@ try {
       execFileSync("git", ["remote", "add", "origin", `https://github.com/${a.repo}.git`], { cwd: folder });
     }
     setFolderName(space, folder, a.name);
-    writeFileSync(personaFilePath(space, a.name), `---\nname: ${a.name}\ncwd: ${folder}\nemoji: ${a.emoji}\nhue: ${a.hue}\n---\nstub\n`);
+    writeFileSync(personaFilePath(space, a.name), `---\nname: ${a.name}\npawCwd: ${folder}\nemoji: ${a.emoji}\nhue: ${a.hue}\n---\nstub\n`);
   }
 
   await ensure({ needMesh: true, needManager: true, space });

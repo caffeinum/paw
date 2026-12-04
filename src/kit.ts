@@ -123,7 +123,7 @@ const ENV_ALLOW = [
 /** `kit run` flags paw sets itself on every launch, and the record that owns each. The same flag in
  *  `kitArgs:` would fight paw's copy (Go's flag package: the last one wins), so it is refused. */
 const PAW_OWNED_KIT_FLAGS: Record<string, string> = {
-  cwd: "the manager runs kit in the persona's `cwd:`",
+  cwd: "the manager runs kit in the persona's `pawCwd:`",
   name: "the agent's name",
   space: "the agent's space",
   server: "the space's mesh server",

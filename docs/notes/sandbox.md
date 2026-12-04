@@ -41,7 +41,7 @@ processes):
 
 | host | in the VM | mode | why |
 |---|---|---|---|
-| the agent's folder (persona `cwd:`) | same path | rw | the only host folder it can change |
+| the agent's folder (persona `pawCwd:`) | same path | rw | the only host folder it can change |
 | `$PAW_HOME/containers/<n>` (0700, created on first launch) | `/root` (= `HOME`) | rw | the agent's persistent home: `~/.env`, dotfiles, CLI installs, tools' config — see [Private home](#private-home) |
 | `$PAW_HOME/spaces/<s>/sandbox/<n>/claude` | `/paw/claude` (= `CLAUDE_CONFIG_DIR`) | rw | transcripts, `.claude.json`, settings survive every container restart; seeded with onboarding done, the folder trusted, bypass consent |
 | `…/sandbox/<n>/seat/` (per-launch copies of the persona and any `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE`, plus paw's `bashenv.sh`) | `/paw/seat` | ro | single files are COPIED: their own dirs hold other agents' personas / a CA's key |
@@ -169,7 +169,7 @@ fail to start. Verified (claude 2.1.304, throwaway VM): without the flag, a `--m
   (`ensureAgentSpawned`) and in the manager's `buildLaunch`;
 - a harness that can't run in the VM: `agent: acp|hermes|codex|opencode|…` (it would silently run unsandboxed). claude
   and kit run inside it ([kit in the VM](#kit-in-the-vm)). Also `headless: true` (needs the hub's host socket), no
-  persona `cwd:`, `--fg`;
+  persona `pawCwd:`, `--fg`;
 - a swap that couldn't launch: `paw restart <sandboxed> --agent kit|claude` checks the TARGET harness against all of
   the above, the host side (image, `container`, the Claude token or the linux kit + provider login) and the manager's
   `sandbox-kit` feature BEFORE it writes the persona ([below](#swapping-a-sandboxed-agent));

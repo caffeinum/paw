@@ -56,7 +56,7 @@ const REAL_TRUST = `────────────────────
 const t = classifyStartupScreen(REAL_TRUST);
 ok("real trust dialog recognised", t.kind === "trust", JSON.stringify(t));
 ok("trust dialog with the cursor on Yes recognised", classifyStartupScreen(" ❯ 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm").kind === "trust");
-ok("dev-channels gate recognised", classifyStartupScreen("WARNING: Loading development channels\nEnter to confirm").kind === "dev-channels");
+ok("the old dev-channels gate is just an unrecognised prompt now (no plugin seat shows it)", classifyStartupScreen("WARNING: Loading development channels\nEnter to confirm").kind === "other");
 const idle = classifyStartupScreen("╭───╮\n│ > │\n╰───╯\n ⏵⏵ bypass permissions on");
 ok("an idle claude is 'ready'", idle.kind === "ready");
 // The screen behind the 2026-10-05 noise ("unrecognised prompt … bypass permissions on"): claude's idle
@@ -148,24 +148,10 @@ async function boot(name: string, opts: { poll: () => void; mode?: string; delay
   // paw key landing first races it. Poll on the dialog for a while and prove nothing was pressed.
   for (let i = 0; i < 6; i++, await sleep(500)) w.poll();
   ok("AFTER: paw sends nothing at the trust dialog", state() === "trust", state());
-  // Then cotal's own watch — what the tmux runtime runs, with the prompts the REAL claude connector
-  // declares for a managed seat — answers the dialog and the gate, with paw still polling beside it.
-  const { confirmWatch } = await import("@cotal-ai/core");
-  const { claudeConnector } = await import("@cotal-ai/connector-claude-code");
-  const spec = claudeConnector.buildLaunch({ space, workspaceRoot: root, name: "after2", cwd: folder });
-  ok("AFTER: the connector declares the trust replies for a managed seat", !!spec.confirm && (spec.confirmBefore?.length ?? 0) > 0, JSON.stringify(spec.confirmBefore));
-  let failed: string | undefined;
-  const target = `cotal-${space}:after2`;
-  confirmWatch(spec.confirm!, spec.confirmBefore)({
-    read: () => tmux("capture-pane", "-p", "-t", target).stdout,
-    enter: () => void tmux("send-keys", "-t", target, "Enter"),
-    down: () => void tmux("send-keys", "-t", target, "Down"),
-    fail: (m: string) => void (failed = m),
-  });
-  for (let t0 = Date.now(); Date.now() - t0 < 8000 && state() !== "ready" && state() !== "exited" && !failed; await sleep(250)) w.poll();
-  ok("AFTER: cotal's watch answers trust + gate beside paw's poll — claude boots", state() === "ready" && !failed, failed ?? state());
+  // A plugin-channel launch carries no trust replies (src/connector.ts): nothing answers this dialog any more.
+  ok("AFTER: still at the dialog — nobody types at it", state() === "trust", state());
   ok("AFTER: the erased trust entry was re-written", isFolderTrusted(folder));
-  ok("AFTER: the log names the erased entry and the dialog, as cotal's to answer", logs.some((l) => /lost the trust entry/.test(l)) && logs.some((l) => /cotal's runtime answers it/.test(l)), logs.join(" | "));
+  ok("AFTER: the log names the erased entry and the unanswered dialog", logs.some((l) => /lost the trust entry/.test(l)) && logs.some((l) => /nothing answers it/.test(l)), logs.join(" | "));
 }
 
 // PTY: nothing can type, but a claude that reads ~/.claude.json after the re-write never sees the dialog

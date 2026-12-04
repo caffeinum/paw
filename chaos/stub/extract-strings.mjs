@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Image-build step: read the startup-screen strings the PINNED claude connector's confirm gate waits for,
-// straight out of its dist, so the fake `claude` prints exactly what the shipped runtime expects.
+// Image-build step: read the startup-screen strings the PINNED claude connector's startup watch waits for (ready texts,
+// blockers), straight out of its dist, so the fake `claude` prints exactly what the shipped runtime expects. The
+// confirm text is paw's (the plugin channel notice), printed from --channels.
 // Fails the build when a string can't be found (the connector changed shape: revisit the stub).
 //   node extract-strings.mjs <path to @cotal-ai/connector-claude-code> <out.json>
 import { readFileSync, writeFileSync } from "node:fs";
@@ -16,7 +17,6 @@ const one = (re, what) => {
   if (!m) throw new Error(`extract-strings: no ${what} in ${pkg.name}@${pkg.version} dist/index.js — the stub is out of date`);
   return JSON.parse(`"${m[1]}"`);
 };
-const confirm = one(/confirm:\s*"((?:[^"\\]|\\.)*)"/, "confirm gate text");
 const readyBlock = one(/CLAUDE_READY_TEXTS\s*=\s*Object\.freeze\(\[\s*"((?:[^"\\]|\\.)*)"/, "ready text");
 const readyAll = /CLAUDE_READY_TEXTS\s*=\s*Object\.freeze\(\[([^\]]*)\]/.exec(src);
 const ready = readyAll ? [...readyAll[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)) : [readyBlock];
@@ -26,5 +26,5 @@ const blockers = [...blockersBlock[1].matchAll(/prompt:\s*"((?:[^"\\]|\\.)*)"/g)
 if (!blockers.length) throw new Error("extract-strings: CLAUDE_STARTUP_BLOCKERS holds no prompt — the stub is out of date");
 if (!ready.length) throw new Error("extract-strings: CLAUDE_READY_TEXTS is empty — the stub is out of date");
 
-writeFileSync(out, JSON.stringify({ connector: `${pkg.name}@${pkg.version}`, confirm, ready, blockers }, null, 2) + "\n");
-console.log(`extract-strings: ${pkg.name}@${pkg.version} → confirm=${JSON.stringify(confirm)} ready=${JSON.stringify(ready)} blockers=${blockers.length}`);
+writeFileSync(out, JSON.stringify({ connector: `${pkg.name}@${pkg.version}`, ready, blockers }, null, 2) + "\n");
+console.log(`extract-strings: ${pkg.name}@${pkg.version} → ready=${JSON.stringify(ready)} blockers=${blockers.length}`);

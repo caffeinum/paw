@@ -13,6 +13,7 @@
  *
  * Leaf module (pure + node env parsing) so check:dm tests the decision without a mesh.
  */
+import { backoffMs } from "./broker-guard.ts";
 import type { Ledger } from "./peer-ledger.ts";
 
 /** Default budget for the connect + presence wait. Covers a broker redeploy's usual gap. */
@@ -41,7 +42,8 @@ export function dmDeadline(budgetMs: number, now = Date.now()): number {
 
 /**
  * Run `fn`; while it throws a `retryable` error and the deadline hasn't passed, say `onWait` once and
- * retry every `stepMs`. Past the deadline → `expired(lastError)`. A non-retryable error throws as is.
+ * retry after `stepMs`, else after a jittered exponential backoff (src/broker-guard.ts backoffMs). Past the
+ * deadline → `expired(lastError)`. A non-retryable error throws as is.
  */
 export async function retryUntil<T>(
   fn: () => Promise<T>,
@@ -50,7 +52,7 @@ export async function retryUntil<T>(
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   let said = false;
-  for (;;) {
+  for (let attempt = 1; ; attempt++) {
     try {
       return await fn();
     } catch (e) {
@@ -60,7 +62,7 @@ export async function retryUntil<T>(
       if (rest <= 0) throw o.expired(err);
       if (!said) o.onWait();
       said = true;
-      await sleep(Math.min(o.stepMs ?? 1000, rest));
+      await sleep(Math.min(o.stepMs ?? backoffMs(attempt), rest));
     }
   }
 }

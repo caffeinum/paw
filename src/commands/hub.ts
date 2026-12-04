@@ -13,7 +13,7 @@
  * never stops one. `PAW_COTAL_HUB=1|0` stays a transient override for one process tree.
  */
 import { registry, type Command } from "@cotal-ai/core";
-import { ensure, formatHubLine, hubShimProcs, hubState, resolveSpace, stopHub } from "../lifecycle.ts";
+import { formatHubLine, hubShimProcs, hubState, resolveSpace, stopHub } from "../lifecycle.ts";
 import { hubModeFile, writeHubMode } from "../hub/paths.ts";
 
 function parse(argv: string[]): { mode?: "on" | "off"; space?: string } {
@@ -35,10 +35,9 @@ async function hub(argv: string[]): Promise<void> {
   if (process.env.PAW_COTAL_HUB?.trim() && mode)
     console.error(`paw: note — PAW_COTAL_HUB=${process.env.PAW_COTAL_HUB} overrides the sticky mode in THIS shell's processes`);
   if (mode === "on") {
-    writeHubMode(space, "on");
-    await ensure({ needMesh: true, space }); // starts the hub under the space lock (the mode is on now)
-    console.log(`cotal hub ON for space ${space} (sticky). New agents use it; running ones switch at their next restart (\`paw restart <name>\`, or \`paw restart\` for all).`);
-  } else if (mode === "off") {
+    throw new Error(`paw hub on: refused — every claude seat runs on the cotal plugin channel, whose seat (claude's own plugin:cotal:cotal) the hub can't serve. Hub mode stays off.`);
+  }
+  if (mode === "off") {
     writeHubMode(space, "off");
     const shims = hubShimProcs(space).length;
     if (shims > 0)

@@ -27,6 +27,7 @@ delete process.env.PAW_PERSONALITY;
 
 const P = await import("../src/personality.ts");
 const { setPersonaKeys, ensurePersonaFile, personaFilePath, folderToName } = await import("../src/addressing.ts");
+await (await import("./fixtures/cotal-plugin.ts")).fakeCotalPlugin();
 const { meshBrief, pawConnector } = await import("../src/connector.ts");
 const { kitBrief, readKitPersona } = await import("../src/kit.ts");
 const { loadAgentFile } = await import("@cotal-ai/core");
@@ -110,7 +111,7 @@ const space = "pers";
 {
   const name = "rt";
   const file = personaFilePath(space, name);
-  writeFileSync(file, `---\nname: rt\ncwd: /tmp\nresume: 0000\nsubscribe: [general]\n---\nHand body line.\n`);
+  writeFileSync(file, `---\nname: rt\npawCwd: /tmp\nresume: 0000\nsubscribe: [general]\n---\nHand body line.\n`);
   const vibe = `calm tabby: says "hi" #1, then 'status'; numbers first`;
   const p = { ...P.drawPersonality("rt", "general"), vibe };
   setPersonaKeys(space, name, P.personalityKeys(p));
@@ -118,7 +119,7 @@ const space = "pers";
   ok("round-trip: vibe with `: `, ` #`, quotes survives paw's writer", back.kind === "set" && back.vibe === vibe, JSON.stringify(back));
   ok("round-trip: emoji, hue, seed", back.kind === "set" && back.emoji === p.emoji && back.hue === p.hue && back.seed === "rt");
   const raw = readFileSync(file, "utf8");
-  ok("round-trip: body and other keys untouched", raw.endsWith("---\nHand body line.\n") && /resume: 0000/.test(raw) && /cwd: \/tmp/.test(raw));
+  ok("round-trip: body and other keys untouched", raw.endsWith("---\nHand body line.\n") && /resume: 0000/.test(raw) && /pawCwd: \/tmp/.test(raw));
   const def = loadAgentFile(file);
   ok("cotal's YAML loader reads the same vibe into card meta", def.meta?.vibe === vibe, String(def.meta?.vibe));
   ok("cotal meta carries emoji + hue (broadcast in presence)", def.meta?.emoji === p.emoji && String(def.meta?.hue) === String(p.hue));
@@ -158,11 +159,11 @@ const space = "pers";
   ensurePersonaFile(space, name);
   ok("a born persona is never re-drawn by a later spawn", P.readPersonality(file).kind === "unset");
 
-  setPersonaKeys(space, "twin", { cwd: "/tmp/twin", ...P.NO_PERSONALITY_KEYS });
+  setPersonaKeys(space, "twin", { pawCwd: "/tmp/twin", ...P.NO_PERSONALITY_KEYS });
   ensurePersonaFile(space, "twin");
   ok("birth keeps personality: none", P.readPersonality(personaFilePath(space, "twin")).kind === "none");
 
-  setPersonaKeys(space, "lit", { cwd: "/tmp/lit", ...P.personalityFor(P.parsePersonalityArg("dreamy studio cat; short and visual"), "lit", "/tmp/lit") });
+  setPersonaKeys(space, "lit", { pawCwd: "/tmp/lit", ...P.personalityFor(P.parsePersonalityArg("dreamy studio cat; short and visual"), "lit", "/tmp/lit") });
   ensurePersonaFile(space, "lit");
   const lit = P.readPersonality(personaFilePath(space, "lit"));
   ok("birth keeps an operator-written vibe", lit.kind === "set" && lit.vibe === "dreamy studio cat; short and visual");
@@ -222,7 +223,7 @@ const space = "pers";
 // ── paw persona: reroll / none / backfill ──────────────────────────────────────────────────────────
 {
   const s2 = "pers2";
-  const mk = (name: string, fm: string, body: string) => writeFileSync(personaFilePath(s2, name), `---\nname: ${name}\ncwd: /tmp/${name}\n${fm}---\n${body}`);
+  const mk = (name: string, fm: string, body: string) => writeFileSync(personaFilePath(s2, name), `---\nname: ${name}\npawCwd: /tmp/${name}\n${fm}---\n${body}`);
   mk("plain", "", `You are the paw agent for the "plain" folder — a peer on the cotal mesh, acting unattended on this repository.\n`);
   mk("twin", "", "You are aleks. Write in lowercase, short.\n");
   mk("opted", "personality: none\n", `You are the paw agent for the "opted" folder.\n`);

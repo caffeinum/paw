@@ -36,6 +36,7 @@ import {
   ensure,
   finishDetachedRestart,
   managerProcs,
+  pawHomeDir,
   readRuntimePreference,
   resolveSpace,
   restartLogPath,
@@ -53,6 +54,7 @@ import { pawServer } from "../server.ts";
 import { applySwap, readSwapPersona, SWAP_AGENTS, type SwapRequest } from "../swap.ts";
 import { assertManagerFeature, KIT_ARGS_FEATURE, KIT_DEFAULTS_FEATURE, runningManagerRoot } from "../manager-features.ts";
 import { planRestart, releaseManagerFingerprint, type RestartFacts } from "../manager-fingerprint.ts";
+import { heldMessage, restartHolders } from "../persona-cwd-gate.ts";
 import { daemonRoot, releaseIdOfRoot } from "../release.ts";
 import { resolveStopName } from "./stop.ts";
 import { resolveSeatCap } from "../seat-cap.ts";
@@ -339,6 +341,10 @@ async function restart(argv: string[]): Promise<void> {
     return;
   }
   if (!full) console.log(c.dim(`  restarting the manager — ${plan.why}`));
+  // The bounce moves this space's personas to `pawCwd:` once its own old manager + mailbox are down; a
+  // machine-wide daemon from an older paw (`paw web`) would still read them, so refuse before stopping anything.
+  const held = restartHolders(pawHomeDir(), space);
+  if (held) throw new Error(heldMessage([held]));
 
   const detachedChild = process.env.PAW_WAKE_AGENT !== undefined; // set only on the detached child we spawn
   const selfAgent = detachedChild ? undefined : agentSelfName(space);

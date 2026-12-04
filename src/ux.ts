@@ -70,10 +70,17 @@ export function secsText(ms: number): string {
   return m < 120 ? `${m}m` : `${Math.round(m / 60)}h`;
 }
 
-/** The four presence words every surface uses for an agent: online · working · waiting · offline. */
-export function presenceWord(status: string): "online" | "working" | "waiting" | "offline" {
+/** Is a presence status a live seat? `offline` and cotal 0.192's `asleep` (a manager-held sleeping seat)
+ *  both answer nothing until something starts or wakes them — upstream's own `live` test. */
+export function presenceIsLive(status: string): boolean {
+  return status !== "offline" && status !== "asleep";
+}
+
+/** The presence words every surface uses for an agent: online · working · waiting · asleep · offline. */
+export function presenceWord(status: string): "online" | "working" | "waiting" | "asleep" | "offline" {
   if (status === "working" || status === "busy") return "working";
   if (status === "waiting") return "waiting";
+  if (status === "asleep") return "asleep";
   if (status === "offline") return "offline";
   return "online";
 }

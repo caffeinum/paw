@@ -39,7 +39,7 @@ if (process.argv[2] === "--register") {
   const { setFolderName, ensurePersonaFile, setPersonaKeys } = await import("../src/addressing.ts");
   setFolderName(space!, dir!, name!);
   ensurePersonaFile(space!, name!, { kind: "folder" });
-  setPersonaKeys(space!, name!, { cwd: dir, sandbox: "container", sandboxMemory: "1G" });
+  setPersonaKeys(space!, name!, { pawCwd: dir, sandbox: "container", sandboxMemory: "1G" });
   process.exit(0);
 }
 

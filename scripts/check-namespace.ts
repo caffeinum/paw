@@ -143,11 +143,11 @@ for (const s of ["paw", "team2027"]) writeFileSync(sp(s, "registry.v2"), "x\n");
 writeFileSync(sp("team2027", "remote-mesh.json"), JSON.stringify({ space: "team2027", server: "tls://2027-cotal.fly.dev:4222", root: join(home, "remote", "team2027"), human: "aleks-macbook", ts: "2026-10-19T00:00:00Z" }));
 const marker = sp("team2027", "personas", "tracepaper.md");
 const markerText = (pin: string) =>
-  `---\nname: tracepaper\nagent: kit\nprovider: grok\nstorage: claude\ncwd: ${folder}\nresume: ${pin}\nteleported: ssh:mini\nteleportedAt: 2026-10-23T17:04:15Z\nteleportedWhat: session,repo,memory,claude-md\n---\nYou are the paw agent for the "paper-mcp" folder.\n`;
+  `---\nname: tracepaper\nagent: kit\nprovider: grok\nstorage: claude\npawCwd: ${folder}\nresume: ${pin}\nteleported: ssh:mini\nteleportedAt: 2026-10-23T17:04:15Z\nteleportedWhat: session,repo,memory,claude-md\n---\nYou are the paw agent for the "paper-mcp" folder.\n`;
 writeFileSync(marker, markerText("975b994a-8f06-4151-90bc-658a84001619"));
-writeFileSync(sp("paw", "personas", "tracepaper-fx.md"), `---\nname: tracepaper-fx\ncwd: ${join(home, "Github", "caffeinum", "paper-mcp")}\npaw-extra: "true"\nagent: acp\n---\n`);
+writeFileSync(sp("paw", "personas", "tracepaper-fx.md"), `---\nname: tracepaper-fx\npawCwd: ${join(home, "Github", "caffeinum", "paper-mcp")}\npaw-extra: "true"\nagent: acp\n---\n`);
 mkdirSync(sp("paw", "moved-to-team2027"), { recursive: true });
-writeFileSync(sp("paw", "moved-to-team2027", "tracepaper.md"), `---\nname: tracepaper\ncwd: ${join(home, "Github", "caffeinum", "paper-mcp")}\nresume: 975b994a-8f06-4151-90bc-658a84001619\n---\n`);
+writeFileSync(sp("paw", "moved-to-team2027", "tracepaper.md"), `---\nname: tracepaper\npawCwd: ${join(home, "Github", "caffeinum", "paper-mcp")}\nresume: 975b994a-8f06-4151-90bc-658a84001619\n---\n`);
 writeFileSync(sp("paw", "folders.json"), JSON.stringify({ [join(home, "Github", "caffeinum", "paper-mcp")]: "tracepaper" }));
 writeFileSync(
   sp("team2027", "peers.json"),
@@ -254,7 +254,7 @@ space.noteSpaceChoice({ space: "team2027", how: "env" });
 {
   const f2 = join(home, "Github", "x", "pair");
   mkdirSync(f2, { recursive: true });
-  writeFileSync(sp("team2027", "personas", "pair.md"), `---\nname: pair\ncwd: ${f2}\nteleported: ssh:mini\n---\n`);
+  writeFileSync(sp("team2027", "personas", "pair.md"), `---\nname: pair\npawCwd: ${f2}\nteleported: ssh:mini\n---\n`);
   const r = addressing.setFolderName("team2027", f2, "pair-local");
   assert(r.name === "pair-local" && addressing.agentRecord("team2027", "pair-local")?.extra === true && addressing.lookupFolderName("team2027", f2) === "pair-local", "setFolderName beside a teleported default → an extra that the folder resolves to");
 }
@@ -264,8 +264,8 @@ space.noteSpaceChoice({ space: "team2027", how: "env" });
   mkdirSync(sp("lab", "personas"), { recursive: true });
   const w = join(home, "w");
   mkdirSync(w, { recursive: true });
-  writeFileSync(sp("lab", "personas", "web.md"), `---\nname: web\ncwd: ${w}\n---\n`);
-  writeFileSync(sp("team2027", "personas", "web.md"), `---\nname: web\ncwd: ${w}\nteleported: ssh:mini\n---\n`);
+  writeFileSync(sp("lab", "personas", "web.md"), `---\nname: web\npawCwd: ${w}\n---\n`);
+  writeFileSync(sp("team2027", "personas", "web.md"), `---\nname: web\npawCwd: ${w}\nteleported: ssh:mini\n---\n`);
   space.noteSpaceChoice({ space: "paw", how: "flag" });
   const h = addressing.elsewhereHint("paw", "web");
   assert(h.startsWith(` — it's in "lab": add --space lab`) && h.includes(`"team2027" holds a copy that runs on ssh:mini`), `elsewhereHint: the actionable local space first, the frozen copy second (${h})`);

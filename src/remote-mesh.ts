@@ -28,6 +28,9 @@ export interface RemoteMesh {
   /** The operator's mesh name on this space (`paw mesh add --as` / `paw mesh set --as`). Absent ⇒ the
    *  default `you` (src/names.ts). A shared broker sees every operator's mailbox, so each needs its own. */
   human?: string;
+  /** The Fly app that runs this space's broker (`paw mesh set --fly-app`). Absent ⇒ doctor can't read the broker's
+   *  own creds (`broker.creds` says so); never derived from the server's hostname. */
+  flyApp?: string;
   /** ISO time the record was written. */
   ts: string;
 }
@@ -70,6 +73,12 @@ export function checkHumanName(name: string): string {
   return name;
 }
 
+/** A Fly app name: lowercase letters, digits and '-' (it lands in a `fly ssh` argv). */
+export function checkFlyApp(app: string): string {
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)) throw new Error(`paw: fly app "${app}" must be lowercase letters, digits or '-' (max 63)`);
+  return app;
+}
+
 function parseRecord(space: string, path: string, raw: string): RemoteMesh {
   let v: unknown;
   try {
@@ -90,7 +99,22 @@ function parseRecord(space: string, path: string, raw: string): RemoteMesh {
       throw new Error(`${(e as Error).message} — in ${path}; fix it with \`paw mesh set ${space} --as <name>\``);
     }
   }
-  return { space: r.space, server: r.server, root: r.root, ...(r.human !== undefined ? { human: r.human } : {}), ts: r.ts };
+  if (r.flyApp !== undefined) {
+    if (typeof r.flyApp !== "string") throw new Error(`paw: remote mesh record ${path} has a non-string flyApp`);
+    try {
+      checkFlyApp(r.flyApp);
+    } catch (e) {
+      throw new Error(`${(e as Error).message} — in ${path}; fix it with \`paw mesh set ${space} --fly-app <app>\``);
+    }
+  }
+  return {
+    space: r.space,
+    server: r.server,
+    root: r.root,
+    ...(r.human !== undefined ? { human: r.human } : {}),
+    ...(r.flyApp !== undefined ? { flyApp: r.flyApp } : {}),
+    ts: r.ts,
+  };
 }
 
 /** The space's remote record, or undefined when the space is local. A record that exists but cannot

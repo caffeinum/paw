@@ -9,6 +9,7 @@ import { humanEndpointAuth, stableHumanId } from "../addressing.ts";
 import { resolveSpace } from "../lifecycle.ts";
 import { humanPeer } from "../names.ts";
 import { pawServer } from "../server.ts";
+import { presenceIsLive } from "../ux.ts";
 
 const tty = process.stdout.isTTY === true;
 const wrap = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -18,10 +19,18 @@ const c = { dim: wrap("2"), bold: wrap("1"), yellow: wrap("33"), magenta: wrap("
 const SETTLE_MS = 2000;
 
 function statusBadge(status: PresenceStatus): string {
-  if (status === "working") return c.yellow("● working");
-  if (status === "waiting") return c.magenta("● waiting");
-  if (status === "offline") return c.dim("○ offline");
-  return c.dim("● idle");
+  switch (status) {
+    case "working":
+      return c.yellow("● working");
+    case "waiting":
+      return c.magenta("● waiting");
+    case "asleep":
+      return c.dim("○ asleep");
+    case "offline":
+      return c.dim("○ offline");
+    case "idle":
+      return c.dim("● idle");
+  }
 }
 
 /**
@@ -45,8 +54,8 @@ export function dedupeRoster(peers: readonly Presence[]): Presence[] {
       best.set(p.card.name, p);
       continue;
     }
-    const prevLive = prev.status !== "offline";
-    const live = p.status !== "offline";
+    const prevLive = presenceIsLive(prev.status);
+    const live = presenceIsLive(p.status);
     if ((live && !prevLive) || (live === prevLive && (p.ts ?? 0) > (prev.ts ?? 0))) best.set(p.card.name, p);
   }
   return [...best.values()];

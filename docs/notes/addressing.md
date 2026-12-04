@@ -377,7 +377,7 @@ the full bound — that one is the broker, not paw.
   rewritten (it is one space's list) — the plan notes it when it names the agent.
 - **Refuses** (`moveBlockers`, each with its fix): unknown/same target space, the name taken in the target
   (any persona there — `--as`), the target's DEFAULT agent for the same folder (two defaults would make
-  the folder ambiguous; an extra may join), an existing target path, an orphan persona (no `cwd:`), a
+  the folder ambiguous; an extra may join), an existing target path, an orphan persona (no `pawCwd:`), a
   `teleported:` marker, a foreground `paw claude`, a sleeping/waking agent, a two-writer conflict (any
   process on its session that is not its own managed seat in the source), a live seat the manager here
   doesn't own, the new name already present on a REMOTE target's mesh, and — without `--yes` — a running
@@ -403,7 +403,7 @@ the full bound — that one is the broker, not paw.
   re-point); old gone + new there → the operator already moved it: re-point only. Both or neither present,
   the same folder, or a folder inside itself → refused. The new folder is `~`-expanded, resolved against the
   cwd and real-pathed as far as it exists.
-- **What follows:** the persona's `cwd:` (only that line; other persona lines that still name the old path —
+- **What follows:** the persona's `pawCwd:` (only that line; other persona lines that still name the old path —
   `claudeArgs --add-dir`, `acpCommand` — are listed, not rewritten); legacy `folders.json`/`agents.json`
   entries in every local space (read only before `registry.v2`, kept true anyway); the session chain
   (teleport's `sessionChain`: continued-in predecessors + successors, `<id>.jsonl` + the `<id>/` sidecar —
@@ -419,7 +419,7 @@ the full bound — that one is the broker, not paw.
   `transcriptPath`/`transcriptPaths` now return the NEWEST copy within a root (was readdir order), so paw's
   readers follow the copy the agent appends to. Verified live (claude 2.1.312, 2026-10-28): `--resume <id>` from the new
   folder appends to the new dir's copy, stamped with the new cwd; the original does not grow.
-- **Other agents** whose `cwd:` is the old folder or under it, in ANY local space, are listed and refused;
+- **Other agents** whose `pawCwd:` is the old folder or under it, in ANY local space, are listed and refused;
   `--all` takes them along (each keeps its place inside the folder). Session strangers (two writers), an
   unmanaged seat, a teleported/foreground/sleeping agent refuse as in `paw move`; a running agent whose
   transcript was written < 10 min ago needs `--yes`.
@@ -505,7 +505,7 @@ the full bound — that one is the broker, not paw.
   claude`; sandbox reaped) → wait ≤30s for its session to be let go → under the registry lock the persona MOVES to
   `spaces/<s>/personas/archived/<name>.<stamp>.md` beside `<name>.<stamp>.json` (at, by, folder, extra, harness,
   session, transcript path, stopped, worktree verdict, what came off the revival paths). The persona IS the
-  registration (its `cwd:` is the folder mapping), so this alone unregisters it; every personas-dir reader lists
+  registration (its `pawCwd:` is the folder mapping), so this alone unregisters it; every personas-dir reader lists
   top-level `*.md` only. The transcript is never touched.
 - **Nothing brings it back by itself** (each proven in `check:archive`):
   - `live.json` — the name is dropped (`dropFromLiveRecord`); the keeper only re-records names with a persona.

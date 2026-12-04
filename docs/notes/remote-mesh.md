@@ -164,6 +164,14 @@ A shared broker sees every operator's mailbox, and they were all `you` (team2027
   (web village/pending, dialog, feed `from`) stay `"you"` — perspective, not identity.
 - `paw mesh ls` prints `as <name>`; `--force` re-add keeps an earlier `human` unless `--as` replaces it.
 
+## The broker's Fly app
+
+    paw mesh set team2027 --fly-app 2027-cotal    # also `paw mesh add … --fly-app`; `--force` keeps a recorded one
+
+The record's optional `flyApp` names the Fly app running the space's broker, so `paw doctor` can read the broker's
+OWN daemon creds there (`broker.creds`: `cotal doctor auth --json` over `fly ssh`). Never derived from the server's
+hostname. Without it doctor says so (⚠ + the command). → [cotal-dependency.md#broker-cred-renewal](cotal-dependency.md#broker-cred-renewal)
+
 ## Attach
 
 `paw attach <agent> --space <remote>` (= `paw attach <agent>#<remote>`) works for pty agents, including

@@ -161,9 +161,10 @@ export const COTAL_TOOLS_NOTICE_BRIEF: readonly string[] = [
     // sessions came from the open `paw` space, where cotal offers cotal_spawn/run/persona/personas; on
     // the authed team2027 mesh those four are gated by capability, so on the new process's first turn
     // Claude Code said "45 deferred tools are no longer available (MCP server disconnected):
-    // mcp__cotal__* (4), …" — and the agents read the glob as ALL their cotal tools.
+    // mcp__cotal__* (4), …" — and the agents read the glob as ALL their cotal tools. A plugin-channel seat's glob
+    // is mcp__plugin_cotal_cotal__*.
     `A CLAUDE CODE NOTICE THAT MISLEADS: after a resume, a compaction or a move to another machine or`,
-    `space, a system reminder may say some mcp__cotal__* tools are "no longer available (MCP server`,
+    `space, a system reminder may say some mcp__plugin_cotal_cotal__* tools are "no longer available (MCP server`,
     `disconnected)". That means only THOSE tools left your tool list — cotal_spawn, cotal_run,`,
     `cotal_persona and cotal_personas are granted per capability, so a session moved onto an authed`,
     `mesh loses them. Your cotal connection is fine and cotal_dm, cotal_inbox and cotal_roster still`,

@@ -48,17 +48,24 @@ import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, rel
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
-import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath } from "./session.ts";
+import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath, unlessRefused } from "./session.ts";
 import { checkSignerRoot } from "./signer-root.ts";
 import { listSleeping, scanRecords } from "./sleep-state.ts";
 import { DEFAULT_SPACE } from "./space.ts";
 import { ORIGIN, readTeleported } from "./teleport-plan.ts";
+import { legacyCwdFiles, migratePersonaCwdText, spaceDirs, spacePersonaFiles } from "./persona-cwd.ts";
+import { channelFindings, channelRefusal } from "./persona-channels.ts";
+import { blockersOf, endCommand, legacyCwdDaemon } from "./persona-cwd-gate.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
+import { claudeDirs } from "./claude-dirs.ts";
+import { PIN_COMMAND, channelPolicyProblem, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
+import type { IssuedStore } from "./issued-stores.ts";
+import type { BrokerAuth, BrokerLeases } from "./broker-creds.ts";
 import type { ProblemsReport } from "./problems.ts";
 
 // ---- the row model ---------------------------------------------------------------------------------
@@ -122,6 +129,12 @@ export interface DoctorNet {
   /** The manager's ps: the agents it lists. Throws on any refusal. */
   managerPs(space: string, server: string): Promise<string[]>;
   presence(space: string, server: string, ms: number): Promise<PresenceHealth>;
+  /** Both issued-authority streams' retention (src/issued-stores.ts). Throws on any read failure. */
+  issuedStores(space: string, server: string): Promise<IssuedStore[]>;
+  /** A remote broker's renewal + delivery lease rows (src/broker-creds.ts). Throws on any read failure. */
+  brokerLeases(space: string, server: string): Promise<BrokerLeases>;
+  /** The broker box's own `cotal doctor auth --json`, over `fly ssh`. Throws on any read failure. */
+  brokerAuth(flyApp: string, space: string): Promise<BrokerAuth>;
   sweep(space: string): Promise<{ retired: string[]; skipped: string[] }>;
   /** The problems view's read of one space (src/problems.ts collectProblems) — the `agents` row. */
   problems(space: string): Promise<ProblemsReport>;
@@ -267,6 +280,18 @@ export function realNet(): DoctorNet {
     async presence(space, server, ms) {
       const { probePresenceWrites } = await import("./presence-health.ts");
       return probePresenceWrites(space, server, undefined, ms);
+    },
+    async issuedStores(space, server) {
+      const { readIssuedStores } = await import("./issued-stores.ts");
+      return readIssuedStores(space, server);
+    },
+    async brokerLeases(space, server) {
+      const { readBrokerLeases } = await import("./broker-creds.ts");
+      return readBrokerLeases(space, server);
+    },
+    async brokerAuth(flyApp, space) {
+      const { readFlyDoctorAuth } = await import("./broker-creds.ts");
+      return readFlyDoctorAuth(flyApp, space);
     },
     async sweep(space) {
       const { sweepOrphanInboxes } = await import("./human-inbox.ts");
@@ -507,7 +532,7 @@ function locksRow(ctx: DoctorCtx, id: string, space: string | undefined, files: 
 
 export function checkMachineLocks(ctx: DoctorCtx): Row[] {
   const tilde = tildeOf(ctx.home);
-  const files = [join(ctx.home, ".claude.json.paw-lock"), `${claudeUserSettingsPath()}.paw-lock`].map((path) => ({ label: tilde(path), path, staleMs: LOCK_STALE.other }));
+  const files = [`${claudeDirs(ctx.env, ctx.home).userJson}.paw-lock`, `${claudeUserSettingsPath()}.paw-lock`].map((path) => ({ label: tilde(path), path, staleMs: LOCK_STALE.other }));
   const row = locksRow(ctx, "locks", undefined, files);
   if (row?.status === "warn") {
     const what = row.items!.filter((i) => !/ live /.test(i)).length;
@@ -1124,6 +1149,26 @@ export function checkWorktrees(ctx: DoctorCtx): Row[] {
   return rows;
 }
 
+/** The cotal plugin every claude seat joins through (src/cotal-plugin.ts): the exact cotal release paw's connector is,
+ *  pinned, nothing of it at user scope, and allowed by the organization's channel policy. Every launch refuses the same. */
+export function checkCotalPlugin(ctx: DoctorCtx): Row[] {
+  const dirs = claudeDirs(ctx.env, ctx.home);
+  const { problems, state } = cotalPluginProblems(dirs);
+  const policy = channelPolicyProblem(dirs);
+  const all = [...problems, ...(policy ? [policy] : [])];
+  if (all.length) {
+    const seats = claudeSeatPersonas([...spaceDirs(ctx.pawHome).values()]).length;
+    const status = seats ? "fail" : "warn";
+    const who = seats ? `${seats} claude ${plural(seats, "persona", "personas")} here refuse` : "no persona here is a claude seat, but a claude spawn refuses";
+    const pin = all.some((p) => p.includes(PIN_COMMAND)) ? { command: `${PIN_COMMAND}  (user-scope marketplace declaration + clone; enables nothing, touches no agent)` } : {};
+    return [{ id: "cotal.plugin", status, fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — ${who}: ${all[0]}`, items: all, ...pin }];
+  }
+  const rows: Row[] = [{ id: "cotal.plugin", status: "ok", fact: `cotal plugin ${state!.version} at ${state!.sha.slice(0, 12)} (pinned), allowed by the organization's channel policy` }];
+  if (state!.strayCache.length)
+    rows.push({ id: "cotal.plugin", status: "warn", fact: `claude caches other cotal plugin copies (${state!.strayCache.map(tildeOf(ctx.home)).join(", ")}) — residue of a \`cotal setup\`/\`up\``, command: `rm -rf ${state!.strayCache.join(" ")}` });
+  return rows;
+}
+
 export async function machineChecks(ctx: DoctorCtx): Promise<Row[]> {
   const sync: Array<[string, (c: DoctorCtx) => Row[] | Promise<Row[]>]> = [
     ["disk", checkDisk],
@@ -1150,6 +1195,7 @@ export async function machineChecks(ctx: DoctorCtx): Promise<Row[]> {
     ["container.apiserver", checkContainerApiserver],
     ["container.token", checkContainerToken],
     ["worktrees", checkWorktrees],
+    ["cotal.plugin", checkCotalPlugin],
   ];
   const out = await Promise.all(sync.map(([id, f]) => guard(id, undefined, () => f(ctx))));
   return out.flat();
@@ -1445,6 +1491,64 @@ export async function checkPresence(ctx: DoctorCtx, s: string): Promise<Row[]> {
   return [{ id: "presence", space: s, status: "warn", fact: `presence probe: ${reasonOf(h.message)}` }];
 }
 
+/** cotal 0.111+ managers refuse issued stores from before bounded retention: a restart would leave the space with none. */
+export async function checkIssuedStores(ctx: DoctorCtx, s: string): Promise<Row[]> {
+  if (ctx.offline) return [];
+  const { server, remote } = spaceServer(s);
+  const b = await brokerAnswer(ctx, s, server, !!remote);
+  if (!b.ok) return [];
+  let r;
+  try {
+    r = await capped(ctx.net.issuedStores(s, server), ctx.capMs);
+  } catch (e) {
+    return [{ id: "issued-stores", space: s, status: "fail", fact: `issued stores unreadable — a manager start refuses until they read: ${strip((e as Error).message)}` }];
+  }
+  if (!r.done) return [{ id: "issued-stores", space: s, status: "fail", fact: `issued stores unreadable (no answer in ${capWord(ctx.capMs)}) — a manager start refuses until they read` }];
+  const stale = r.value.filter((x) => x.state === "before-retention").map((x) => x.stream);
+  if (stale.length) {
+    const { issuedStoreRefusal } = await import("./issued-stores.ts");
+    const msg = issuedStoreRefusal(s, stale);
+    return [{ id: "issued-stores", space: s, status: "fail", fact: strip(msg), items: whole(msg) }];
+  }
+  const absent = r.value.filter((x) => x.state === "absent").length;
+  return [{ id: "issued-stores", space: s, status: "ok", fact: absent === 2 ? "no issued stores yet (a manager creates them bounded)" : "issued stores have bounded retention" }];
+}
+
+/** A remote broker's renewal lease and delivery daemon, read off the mesh KV. */
+export async function checkBrokerRenewal(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
+  if (ctx.offline) return [];
+  const b = await brokerAnswer(ctx, s, rec.server, true);
+  if (!b.ok) return [];
+  let r;
+  try {
+    r = await capped(ctx.net.brokerLeases(s, rec.server), ctx.capMs);
+  } catch (e) {
+    return [{ id: "broker.renewal", space: s, status: "fail", fact: `the broker's lease rows are unreadable: ${strip((e as Error).message)}` }];
+  }
+  if (!r.done) return [{ id: "broker.renewal", space: s, status: "fail", fact: `the broker's lease rows are unreadable (no answer in ${capWord(ctx.capMs)})` }];
+  const { judgeLeases } = await import("./broker-creds.ts");
+  return [{ id: "broker.renewal", space: s, ...judgeLeases(s, ctx.now, r.value, rec.flyApp !== undefined) }];
+}
+
+/** A remote broker's own daemon creds: last re-sign and remaining life, read on the box over `fly ssh`. */
+export async function checkBrokerCreds(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
+  if (ctx.offline) return [];
+  if (!rec.flyApp)
+    return [{
+      id: "broker.creds",
+      space: s,
+      status: "warn",
+      fact: "the broker's daemon creds are not checked — no Fly app recorded for its box",
+      command: `paw mesh set ${s} --fly-app <app>  (the Fly app that runs ${rec.server})`,
+    }];
+  const { judgeBrokerAuth } = await import("./broker-creds.ts");
+  try {
+    return [{ id: "broker.creds", space: s, ...judgeBrokerAuth(s, rec.flyApp, ctx.now, await ctx.net.brokerAuth(rec.flyApp, s)) }];
+  } catch (e) {
+    return [{ id: "broker.creds", space: s, status: "fail", fact: `can't read the broker's daemon creds on Fly app ${rec.flyApp}: ${strip((e as Error).message)}` }];
+  }
+}
+
 /** Reasons doctor shows in its own rows (agents.folder, sleep — they work --offline), left out of `agents`. */
 const OWN_ROW_REASONS = new Set<string>(["manager-down", "manager-hung", "folder-gone", "wake-failed", "sleep-corrupt"]);
 
@@ -1497,7 +1601,7 @@ export async function checkAgentsFolder(ctx: DoctorCtx, s: string): Promise<Row[
   const gone: Array<{ name: string; folder: string }> = [];
   let counted = 0;
   for (const { name, file } of files) {
-    const p = readPersonaFact(file, name);
+    const p = unlessRefused(() => readPersonaFact(file, name)); // a refused one is the personas.cwd row's
     if (!p || p.teleported) continue;
     counted++;
     const w = classify(p);
@@ -1516,6 +1620,69 @@ export async function checkAgentsFolder(ctx: DoctorCtx, s: string): Promise<Row[
   }];
 }
 
+/** Personas still on the legacy `cwd:` key (src/persona-cwd-gate.ts): held by an older daemon, or too ambiguous to move. */
+export function checkPersonaCwd(ctx: DoctorCtx, s: string): Row[] {
+  const files = legacyCwdFiles(spaceDir(ctx, s));
+  if (!files.length) return [];
+  const tilde = tildeOf(ctx.home);
+  const blockers = blockersOf(s, ctx.procs().flatMap((p) => legacyCwdDaemon(p.pid, p.cmd, ctx.pawHome) ?? []));
+  if (blockers.length) {
+    return [{
+      id: "personas.cwd",
+      space: s,
+      status: "fail",
+      fact: `${files.length} ${plural(files.length, "persona still says", "personas still say")} \`cwd:\` — ${blockers.length} daemon(s) from before pawCwd read ${plural(files.length, "it", "them")}`,
+      items: [...blockers.map((d) => `pid ${d.pid} (${tilde(d.root)}) — ${endCommand(d)}`), ...files.map(tilde)],
+      command: endCommand(blockers[0]!),
+    }];
+  }
+  const refused = files.flatMap((f) => {
+    try {
+      migratePersonaCwdText(readFileSync(f, "utf8"), tilde(f));
+      return [];
+    } catch (e) {
+      return [strip((e as Error).message)];
+    }
+  });
+  if (!refused.length) return [{ id: "personas.cwd", space: s, status: "warn", fact: `${files.length} ${plural(files.length, "persona still says", "personas still say")} \`cwd:\` — the next paw command moves ${plural(files.length, "it", "them")} to \`pawCwd:\``, items: files.map(tilde) }];
+  return [{
+    id: "personas.cwd",
+    space: s,
+    status: "fail",
+    fact: `${refused.length} ${plural(refused.length, "persona", "personas")} can't move from \`cwd:\` to \`pawCwd:\` — paw refuses ${plural(refused.length, "that agent", "those agents")} until fixed by hand`,
+    items: refused,
+    command: "edit each named file: keep the one folder line, as `pawCwd:`",
+  }];
+}
+
+/** Personas whose claudeArgs no plugin-channel launch accepts (src/persona-channels.ts): the redundant dev flag paw drops
+ *  on the next run, and every other channel or flag that refuses the agent at spawn. */
+export function checkPersonaChannels(ctx: DoctorCtx, s: string): Row[] {
+  const tilde = tildeOf(ctx.home);
+  const found = spacePersonaFiles(spaceDir(ctx, s)).flatMap((f) => {
+    try {
+      const findings = channelFindings(readFileSync(f, "utf8"), tilde(f));
+      const refusal = channelRefusal(findings, tilde(f));
+      return refusal || findings.redundant ? [{ f, refusal, redundant: findings.redundant }] : [];
+    } catch (e) {
+      return [{ f, refusal: strip((e as Error).message), redundant: false }];
+    }
+  });
+  const refused = found.flatMap((x) => (x.refusal ? [strip(x.refusal)] : []));
+  if (refused.length)
+    return [{
+      id: "personas.channels",
+      space: s,
+      status: "fail",
+      fact: `${refused.length} ${plural(refused.length, "agent's", "agents'")} claudeArgs carry a channel or flag the plugin-channel launch refuses — ${plural(refused.length, "it doesn't", "they don't")} start`,
+      items: refused,
+      command: "edit each named persona's claudeArgs",
+    }];
+  if (found.length)
+    return [{ id: "personas.channels", space: s, status: "warn", fact: `${found.length} ${plural(found.length, "persona's", "personas'")} claudeArgs still carry \`--dangerously-load-development-channels server:cotal\` — the next paw command drops it`, items: found.map((x) => tilde(x.f)) }];
+  return [];
+}
+
 export function checkFrozen(ctx: DoctorCtx, s: string): Row[] {
   const copies: Array<{ name: string; to: string; at?: string; folder?: string; pin?: string; written?: number }> = [];
   for (const { name, file } of personaFiles(ctx, s)) {
@@ -1524,7 +1691,7 @@ export function checkFrozen(ctx: DoctorCtx, s: string): Row[] {
     const pin = readResumeId(file);
     const path = pin ? transcriptPath(pin, personaTranscriptRoots(file)) : undefined;
     const written = path ? statSync(path).mtimeMs : undefined;
-    const p = readPersonaFact(file, name);
+    const p = unlessRefused(() => readPersonaFact(file, name));
     copies.push({ name, to: t.to, ...(t.at ? { at: t.at } : {}), ...((t.cwd ?? p?.cwd) ? { folder: t.cwd ?? p?.cwd } : {}), ...(pin ? { pin } : {}), ...(written !== undefined ? { written } : {}) });
   }
   if (!copies.length) return [];
@@ -1642,16 +1809,26 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
   }
   const checks: Array<[string, () => Row[] | Promise<Row[]>]> = [
     ["broker", () => checkBroker(ctx, s)],
-    ...(rec ? ([["signer", () => checkSigner(ctx, s, rec!)], ["name", () => checkName(ctx, s, rec!)]] as Array<[string, () => Row[]]>) : []),
+    ...(rec
+      ? ([
+          ["signer", () => checkSigner(ctx, s, rec!)],
+          ["name", () => checkName(ctx, s, rec!)],
+          ["broker.renewal", () => checkBrokerRenewal(ctx, s, rec!)],
+          ["broker.creds", () => checkBrokerCreds(ctx, s, rec!)],
+        ] as Array<[string, () => Row[] | Promise<Row[]>]>)
+      : []),
     ["manager", () => checkManager(ctx, s)],
     ["manager.tmpdir", () => checkManagerTmpdir(ctx, s)],
     ["ui", () => checkUi(ctx, s)],
     ["mailbox", () => checkMailbox(ctx, s)],
     ["presence", () => checkPresence(ctx, s)],
+    ["issued-stores", () => checkIssuedStores(ctx, s)],
     ["agents", () => checkAgents(ctx, s)],
     ["locks", () => checkSpaceLocks(ctx, s)],
     ["agents.folder", () => checkAgentsFolder(ctx, s)],
     ["frozen", () => checkFrozen(ctx, s)],
+    ["personas.cwd", () => checkPersonaCwd(ctx, s)],
+    ["personas.channels", () => checkPersonaChannels(ctx, s)],
     ["sleep", () => checkSleep(ctx, s)],
     ["chat-inboxes", () => checkChatInboxes(ctx, s)],
     ["empty", () => checkEmpty(ctx, s)],

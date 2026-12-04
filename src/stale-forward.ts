@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { CotalEndpoint, createSpaceStreams, dmStream, parsePrincipalKey, spacePrefix, unicastSubject, type Presence } from "@cotal-ai/core";
 import { connect } from "@nats-io/transport-node";
 import { DeliverPolicy, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { backoffMs } from "./broker-guard.ts";
 import { dmSender } from "./sleep-host.ts";
 import { isAsleep, readWakingRecord } from "./sleep-state.ts";
 import { isStandIn, presenceLive } from "./roster.ts";
@@ -201,6 +202,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
 
   let stopped = false;
   const tail = async () => {
+    let failures = 0;
     while (!stopped) {
       try {
         const c = await js.consumers.get(stream, {
@@ -223,16 +225,22 @@ export async function startStaleForwarder(space: string, server: string): Promis
           }
           state.cursor = m.seq;
           writeState(space, state);
+          failures = 0;
         }
       } catch (e) {
-        if (!stopped) fwdLog(`tail failed, restarting from seq ${state.cursor + 1}: ${(e as Error).message}`);
+        failures++;
+        if (!stopped) fwdLog(`tail failed (${failures}× in a row), restarting from seq ${state.cursor + 1}: ${(e as Error).message}`);
       }
-      if (!stopped) await new Promise((r) => setTimeout(r, TICK_MS));
+      if (!stopped) await new Promise((r) => setTimeout(r, Math.max(TICK_MS, backoffMs(failures))));
     }
   };
   let stopTail = () => {};
   void tail();
 
+  /** A pending seq whose retry failed waits out its own backoff before the next one (in memory: a restart retries at once). */
+  const retryBackoff = new Map<number, { failures: number; at: number }>();
+  /** A held seq is fetched from the stream once; re-deciding it each tick is local until it is forwarded. */
+  const fetched = new Map<number, { subject: string; data: Record<string, unknown> } | null>();
   let ticking = false;
   const tick = async () => {
     if (ticking) return;
@@ -246,14 +254,28 @@ export async function startStaleForwarder(space: string, server: string): Promis
           settled.add(p.seq);
           continue;
         }
+        const backoff = retryBackoff.get(p.seq);
+        if (backoff && Date.now() < backoff.at) continue;
         try {
-          const sm = await jsm.streams.getMessage(stream, { seq: p.seq });
-          if (!sm || (await handle(p.seq, sm.subject, sm.json()))) settled.add(p.seq);
+          if (!fetched.has(p.seq)) {
+            const sm = await jsm.streams.getMessage(stream, { seq: p.seq });
+            fetched.set(p.seq, sm ? { subject: sm.subject, data: sm.json() } : null);
+          }
+          const m = fetched.get(p.seq);
+          if (!m || (await handle(p.seq, m.subject, m.data))) settled.add(p.seq);
+          retryBackoff.delete(p.seq);
         } catch (e) {
-          fwdLog(`seq ${p.seq}: retry failed — ${(e as Error).message}`);
+          const failures = (backoff?.failures ?? 0) + 1;
+          const wait = backoffMs(failures);
+          retryBackoff.set(p.seq, { failures, at: Date.now() + wait });
+          fwdLog(`seq ${p.seq}: retry failed (${failures}× in a row), next in ${Math.round(wait / 1000)}s — ${(e as Error).message}`);
         }
       }
       if (settled.size) {
+        for (const seq of settled) {
+          retryBackoff.delete(seq);
+          fetched.delete(seq);
+        }
         state.pending = state.pending.filter((p) => !settled.has(p.seq));
         writeState(space, state);
       }

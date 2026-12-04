@@ -176,7 +176,6 @@ export function attachTmux(space: string, name: string): void {
 
 /** What a booting claude's terminal is showing, as far as paw may act on it. */
 export type StartupScreen =
-  | { kind: "dev-channels" }
   | { kind: "trust" }
   /** claude's normal input box with its mode footer — booted and waiting for input, nothing to answer. */
   | { kind: "ready" }
@@ -196,13 +195,11 @@ export function isIdleInput(text: string): boolean {
 }
 
 /**
- * Classify a captured pane. Pure; exported for check:trust. The dev-channels gate is claude's
- * "WARNING: Loading development channels" (the connector's own `confirm` text); the trust dialog is
+ * Classify a captured pane. Pure; exported for check:trust. The trust dialog is
  * the "Yes, I trust this folder" menu, whose DEFAULT is "No, exit" — a blind Enter there quits claude.
  * `prompt` marks an unrecognised screen that is waiting on a keypress, worth logging.
  */
 export function classifyStartupScreen(text: string): StartupScreen {
-  if (/Loading development channels/.test(text)) return { kind: "dev-channels" };
   if (text.split("\n").some((l) => TRUST_YES.test(l))) return { kind: "trust" };
   if (isIdleInput(text)) return { kind: "ready" };
   return { kind: "other", prompt: /Enter to confirm|Esc to cancel|\(y\/n\)|\[Y\/n\]/i.test(text) };
@@ -211,14 +208,11 @@ export function classifyStartupScreen(text: string): StartupScreen {
 /**
  * READ (never answer) claude's startup screen in an agent's tmux window.
  *
- * Both startup prompts are COTAL's. Since 0.71 its runtimes press Enter once at the dev-channels gate
- * (the connector's `confirm` text) and END the seat when it has not shown within 15s; since 0.80 the
- * same watch first answers the workspace-trust dialog (the connector's `confirmBefore`: Down onto
- * "Yes, I trust this folder" once the "❯ No, exit" menu is stable on two reads, then Enter). Each step
- * fires once and in order, so a paw key landing first races it: a second Down past "Yes", or an Enter
- * that clears a prompt before cotal's 250ms read sees it — after which cotal kills a healthy seat at
- * 15s. paw used to answer both (the 2026-10-03 trust race, the 2026-08-17 cold gate); it now only
- * NAMES what is on screen, for `cause()`.
+ * A plugin-channel seat shows no dev-channels gate: cotal's runtime presses Enter once at the channel's
+ * registration notice (the connector's `confirm`) and ENDS the seat when it has not shown within 15s. The
+ * workspace-trust dialog is no longer answered by anyone — paw pre-trusts the folder (src/cwd.ts, and again
+ * in the connector right before the launch), so a dialog on screen means a concurrent claude rewrite won the
+ * race and the seat ends at that bound. paw only NAMES what is on screen, for `cause()`.
  * Best-effort, never throws: a missing window or tmux is not a spawn failure.
  */
 export function readStartupPrompt(

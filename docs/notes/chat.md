@@ -93,7 +93,7 @@ no longer between `paw chat` and a prompt that takes keys. Three moments, in a t
 the prompt and then checks if the agent exists, but if the agent doesn't exist the prompt is real bad").
 Before painting, the pre-shell asks the FILES (`src/chat-lookup.ts` `checkChatTarget`, core-free,
 measured ~0.15–0.4ms in a real run, PAW_CHAT_TIMING `preshell` mark carries `lookup` + `lookupMs`): a
-name with a persona `cwd:` here whose folder exists (or an unmigrated folders.json/agents.json entry) →
+name with a persona `pawCwd:` here whose folder exists (or an unmigrated folders.json/agents.json entry) →
 `known` → the normal `you → name ◌>` frame. A valid bare/`@` name registered nowhere here → `unknown`:
 the frame says `◌ looking for @name on <space>…` in the status row AND the prompt (keys still held and
 queued). Folders, `.`, URLs, `#channel`, `--all`, `--fresh/--name/--agent` → painted as before. chat.ts
@@ -1066,7 +1066,7 @@ for 3m …` / `● mesh connected again after 4m …` pairs, a raw `! getaddrinf
   call, so a re-send through it could deliver twice. `src/mesh-publish.ts` drafts the message (`draftDm` /
   `draftPost`, the exact shape and subject cotal uses) with an id paw owns and publishes it with
   `msgID = id` (`publishDraft`), so a re-publish of a copy that landed is deduped by the stream (2m
-  `duplicate_window` on the DM and chat streams). It reads cotal's PRIVATE `js` client — the one coupling,
+  `duplicate_window` on the DM and chat streams). It reads cotal's PRIVATE `conn.js` client (0.110 had it on the endpoint as `js`) — the one coupling,
   checked loud (`needs a new hook` if a bump renames it); cotal nulls it in its rebuild window, reported as
   cotal's own `reconnecting - try again shortly` (transient). Upstream gap: `unicast`/`multicast` should
   take `opts.id`.

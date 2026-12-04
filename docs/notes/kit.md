@@ -19,7 +19,7 @@ agent: kit
 provider: codex        # or grok (openai/xai accepted; fake[:codex|:grok] for tests)
 model: gpt-6.1-sol     # optional — kit's default otherwise; an explicit `--model` still wins
 variant: high          # optional — codex reasoning effort (kit --effort)
-cwd: /Users/aleks/Github/team2027/evals
+pawCwd: /Users/aleks/Github/team2027/evals
 resume: <uuid>         # minted at birth, as for every paw agent
 storage: claude        # optional — see "Session storage"; absent (or `kit`) = kit's own store
 kitArgs: ["-e","high"] # optional — kit's own flags, verbatim, appended last (a -m/-P here can replace provider:)
@@ -147,7 +147,7 @@ that harness (or targets it if it already runs there), then chats as usual. Plai
 never creates; `--agent` is the explicit ask. Types: `kit`, `codex`, `opencode`, `claude`
 (`applyAgentType`/`checkAgentSpec`, src/addressing.ts). A new agent's persona gets `agent:` (absent for
 claude), `provider:` (kit only, default codex), `model:` (non-claude only — a claude `--model` stays a
-per-spawn flag), `shareTools: none` (kit), a fresh `resume:` uuid, `cwd:`, grants and the default body.
+per-spawn flag), `shareTools: none` (kit), a fresh `resume:` uuid, `pawCwd:`, grants and the default body.
 Fails loud: an unknown type; `--provider` without `--agent kit`; `--agent X` on an existing agent whose
 `agent:` is not X (or a different kit provider) — switching an EXISTING agent's harness is `paw restart
 <agent> --agent …` (next section); `--agent` with `--all` or a bare unregistered name (no folder).
@@ -307,7 +307,7 @@ Operator only, when the fleet is idle — never automated.
 3. A claude agent: `paw restart evals-reviewer --agent kit -- -m gpt-6.1-sol` (sets `storage: claude`
    itself; see "Swapping a harness"). A codex agent (not a swap source): edit
    `~/.paw/spaces/paw/personas/evals-reviewer.md` — `agent: kit`, `provider: codex`, keep (or set)
-   `model: gpt-6.1-sol`, `resume:` and `cwd:`; its pin has no Claude transcript, so its first kit boot
+   `model: gpt-6.1-sol`, `resume:` and `pawCwd:`; its pin has no Claude transcript, so its first kit boot
    creates a fresh session at that id. No `shareTools` line is needed (kit spawns share nothing).
    Add `storage: claude` to keep a claude transcript appending in place (leave it out to fork into
    kit's store — see "Session storage"), then `paw restart evals-reviewer`.

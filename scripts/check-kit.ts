@@ -58,7 +58,7 @@ const persona = (front: string, body = "You review evals.") => {
 };
 
 // ── readKitPersona ────────────────────────────────────────────────────────────────────────────
-const full = persona(`agent: kit\nprovider: codex\nmodel: gpt-6.1-sol\nvariant: high\nresume: ${PIN}\ncwd: /w`);
+const full = persona(`agent: kit\nprovider: codex\nmodel: gpt-6.1-sol\nvariant: high\nresume: ${PIN}\npawCwd: /w`);
 const p = readKitPersona(full);
 ok("persona: provider, model, variant, pin, body", p.provider === "codex" && p.model === "gpt-6.1-sol" && p.variant === "high" && p.pin === PIN && p.body === "You review evals.", JSON.stringify(p));
 ok("persona without provider: kit's own defaults pick it", readKitPersona(persona(`agent: kit\nresume: ${PIN}`)).provider === undefined);
@@ -154,9 +154,9 @@ ok("stores: claude under HOME, kit under KIT_HOME", claudeRoot === join(home, "h
 ok("roots: kit agent (default store) = kit's, then claude's", JSON.stringify(transcriptRoots("kit")) === JSON.stringify([kitRoot, claudeRoot]));
 ok("roots: kit agent with storage: claude = claude's alone", JSON.stringify(transcriptRoots("kit", "claude")) === JSON.stringify([claudeRoot]));
 ok("roots: claude/codex agents never look in kit's store", [undefined, "claude", "codex"].every((t) => JSON.stringify(transcriptRoots(t)) === JSON.stringify([claudeRoot])));
-const kitDefault = persona(`agent: kit\nprovider: codex\nresume: ${PIN}\ncwd: /w`);
-const kitOnClaude = persona(`agent: kit\nprovider: codex\nstorage: claude\nresume: ${PIN}\ncwd: /w`);
-const claudeP = persona(`resume: ${PIN}\ncwd: /w`);
+const kitDefault = persona(`agent: kit\nprovider: codex\nresume: ${PIN}\npawCwd: /w`);
+const kitOnClaude = persona(`agent: kit\nprovider: codex\nstorage: claude\nresume: ${PIN}\npawCwd: /w`);
+const claudeP = persona(`resume: ${PIN}\npawCwd: /w`);
 ok("persona roots follow agent: + storage:", personaTranscriptRoots(kitDefault)[0] === kitRoot && personaTranscriptRoots(kitOnClaude).length === 1 && personaTranscriptRoots(claudeP).length === 1);
 ok("storage: kit is the explicit default", readKitStorage(persona(`agent: kit\nstorage: kit`)) === "kit" && readKitStorage(kitDefault) === "kit");
 ok("storage: a typo throws (never silently forks)", throws(() => readKitStorage(persona(`agent: kit\nstorage: claud`)), /expected kit .* or claude/));
@@ -178,7 +178,7 @@ const claudeOrig = plant(claudeRoot, BOTH, "claude original\n");
 const claudeOnlyFile = plant(claudeRoot, CLAUDEONLY, "claude only\n");
 // buildLaunch: a kit-only transcript must RESUME (kit refuses --session-id for an id it can find).
 const launchFor = (pin: string, storage = "") => {
-  const f = persona(`agent: kit\nprovider: codex\n${storage}resume: ${pin}\ncwd: /w`);
+  const f = persona(`agent: kit\nprovider: codex\n${storage}resume: ${pin}\npawCwd: /w`);
   return kitConnector.buildLaunch({ ...opts, configPath: f }).args;
 };
 ok("kit-only pin ⇒ --resume (default store)", flag(launchFor(KITONLY), "--resume") === KITONLY);
@@ -212,9 +212,9 @@ ok("log: a kit-only pin IS missing for a claude-store agent (fail loud)", throws
 // paw attach (kit's view): paw hands it the store-aware path.
 ok("attach: kit view gets --session <kit continuation>", JSON.stringify(kitViewSession(kitDefault)) === JSON.stringify(["--session", kitFork]));
 ok("attach: storage: claude view gets the claude original", JSON.stringify(kitViewSession(kitOnClaude)) === JSON.stringify(["--session", claudeOrig]));
-const unbornClaude = persona(`agent: kit\nprovider: codex\nstorage: claude\nresume: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\ncwd: /w`);
+const unbornClaude = persona(`agent: kit\nprovider: codex\nstorage: claude\nresume: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\npawCwd: /w`);
 ok("attach: storage: claude, no transcript yet ⇒ watch claude's path", flag(kitViewSession(unbornClaude), "--session") === join(claudeProjectDir("/w"), "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jsonl"));
-ok("attach: kit store, no transcript yet ⇒ kit's own default", kitViewSession(persona(`agent: kit\nprovider: codex\nresume: cccccccc-cccc-4ccc-8ccc-cccccccccccc\ncwd: /w`)).length === 0);
+ok("attach: kit store, no transcript yet ⇒ kit's own default", kitViewSession(persona(`agent: kit\nprovider: codex\nresume: cccccccc-cccc-4ccc-8ccc-cccccccccccc\npawCwd: /w`)).length === 0);
 
 // ── busy: a kit agent is judged by its presence ───────────────────────────────────────────────
 // A kit turn ends right after its reply cotal_dm: last record = the tool_result, no turn_duration.
@@ -242,7 +242,7 @@ const kfile = applyAgentType(SPACE, kname, { agent: "kit", provider: "grok", mod
 ok(
   "birth: agent kit, provider, model, shareTools none, fresh pin, cwd, body",
   readAgentType(kfile) === "kit" && personaValue(kfile, "provider") === "grok" && personaValue(kfile, "model") === "grok-5" && readShareTools(kfile) === "none" &&
-    /^[0-9a-f-]{36}$/.test(readResumeId(kfile) ?? "") && personaValue(kfile, "cwd") === folder && /You are the paw agent/.test(readFileSync(kfile, "utf8")),
+    /^[0-9a-f-]{36}$/.test(readResumeId(kfile) ?? "") && personaValue(kfile, "pawCwd") === folder && /You are the paw agent/.test(readFileSync(kfile, "utf8")),
   readFileSync(kfile, "utf8"),
 );
 ok("born kit persona loads as a kit persona", readKitPersona(kfile).provider === "grok" && readKitPersona(kfile).storage === "kit");

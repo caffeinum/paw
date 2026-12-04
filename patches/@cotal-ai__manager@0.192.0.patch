@@ -1,0 +1,143 @@
+diff --git a/dist/chat-session.js b/dist/chat-session.js
+index 017508f4dc88faca14d74cbd32e1c2104036c092..b8cd51688c0798e0f0592f756e0a0a4faf8dc7b0 100644
+--- a/dist/chat-session.js
++++ b/dist/chat-session.js
+@@ -274,8 +274,9 @@ export class ChatSessionExpiry {
+             this.options.log(`! chat session ${entry.session.alias} (uid ${uid}) expired and its retirement failed ${entry.failures} time(s) (${why}); it stays held until a retire, this manager's stop, or the next start of this manager instance`);
+             return;
+         }
+-        this.options.log(`! chat session ${entry.session.alias} (uid ${uid}) expiry retirement failed (${why}); retrying in ${delayMs} ms`);
+-        this.schedule(entry, delayMs);
++        const pawDelay = /* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(delayMs);
++        this.options.log(`! chat session ${entry.session.alias} (uid ${uid}) expiry retirement failed (${why}); retrying in ${pawDelay} ms`);
++        this.schedule(entry, pawDelay);
+     }
+ }
+ //# sourceMappingURL=chat-session.js.map
+\ No newline at end of file
+diff --git a/dist/credential-renewal.js b/dist/credential-renewal.js
+index 58c441daceb7c1d564238ce998f3aee0adbbc1d7..7679785e130c21dbd5f8c45e25ca986411899781 100644
+--- a/dist/credential-renewal.js
++++ b/dist/credential-renewal.js
+@@ -1,7 +1,7 @@
+ import { existsSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { accountFromCreds, credsClaims, credsRenewalDelayMs, DEFAULT_SERVER, divergentSecretStoreNotice, EpEnvelopeError, inspectCredHealth, mintCreds, parseDaemonStoreAnswer, parseSecretStoreIdentity, rejectionText, REMOTE_MANAGER_IDENTITY_NAMES, requestSafeReconnect, sameSecretStoreIdentity, serveIssuanceGateKv, STANDING_RENEWABLE_TTL_SEC } from "@cotal-ai/core";
+-import { agentSecretKeyForFile, DAEMON_ENDPOINT_BOOTSTRAPS, DELIVERY_CREDS_KIND, getSpaceAuth, MEMBERSHIP_RW_CREDS_KIND, readDaemonEndpointInstanceId, remintDaemonCreds, renewDaemonEndpoint, spaceMaterialKey, SYSTEM_CREDS_FILES, writeRenewalRecord } from "@cotal-ai/workspace";
++import { agentSecretKeyForFile, DAEMON_ENDPOINT_BOOTSTRAPS, DELIVERY_CREDS_KIND, getSpaceAuth, MEMBERSHIP_RW_CREDS_KIND, readDaemonEndpointInstanceId, remintDaemonCreds, renewDaemonEndpoint, segmentedKey, spaceMaterialKey, SYSTEM_CREDS_FILES, writeRenewalRecord } from "@cotal-ai/workspace";
+ import { credsAuthenticator, RequestError } from "@nats-io/transport-node";
+ import { isUnansweredDeliveryAdmin, untilDeliveryAdminAnswers } from "./endpoint-evict.js";
+ import { STATIC_RECONCILE_RETRY_DELAYS_MS } from "./managed-static-lifecycle.js";
+@@ -290,6 +290,19 @@ export class CredentialRenewal {
+             this.daemonRenewalOwner = false;
+             throw e;
+         }
++        // paw patch: an ABSENT daemon makes only a manager whose store holds the daemon's creds eligible. A
++        // manager on another machine (a remote broker's client) would otherwise CAS-take the space's renewal
++        // lease whenever the daemon is down, re-sign nothing (its store has no delivery creds) and heartbeat
++        // the lease for the whole pass, so the broker's own `doctor auth --fix` is refused LIFECYCLE_BLOCKED
++        // while the daemon's creds run out.
++        if (relation === "absent" && (await this.config.secrets.get(segmentedKey(DELIVERY_CREDS_KIND, this.config.space))) === undefined) {
++            if (this.daemonRenewalOwner)
++                await this.ep.releaseDaemonRenewalLease();
++            this.daemonRenewalOwner = false;
++            this.daemonRenewalEligible = false;
++            console.error(`! not the daemon-credential renewal owner for space "${this.config.space}": no delivery daemon answers and this manager's store holds no delivery creds - the renewal lease is left to the broker's own renewer`);
++            return;
++        }
+         this.daemonRenewalEligible = relation !== "divergent";
+         if (relation === "divergent") {
+             // Not our daemon's store: drop any lease we hold rather than sit on it, so the manager that
+@@ -401,7 +414,7 @@ export class CredentialRenewal {
+     async boundedReconnect(label, attempt, expired = false) {
+         let first = this.remoteBundleAdoption ?? (expired ? Promise.resolve() : undefined);
+         for (const delayMs of STATIC_RECONCILE_RETRY_DELAYS_MS) {
+-            await (first ?? new Promise((r) => setTimeout(r, delayMs)));
++            await (first ?? new Promise((r) => setTimeout(r, /* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(delayMs))));
+             first = undefined;
+             if (this.leaseStopping)
+                 return true;
+diff --git a/dist/managed-static-lifecycle.js b/dist/managed-static-lifecycle.js
+index 8b7bd7985e844655f8db7fffec3ea3bdc053c805..ac62b43aef1c0ab74b42223135da6c8d3b9efd7d 100644
+--- a/dist/managed-static-lifecycle.js
++++ b/dist/managed-static-lifecycle.js
+@@ -577,9 +577,10 @@ export class ManagedStaticLifecycle {
+     scheduleStaticReconcileRetry(key, item) {
+         if (this.staticReconcileStopping || item.timer || item.attempts >= item.maxAttempts)
+             return;
+-        const delay = this.config.staticReconcileRetryDelaysMs[item.attempts - 1];
+-        if (delay === undefined)
++        const rung = this.config.staticReconcileRetryDelaysMs[item.attempts - 1];
++        if (rung === undefined)
+             return;
++        const delay = /* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(rung);
+         const nextRetryAtMs = Date.now() + delay;
+         item.disposition = "retry-scheduled";
+         item.nextRetryAt = new Date(nextRetryAtMs).toISOString();
+diff --git a/dist/run-hosting.js b/dist/run-hosting.js
+index b66d9bf266e858eba9f25005f9ac375d2d06e2ed..9e8849cde27691d4f896880319c061eebbafac23 100644
+--- a/dist/run-hosting.js
++++ b/dist/run-hosting.js
+@@ -772,11 +772,12 @@ export class RunHosting {
+     scheduleTakeBackRetry(attempt) {
+         if (this.stopping)
+             return;
+-        const delay = TAKE_BACK_RETRY_DELAYS_MS[attempt];
+-        if (delay === undefined) {
++        const rung = TAKE_BACK_RETRY_DELAYS_MS[attempt];
++        if (rung === undefined) {
+             this.ctx.log("! workflow-run boot reconcile retries exhausted. Restart the manager or run `cotal run resume <runId>` once the broker is reachable.");
+             return;
+         }
++        const delay = /* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(rung);
+         this.takeBackRetry = setTimeout(() => {
+             this.takeBackRetry = undefined;
+             if (this.stopping)
+@@ -1233,7 +1234,7 @@ export class RunHosting {
+             .catch((error) => { this.ctx.log(`! run ${runId}: automatic recovery could not record its note: ${rejectionText(error)}`); });
+         const startedAt = performance.now();
+         for (const [attempt, backoff] of INTERRUPTED_RUN_RETRY_DELAYS_MS.entries()) {
+-            const wait = backoff > 0 && performance.now() - startedAt + backoff + 1_000 >= 60_000 ? 60_000 : backoff;
++            const wait = /* paw patch */ (globalThis[Symbol.for("paw.brokerRetry")]??(()=>{throw new Error("paw patch: no broker guard in this process — paw installs src/broker-guard.ts before any cotal retry (src/broker-guard-nats.ts; PAW_BROKER_GUARD in a seat)")})()).spreadMs(backoff > 0 && performance.now() - startedAt + backoff + 1_000 >= 60_000 ? 60_000 : backoff);
+             // The ordinary backoff sleeps through a cancel. That cancel clears itself, and the next attempt reports the revocation.
+             if (wait > 0 && await this.waitForRetry(runId, wait + Math.random() * 1_000, false) === "stop")
+                 return;
+diff --git a/dist/seat-start.js b/dist/seat-start.js
+index aa68d617fdb2fd3c5b54cf0d5af0454c41ad7ac0..5f31b50dcebcbb09f8b67d04cbe546e4ab0fa713 100644
+--- a/dist/seat-start.js
++++ b/dist/seat-start.js
+@@ -14,6 +14,16 @@ import { foreignEventChannels, ownLists, ownPersona, userMeshEndpointsRefusal }
+ import { activateStaticLifecycle, casStaticSlot, readStaticSlot } from "./static-lifecycle.js";
+ class LegacyEventCountPermissionError extends Error {
+ }
++/* paw patch */ // A connector's own word on its seat's startup (paw: claude's MCP log says the plugin channel registered)
++// decides a watch that ended at the input screen, whatever the screen showed. Its reason, if any, goes to the log.
++async function pawChannelOutcome(connector, managed, outcome) {
++    if (typeof connector.channelRegistration !== "function" || (outcome !== "ready" && outcome !== "confirmed"))
++        return outcome;
++    const why = await connector.channelRegistration({ name: managed.name, cwd: managed.launch?.cwd }).catch((e) => `its channel check threw: ${rejectionText(e)}`);
++    if (why !== undefined)
++        console.error(`! ${managed.name}: ${why}`);
++    return why === undefined ? "confirmed" : "ready";
++}
+ async function startupFailureDetail(a, outcome) {
+     const failure = outcome === "failed" ? "startup confirmation failed" : "the seat exited before startup confirmation completed";
+     try {
+@@ -1140,7 +1150,7 @@ export class SeatStart {
+             // other ends it like a seat that never joined: stopped before the failed terminal, and its
+             // task, never served, cancelled with the verdict.
+             if (onceTask && connector.onceNeedsConfirmed !== undefined) {
+-                const startup = await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs);
++                const startup = await pawChannelOutcome(connector, managed, await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs));
+                 if (managed.terminalizing || this.leaseStopping) {
+                     hooks?.onTerminalDeferred?.();
+                     return { ok: false, error: `${name} was stopped before its startup ended` };
+@@ -1156,7 +1166,7 @@ export class SeatStart {
+             }
+             // An input screen without the prompt allows a plain launch, but mesh traffic cannot wake it.
+             if (!onceTask && connector.idleWakeNeedsConfirmed !== undefined && runtime.reportsStartupOutcome) {
+-                const startup = await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs);
++                const startup = await pawChannelOutcome(connector, managed, await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs));
+                 if (managed.terminalizing || this.leaseStopping) {
+                     hooks?.onTerminalDeferred?.();
+                     return { ok: false, error: `${name} was stopped before its startup ended` };
