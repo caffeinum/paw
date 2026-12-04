@@ -17,13 +17,13 @@ import { loadAgentFile } from "@cotal-ai/core";
 
 /**
  * The cotal-connector-acp commit the Rust host is built from (its native/rust), whose TS plugin is exactly
- * what vendor/cotal-connector-acp-0.1.0.tgz holds (packed at 3ed0f7d; nothing outside native/ changed up
- * to this rev). Re-vendoring bumps BOTH constants together — check:acp holds {@link ACP_PLUGIN_INTEGRITY}
+ * what vendor/cotal-connector-acp-0.2.0.tgz holds (packed at this rev, cotal 0.192's versioned control
+ * exchange). Re-vendoring bumps BOTH constants together — check:acp holds {@link ACP_PLUGIN_INTEGRITY}
  * to pnpm-lock.yaml, so a re-pack without a new rev fails the suite.
  */
-export const ACP_HOST_REV = "1b8048ac6093b13bf13e1cc85c55451f828765ee";
+export const ACP_HOST_REV = "59fa156bb0a4dad06b0fa0eda7f359da85612840";
 /** pnpm-lock.yaml's integrity for the vendored tgz packed at {@link ACP_HOST_REV}. */
-export const ACP_PLUGIN_INTEGRITY = "sha512-FGxiZr91BAFq45CwB7jyYcWUsmVfMOoYYsdho6eXW6Z6CMKlpcbLthtl888w6lq1r9Ik3NoAQ+UVV9OV2tjDTg==";
+export const ACP_PLUGIN_INTEGRITY = "sha512-4Tj3fKn6t38OCUrv6Qz1n+Ix/ph31ZDX9WyRepdIfiiTvci9uFlCtaqQVqQebJsUyvF6Nc29GzYYc/PHHE0AnA==";
 
 export const ACP_HOST_TS = "ts";
 export const ACP_HOST_INSTALL = "paw acp-host install";

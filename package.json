@@ -119,7 +119,7 @@
     "@nats-io/jwt": "0.0.10-5",
     "@nats-io/nkeys": "2.0.3",
     "@nats-io/transport-node": "3.4.0",
-    "cotal-connector-acp": "file:vendor/cotal-connector-acp-0.1.0.tgz"
+    "cotal-connector-acp": "file:vendor/cotal-connector-acp-0.2.0.tgz"
   },
   "devDependencies": {
     "@lydell/node-pty": "1.2.0-beta.12",
