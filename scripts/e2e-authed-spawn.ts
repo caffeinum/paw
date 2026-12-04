@@ -10,7 +10,10 @@
  *      asking this manager for the same spawn is refused by name — the bound is live here, so a pass below means
  *      something;
  *   2. `paw dm` → the seat → its reply in `paw inbox` (the seat's own issued credential answers on the authed mesh);
- *   3. `paw stop` (admin tier), then `paw start <agent>` — the incident's verb — brings it back;
+ *   3. `paw stop` (admin tier), then `paw start <agent>` — the incident's verb — brings it back; `paw attach` under a real
+ *      pty reaches the seat's screen and Ctrl-] detaches with the agent still live, pinned to this machine's manager and
+ *      unpinned (`paw cotal attach`, cotal locating the seat); cotal 0.192 read the roster by the space's NAME, which
+ *      paw's remote space isn't registered under, and was refused for want of credentials;
  *   4. `paw stop`, then `paw dm` spawns it on the way and the DM is answered (the dm wake);
  *   5. `paw sleep --now --force`, then a raw roster DM (how another agent's cotal_dm reaches a sleeper) is answered:
  *      the mailbox's sleep host woke it with ITS OWN control rail;
@@ -34,6 +37,7 @@
 import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { spawn as ptySpawn } from "@lydell/node-pty";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -219,6 +223,30 @@ async function answered(word: string): Promise<{ ok: boolean; detail: string }> 
   const got = await inboxHas(word);
   return { ok: got, detail: got ? "" : `no "${word}" in paw inbox` };
 }
+const plain = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\x1b[\]P][^\x07\x1b]*(\x07|\x1b\\)/g, "");
+/** A paw attach under a REAL pty: after cotal says "attached", the seat's own screen (the stub's banner, bytes from the
+ *  seat's pty) must stream through, then Ctrl-] must detach and exit 0. */
+async function ptyAttach(args: string[], ms: number): Promise<{ ok: boolean; detail: string }> {
+  const p = ptySpawn(process.execPath, [join(REPO, "bin", "paw.mjs"), ...args], { name: "xterm-256color", cols: 120, rows: 40, cwd: work, env: env as Record<string, string> });
+  let output = "";
+  let code: number | undefined;
+  p.onData((d) => (output += d));
+  p.onExit((e) => (code = e.exitCode));
+  const after = () => {
+    const t = plain(output);
+    const at = t.search(/attached to /);
+    return at < 0 ? "" : t.slice(at);
+  };
+  const deadline = Date.now() + ms;
+  while (code === undefined && Date.now() < deadline && !/seat stub/.test(after())) await sleep(500);
+  const screen = /seat stub/.test(after());
+  if (code === undefined) p.write("\x1d");
+  for (let i = 0; i < 30 && code === undefined; i++) await sleep(500);
+  if (code === undefined) p.kill();
+  const detached = /detached/i.test(plain(output));
+  const good = screen && code === 0 && detached;
+  return { ok: good, detail: good ? "" : `screen=${screen} exit=${code} detached=${detached} — ${plain(output).trim().split("\n").slice(-6).join(" | ")}` };
+}
 const REFUSAL = /holds no issued evidence \(SPEC 13\.15\)/;
 
 let webPid: number | undefined;
@@ -262,6 +290,13 @@ try {
   ok("…and it reaches the mesh", await live(), JSON.stringify(row()));
   const pong = await answered(`pong${tag}`);
   ok("paw dm → the agent → its reply in paw inbox", pong.ok, pong.detail);
+  // `paw attach` pins this machine's manager (`--on`); `paw cotal attach` leaves cotal to locate the seat across the
+  // space, as it does for an agent another host runs. Each read the roster by the space's NAME before the fix.
+  const att = await ptyAttach(["attach", NAME, "--space", R], 90_000);
+  ok("paw attach reaches the seat's screen on the authed broker and Ctrl-] detaches (exit 0)", att.ok, att.detail);
+  const located = await ptyAttach(["cotal", "attach", "--name", NAME, "--space", R], 90_000);
+  ok("paw cotal attach (no manager pin: cotal locates the seat) reaches the seat's screen and detaches", located.ok, located.detail);
+  ok("…and the agent is still live after the detach", await live(), JSON.stringify(row()));
 
   // ── 4. the dm wake: a stopped agent is spawned on the way ──────────────────────────────────────────────────────
   must("paw stop", paw("stop", NAME, "--space", R));

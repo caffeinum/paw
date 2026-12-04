@@ -101,13 +101,18 @@ cotal's own `send`/`console` do; each was run against the sealed broker. Two oth
 - `paw web`'s company channel card seeded the channel registry with a `control-caller-privileged` cred, which holds no
   `$JS.API` row (`Permissions Violation for Publish to "$JS.API.INFO"`); it now mints `channel-writer`
   (`channelWriterCreds`, src/addressing.ts), as `cotal channel` and `cotal team` do.
-- **OPEN: `paw attach` on a remote space fails on 0.192** — `✗ broker at tls://… requires auth, but no credentials were
-  supplied`. 0.192's `attachSeatWith` (@cotal-ai/workspace `attach/attach-seat.js`) reads the roster through
-  `rosterOf({space, server})` before asking for the grant, which re-resolves the space BY NAME; a paw remote space isn't in
-  cotal's registry (a signer-only root can't be registered), so `--space` + `--server` takes cotal's raw OPEN arm and the
-  sealed broker refuses the bare connect. 0.110's attach had no such read (`scripts/e2e-remote.ts` step 4 last passed
-  there). Fix belongs upstream (reuse the already-resolved target for that read); paw-side alternatives are a cotal
-  registry entry for the remote space or driving attach itself with an `expectedTarget`, which skips the read.
+- **`paw attach` on a remote space failed on 0.192** — `✗ broker at tls://… requires auth, but no credentials were
+  supplied`. 0.192's attach (@cotal-ai/workspace `attach/attach-seat.js` `establishAttachSession`, pinned `--on`) and its
+  seat locate (`control/seat.js` `locateSeat`, unpinned: `paw cotal attach`, or a seat another host runs) read the roster
+  through the CLI's `rosterOf({space: <resolved>, server})`, which re-resolves the space BY NAME; a paw remote space isn't
+  in cotal's registry (a signer-only root can't be registered), so `--space` + `--server` takes cotal's raw OPEN arm and
+  the sealed broker refuses the bare connect. 0.110's attach had no such read. FIXED by a two-line hunk in paw's existing
+  `@cotal-ai/workspace` patch: both reads pass the operator's own `--space`/`--server` (the flags the target itself was
+  resolved from; a local space passes `--space`, so nothing changes there), which from the record root resolve the
+  signer exactly as the control target did. Propose upstream (reuse the resolved target for the read). The third
+  name-keyed roster read, `askManagerEp` (control/manager.js), runs only with no expected seat; both attach paths set
+  one first. `scripts/e2e-authed-spawn.ts` step 3: `paw attach` and `paw cotal attach` each reach the seat stub's screen
+  under a pty and detach with Ctrl-] (exit 0), the agent still live; both fail with the refusal above without the hunk.
 
 ### The plugin channel (2026-12-03)
 
