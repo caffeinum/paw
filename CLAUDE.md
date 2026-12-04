@@ -431,7 +431,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   the first sign of trouble); ONE line per sustained (2m) streak + one on recovery; auth/permission/unknown print at
   once; `/conn`, `PAW_CONN_DEBUG=1`. → [chat.md#connection-state](docs/notes/chat.md#connection-state)
 - `src/outbox.ts` + `src/mesh-publish.ts` — every chat send: paw-owned msg id (`msgID` dedup; reads cotal's
-  private `js`, loud if renamed), transient → `◌ sending…` + backoff ≤90s, then ONE `✕ not sent … /retry`;
+  private `conn.js` (0.192), loud if renamed), transient → `◌ sending…` + backoff ≤90s, then ONE `✕ not sent … /retry`;
   degraded never prints, DNS errors are conn state, status flips live in the footer. → [chat.md#connection-state](docs/notes/chat.md#connection-state)
 - `src/link-probe.ts` — a send whose ack timed out PINGs the socket (cotal's public `onConnection`); no PONG in 5s →
   `nc.reconnect()` (nats.js alone takes 4–6 min to notice a silently dropped flow); a reconnect re-sends the in-flight head. → [chat.md#connection-state](docs/notes/chat.md#connection-state)
