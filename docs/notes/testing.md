@@ -272,8 +272,16 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     allocated principal, but an open-mesh seat creates its DM durable only on connect, from the stream's frontier,
     so the stored DM was acked (exit 0) and never delivered. `readyId` now sends only to a seat seen live (waits
     the rest of the 180s boot window), else NOT sent with the retry command (addressing.md). `pnpm check:wake-gate`.
-  - from the 25m seed-123 run (before this review's oracle changes): B8 no hang report, B10 `2-not-resumed`, B3
-    `2-order` once — each to be traced before the schedule goes on.
+  - B3 `2-order` (seen once in the 25m seed-123 run; its out dir is gone, so NOT attributed). Two paths reorder
+    what arrives: (a) a line chat gave up on (`✕ not sent`) and the driver `/retry`d goes out again at the back of
+    the outbox queue, behind newer lines — the header's "unless chat said ✕ not sent", which rule 2 did not
+    honour: it now leaves such lines out (a `✕ not sent` verdict, then a `chat.retry`, between the line's typing
+    and its first receipt); (b) cotal's receiving side: a consumer rebuilt mid-fetch drops the fetched copies
+    unacked (`endpoint-consumers.js` pump, `if (this.conn.nc !== nc) break`) and the `dm_` durable, with no
+    `max_ack_pending`, lets newer lines overtake them until ack_wait (60s) redelivers — cotal-only (nak them, or
+    `max_ack_pending: 1`). A 2-order now names the side ("first receipt is a cotal re-delivery"); if (b), quarantine.
+  - from the 25m seed-123 run (before this review's oracle changes): B8 no hang report, B10 `2-not-resumed` — each
+    to be traced before the schedule goes on.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
