@@ -217,7 +217,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   beads, nice, `acpPermission: allow` default; seat host = Rust `$PAW_HOME/bin/cotal-acp-host-<rev>` built
   from the SAME plugin commit as the vendored tgz (`ACP_HOST_REV`; `paw acp-host install` = git archive +
   cargo --locked, never the working tree; missing → fail loud, `acpHost: ts` = node host); re-vendor = bump
-  `ACP_HOST_REV` + `ACP_PLUGIN_INTEGRITY` together; `check:acp`. → [agents.md#acp](docs/notes/agents.md#acp)
+  `ACP_HOST_REV` + `ACP_PLUGIN_INTEGRITY` together (0.2.0 @ 59fa156, cotal 0.192 control exchange); `check:acp`,
+  `scripts/e2e-acp.ts` (isolated mesh, scripted agent, both hosts). → [agents.md#acp](docs/notes/agents.md#acp)
 - `src/sandbox-kit.ts` + `bin/paw-sandbox-kitauth.mjs` — `agent: kit` + `sandbox: container`: a linux/arm64 kit
   (`$PAW_HOME/bin/linux-arm64/kit`, cross-built from KIT_SRC) runs in the VM, `/paw/kit` ro; ONE provider's ACCESS token
   mirrored ro at `/paw/kit-auth` (`~/.kit/auth.json` symlink; never a refresh token; the launcher refreshes kit's own

@@ -66,8 +66,8 @@ execs claude.
   issued stores (needs the broker on cotal ≥0.111: the team2027 broker is cotal-ai 0.100.2, cotal-host/Dockerfile),
   and only then release the bump. The persona pass doesn't wait on the gate: a fresh start migrates before it
   checks the stores, and a restart with no manager running does the same.
-- `agent: acp` is refused at spawn (src/acp-agent.ts `acpRefusal`): the vendored cotal-connector-acp speaks the
-  pre-0.192 control protocol ([agents.md#acp](agents.md#acp)).
+- `agent: acp`: fixed — cotal-connector-acp 0.2.0 (59fa156) speaks 0.192's control exchange; `acpRefusal` is gone,
+  `ACP_HOST_REV`/`ACP_PLUGIN_INTEGRITY` bumped, `scripts/e2e-acp.ts` ([agents.md#acp](agents.md#acp)).
 - The team2027 broker stays on cotal-ai 0.100.2 (cotal-host/Dockerfile): 0.192 clients against 0.100.2 delivery
   daemons are untested; prove it in the gate.
 
