@@ -60,7 +60,7 @@ import { reasonOf, reasonWord, secsText } from "./ux.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { claudeUserSettingsPath } from "./bypass-consent.ts";
 import { claudeDirs } from "./claude-dirs.ts";
-import { channelPolicyProblem, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
+import { PIN_COMMAND, channelPolicyProblem, claudeSeatPersonas, cotalPluginProblems } from "./cotal-plugin.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import type { PresenceHealth } from "./presence-health.ts";
@@ -1160,7 +1160,8 @@ export function checkCotalPlugin(ctx: DoctorCtx): Row[] {
     const seats = claudeSeatPersonas([...spaceDirs(ctx.pawHome).values()]).length;
     const status = seats ? "fail" : "warn";
     const who = seats ? `${seats} claude ${plural(seats, "persona", "personas")} here refuse` : "no persona here is a claude seat, but a claude spawn refuses";
-    return [{ id: "cotal.plugin", status, fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — ${who}: ${all[0]}`, items: all }];
+    const pin = all.some((p) => p.includes(PIN_COMMAND)) ? { command: `${PIN_COMMAND}  (user-scope marketplace declaration + clone; enables nothing, touches no agent)` } : {};
+    return [{ id: "cotal.plugin", status, fact: `the cotal plugin can't serve a claude seat (${all.length} ${plural(all.length, "problem", "problems")}) — ${who}: ${all[0]}`, items: all, ...pin }];
   }
   const rows: Row[] = [{ id: "cotal.plugin", status: "ok", fact: `cotal plugin ${state!.version} at ${state!.sha.slice(0, 12)} (pinned), allowed by the organization's channel policy` }];
   if (state!.strayCache.length)

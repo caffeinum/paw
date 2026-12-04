@@ -9,9 +9,9 @@
  * `paw doctor` refuse a mismatch here. Never a git or claude spawn; its one write is claude's cached copy of this
  * plugin, which carries paw's patched runtime ({@link preparePluginCache}). A leaf: it never imports cotal.
  *
- * Pinning is the operator's one user-scope step (it enables nothing, adds no hook):
- *   `extraKnownMarketplaces["cotal-mesh"].source.ref = <sha>` in ~/.claude/settings.json, then
- *   `claude plugin marketplace update cotal-mesh`. The plugin is enabled PER LAUNCH only (src/launch-settings.ts).
+ * Pinning is the operator's one user-scope step, `paw plugin pin` (src/commands/plugin.ts): it declares
+ * `extraKnownMarketplaces["cotal-mesh"].source = {git, url, ref: <sha>}` in claude's user settings and re-clones
+ * at the commit; it enables nothing and adds no hook. The plugin is enabled PER LAUNCH only (src/launch-settings.ts).
  */
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -101,9 +101,9 @@ export function isPinnedSource(v: unknown, sha: string): boolean {
   return !!s && s.source === "git" && s.url === COTAL_MARKETPLACE_URL && s.ref === sha;
 }
 
-function pinCommand(sha: string): string {
-  return `set extraKnownMarketplaces["${COTAL_MARKETPLACE}"].source = {"source":"git","url":"${COTAL_MARKETPLACE_URL}","ref":"${sha}"} in ~/.claude/settings.json, then \`claude plugin marketplace update ${COTAL_MARKETPLACE}\``;
-}
+/** The one command that pins the marketplace (src/commands/plugin.ts). */
+export const PIN_COMMAND = "paw plugin pin";
+const pinFix = `\`${PIN_COMMAND}\``;
 
 /** Everything wrong with the cotal plugin on this machine, each with its fix; [] = launchable. */
 export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = connectorVersion()): { problems: string[]; state?: PluginState } {
@@ -117,9 +117,9 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
   if (obj(settings?.enabledPlugins)?.[COTAL_PLUGIN_ID] === true)
     problems.push(`${settingsFile} enables ${COTAL_PLUGIN_ID} at user scope — it adds cotal's hooks to every claude session on this machine; paw enables it per launch. Remove that enabledPlugins key`);
   const declared = obj(obj(obj(settings?.extraKnownMarketplaces)?.[COTAL_MARKETPLACE])?.source);
-  if (!declared) problems.push(`${settingsFile} declares no ${COTAL_MARKETPLACE} marketplace — ${pinCommand(sha)}`);
+  if (!declared) problems.push(`${settingsFile} declares no ${COTAL_MARKETPLACE} marketplace — ${pinFix}`);
   else if (!isPinnedSource(declared, sha))
-    problems.push(`${settingsFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(declared)}, not ${COTAL_MARKETPLACE_URL} pinned at ${sha} (cotal ${version}) — ${pinCommand(sha)}`);
+    problems.push(`${settingsFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(declared)}, not ${COTAL_MARKETPLACE_URL} pinned at ${sha} (cotal ${version}) — ${pinFix}`);
 
   if (existsSync(dirs.userJson) && obj(obj(readJson(dirs.userJson))?.mcpServers)?.cotal !== undefined)
     problems.push(`${dirs.userJson} declares a user-scope MCP server "cotal" — every paw seat would run it beside the plugin's (two seats, one identity). Remove it: \`claude mcp remove cotal --scope user\``);
@@ -127,22 +127,22 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
 
   const knownFile = join(plugins, "known_marketplaces.json");
   const known = existsSync(knownFile) ? obj(obj(readJson(knownFile))?.[COTAL_MARKETPLACE]) : undefined;
-  if (!known) return { problems: [...problems, `claude knows no ${COTAL_MARKETPLACE} marketplace (${knownFile}) — ${pinCommand(sha)}`] };
+  if (!known) return { problems: [...problems, `claude knows no ${COTAL_MARKETPLACE} marketplace (${knownFile}) — ${pinFix}`] };
   const source = obj(known.source);
   // claude lists no marketplace whose record's source differs from its declaration (claude 2.1.336, 2026-12-04):
   // a declaration pinned by hand over an unpinned record leaves every launch without the plugin.
   if (!isPinnedSource(source, sha))
-    problems.push(`${knownFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(source)}, not ${COTAL_MARKETPLACE_URL} pinned at ${sha} (a \`cotal setup\`/\`up\` repoints it to a local dir; claude hides a marketplace whose record differs from its declaration) — ${pinCommand(sha)}`);
+    problems.push(`${knownFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(source)}, not ${COTAL_MARKETPLACE_URL} pinned at ${sha} (a \`cotal setup\`/\`up\` repoints it to a local dir; claude hides a marketplace whose record differs from its declaration) — ${pinFix}`);
   const clone = typeof known.installLocation === "string" ? known.installLocation : undefined;
-  if (!clone || !existsSync(join(clone, ".git"))) return { problems: [...problems, `the ${COTAL_MARKETPLACE} clone ${clone ?? "(no installLocation)"} is missing — \`claude plugin marketplace update ${COTAL_MARKETPLACE}\``] };
+  if (!clone || !existsSync(join(clone, ".git"))) return { problems: [...problems, `the ${COTAL_MARKETPLACE} clone ${clone ?? "(no installLocation)"} is missing — ${pinFix}`] };
   const head = gitHead(clone);
-  if (head !== sha) problems.push(`the ${COTAL_MARKETPLACE} clone ${clone} is at ${head}, not ${sha} (cotal ${version}) — ${pinCommand(sha)}`);
+  if (head !== sha) problems.push(`the ${COTAL_MARKETPLACE} clone ${clone} is at ${head}, not ${sha} (cotal ${version}) — ${pinFix}`);
 
   const pluginDir = join(clone, PLUGIN_SUBDIR);
   const manifest = join(pluginDir, ".claude-plugin", "plugin.json");
   const pluginVersion = existsSync(manifest) ? obj(readJson(manifest))?.version : undefined;
   if (pluginVersion !== version)
-    problems.push(`the cotal plugin in ${pluginDir} is ${JSON.stringify(pluginVersion ?? "missing")}, paw's connector is ${version} — the seat and the launcher refuse each other across releases. ${pinCommand(sha)}`);
+    problems.push(`the cotal plugin in ${pluginDir} is ${JSON.stringify(pluginVersion ?? "missing")}, paw's connector is ${version} — the seat and the launcher refuse each other across releases. ${pinFix}`);
 
   const cacheRoot = join(plugins, "cache", COTAL_MARKETPLACE, "cotal");
   // claude writes a user-scope install record itself the first time a launch's --settings enables the plugin (seen

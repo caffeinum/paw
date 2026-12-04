@@ -117,12 +117,21 @@ through `allowedChannelPlugins` with no dev prompt. What the connector does to c
   erased meets the dialog and ends at cotal's startup bound, named by startupWatch's cause.
 The pin (src/cotal-plugin.ts, checked on EVERY launch and by doctor `cotal.plugin`): `PLUGIN_PINS` maps the
 connector version to the Cotal.git commit its tag names (0.192.0 → 1fa7d3f8b9c3…); `~/.claude/settings.json`
-`extraKnownMarketplaces["cotal-mesh"].source.ref` must be that SHA (claude then never moves the clone), the clone's
+`extraKnownMarketplaces["cotal-mesh"].source.ref` must be that SHA (claude then never moves the clone), so must claude's
+own record (`plugins/known_marketplaces.json`: claude 2.1.336 lists no marketplace whose record differs from its
+declaration — `marketplace update` then answers "not found", `add` refuses a source the declaration doesn't name), the clone's
 HEAD must be it, its `claude-plugin/cotal` plugin.json version must equal the connector's, a cached copy of that
 version must hold either the clone's or paw's patched runtime (anything else is refused; the launch writes paw's
 — `preparePluginCache`: copies the plugin from the clone when claude has no cache yet, replaces each runtime file
 still the clone's with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal`
 MCP entry; an install record (`installed_plugins.json`) is optional, but one must name this version's cache dir.
+`paw plugin pin` (src/commands/plugin.ts) is THE fix for every pin problem, the operator's one user-scope step: it writes the
+pinned declaration (`$CLAUDE_CONFIG_DIR` honoured, paw's settings lock, other keys kept), then `claude plugin marketplace add
+<url>#<sha> --scope user` (an unpinned/absent record: re-records + re-clones at the commit) or `update` (a pinned record whose
+clone moved), with `CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS=300000` unless set (claude's 120s bound timed out on Cotal.git); verifies
+record + HEAD, prints each change, exits 1 while any other plugin problem remains. Never enables the plugin, never touches the
+cache. Idempotent (a pinned machine runs no claude). Proven 2026-12-04 on throwaway CLAUDE_CONFIG_DIRs (unpinned → pinned,
+moved clone, fresh dir, rerun). Doctor `cotal.plugin` names it as its command.
 Doctor also checks the org's cached `remote-settings.json` allows the plugin by an explicit `allowedChannelPlugins`
 entry (no list = claude's default allowlist, which has no cotal-mesh → refused) and flags stray cache copies.
 `paw claude --fg` passes the folder as `cwd` and seals again after its passthrough (`sealClaudeLaunch`): the same

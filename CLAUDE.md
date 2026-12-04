@@ -43,7 +43,8 @@ isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint
 `tls-unsupported`, presence `asleep`, seat process `dist/seat.cjs`, control env `COTAL_CONTROL_KEY`+`_VERSION`
 (`COTAL_CONTROL_TOKEN` refused), control socket only in a private 0700 dir (sandbox: `/tmp/cotal-control/ctl.sock`).
 Claude seats join on the cotal PLUGIN channel only (`--channels plugin:cotal@cotal-mesh`, marketplace pinned per
-cotal release in src/cotal-plugin.ts, checked every launch + doctor `cotal.plugin`; per-launch `--settings`
+cotal release in src/cotal-plugin.ts, checked every launch + doctor `cotal.plugin`, fixed by `paw plugin pin`
+(src/commands/plugin.ts: user-scope declaration + claude's `marketplace add url#sha`, never enables); per-launch `--settings`
 enablement; no `--strict-mcp-config`: the operator's user/local-scope MCP servers are `deniedMcpServers` per launch;
 paw writes its PATCHED connector runtime into claude's plugin cache before each launch; release/restart/manager start
 refuse on plugin problems when they cover a claude persona (else a warning); persona `claudeArgs` dev-channel flag: `server:cotal`-only dropped by paw, anything else
