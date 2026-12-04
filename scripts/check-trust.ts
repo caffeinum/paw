@@ -56,7 +56,7 @@ const REAL_TRUST = `────────────────────
 const t = classifyStartupScreen(REAL_TRUST);
 ok("real trust dialog recognised", t.kind === "trust", JSON.stringify(t));
 ok("trust dialog with the cursor on Yes recognised", classifyStartupScreen(" ❯ 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm").kind === "trust");
-ok("the old dev-channels gate is just an unrecognised prompt now (no plugin seat shows it)", classifyStartupScreen("WARNING: Loading development channels\nEnter to confirm").kind === "other");
+ok("the dev-channels gate is cotal's to answer (a personal plan's plugin seat), never logged as unrecognised", classifyStartupScreen("WARNING: Loading development channels\nEnter to confirm").kind === "devChannel");
 const idle = classifyStartupScreen("╭───╮\n│ > │\n╰───╯\n ⏵⏵ bypass permissions on");
 ok("an idle claude is 'ready'", idle.kind === "ready");
 // The screen behind the 2026-10-05 noise ("unrecognised prompt … bypass permissions on"): claude's idle

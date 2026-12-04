@@ -179,6 +179,9 @@ export type StartupScreen =
   | { kind: "trust" }
   /** claude's normal input box with its mode footer — booted and waiting for input, nothing to answer. */
   | { kind: "ready" }
+  /** claude's dev-channel prompt: a personal plan's plugin seat (src/cotal-plugin.ts channelAdmission) shows it, and
+   *  cotal's runtime answers it (the connector's `confirm`) — nothing for paw to log. */
+  | { kind: "devChannel" }
   | { kind: "other"; prompt: boolean };
 
 const TRUST_YES = /Yes, I trust this folder/;
@@ -202,13 +205,15 @@ export function isIdleInput(text: string): boolean {
 export function classifyStartupScreen(text: string): StartupScreen {
   if (text.split("\n").some((l) => TRUST_YES.test(l))) return { kind: "trust" };
   if (isIdleInput(text)) return { kind: "ready" };
+  if (text.includes("WARNING: Loading development channels")) return { kind: "devChannel" };
   return { kind: "other", prompt: /Enter to confirm|Esc to cancel|\(y\/n\)|\[Y\/n\]/i.test(text) };
 }
 
 /**
  * READ (never answer) claude's startup screen in an agent's tmux window.
  *
- * A plugin-channel seat shows no dev-channels gate: cotal's runtime presses Enter once at the channel's
+ * An allowlisted plugin-channel seat shows no dev-channels gate (a personal plan's does, answered by cotal's runtime
+ * as its `confirm`): cotal's runtime presses Enter once at the channel's
  * registration notice (the connector's `confirm`) and ENDS the seat when it has not shown within 15s. The
  * workspace-trust dialog is no longer answered by anyone — paw pre-trusts the folder (src/cwd.ts, and again
  * in the connector right before the launch), so a dialog on screen means a concurrent claude rewrite won the
