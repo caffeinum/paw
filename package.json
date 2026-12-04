@@ -23,6 +23,7 @@
     "check:github-forward": "node scripts/check-github-forward.ts",
     "check:addressing": "node scripts/check-addressing.ts",
     "check:dm": "node scripts/check-dm.ts",
+    "check:dm-deadline": "node scripts/check-dm-deadline.ts",
     "check:web": "node scripts/check-web.ts",
     "check:office": "node scripts/check-office.ts",
     "check:transcript": "node scripts/check-transcript.ts",

@@ -46,6 +46,21 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   failed (`mesh unreachable — <server> …` vs `"<name>" stayed offline — the mesh is up …`). The publish
   retry re-sends ONE drafted message (`draftDm` + `publishDraft`, JetStream `msgID` dedup), so a retried
   publish whose ack was lost is stored once. paw chat's send path (its own outbox) is untouched.
+- **One deadline owns the verb** (2026-12-04, chaos B1 `4-budget`: `--wait-for 25` gave up after 86-89s — every
+  wait had its own constant). `gateDm` computes `dmDeadline(waitMs)` once and hands it to: the gate's retries;
+  `ensure({ deadline })` — the lifecycle lock queue (else 480s) ends with a `DeadlineError` naming the holder
+  (dm adds `; nothing was sent`), a running manager's readiness wait is the time left (else 20s; at least one
+  probe), then its own "isn't answering"; the broker guard (`setBrokerDeadline`, process-wide: this process IS
+  the verb) — no fresh-connect backoff past it, no dial timeout past it but a 2s floor (`DEADLINE_DIAL_FLOOR_MS`);
+  then the send's presence wait and publish. The publish loop under a budget runs one try always and more only
+  while time is left (the 6-try floor stays for budgetless `sendToPeerId`); with no ack it says what paw knows:
+  `the DM to "<n>" is not confirmed … It may still arrive` when a try may have landed (`mayHaveLanded`: an ack
+  timeout / dropped link), `nothing was sent` when none can have (never issued, broker guard refused it, no
+  stream). Booting paw's own daemons (a local mesh, hub, a FRESH manager) is work, not a wait, and keeps its
+  caps; the wake waits (`readyId` 20s/8s, `ensureAgentSpawned`) are B4's call, not bounded yet. Overrun past
+  the budget: the stage in flight (≤ a 2s dial or one manager probe) + one publish ack (≤5s).
+  `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
+  a live pid, manager SIGSTOPped: each dm ends at its budget).
   `pnpm check:dm` (pure), `scripts/e2e-dm-wait.ts` (own nats-server: down→up delivered once, stays down →
   loud after budget, unknown → immediate, broker restart mid-send → delivered once, broker gone → names the mesh).
 

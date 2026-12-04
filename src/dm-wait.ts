@@ -119,3 +119,25 @@ export function waitExpiredMessage(o: { name?: string; space: string; server: st
     `(it is known from an earlier sighting, not registered here, so paw can't wake it — \`paw ps\` for live names, PAW_DM_WAIT / --wait-for <s> to wait longer)`
   );
 }
+
+/** ensure()'s own wait ran out at `paw dm`'s deadline (lifecycle.ts DeadlineError, naming what it waited on):
+ *  that is the whole dm's answer — nothing was published. Pure. */
+export const deadlineSpentMessage = (e: Error): string => `${e.message}; nothing was sent (PAW_DM_WAIT / --wait-for <s> to wait longer)`;
+
+/**
+ * The publish never got an ack: after the budget (`budgetMs`) or, for a budgetless send, after `tries` tries. Says
+ * only what paw knows. When an attempt may have been stored (src/mesh-publish.ts mayHaveLanded — an ack lost on a
+ * dropping link), the DM is NOT CONFIRMED and may still arrive; a re-run would be a NEW message, so it says to look
+ * for a reply first. When no attempt can have been stored, nothing was sent. Pure.
+ */
+export function unconfirmedMessage(o: { target: string; space: string; server: string; budgetMs?: number; tries: number; lastError: Error; landed: boolean }): string {
+  const within = o.budgetMs !== undefined ? `within ${secs(o.budgetMs)}` : `in ${o.tries} tries`;
+  const why = lastReason(o.lastError);
+  const mesh = `space ${o.space}'s mesh (${o.server})`;
+  if (o.landed)
+    return (
+      `paw: the DM to "${o.target}" is not confirmed — ${mesh} did not acknowledge it ${within}${why ? ` (${why})` : ""}. ` +
+      `It may still arrive: check \`paw inbox\` for a reply before sending it again (a re-send is a new message)`
+    );
+  return `paw: nothing was sent to "${o.target}" — ${mesh} did not take the DM ${within}${why ? ` (${why})` : ""}`;
+}

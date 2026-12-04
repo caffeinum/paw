@@ -356,7 +356,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 ### Messaging → [messaging.md](docs/notes/messaging.md)
 - `src/dm.ts` — `paw dm`: fire-and-forget as "you", consume:false; `-` reads stdin. A KNOWN (roster/ledger) but absent
   name or a down mesh is waited for (`src/dm-wait.ts`, `--wait-for`/`PAW_DM_WAIT`, 20s, one budget), unknown fails at
-  once; publish retries keep one msg id. → [messaging.md#paw-dm](docs/notes/messaging.md#paw-dm)
+  once; publish retries keep one msg id. ONE deadline owns the verb: gate, ensure()'s lock queue + manager wait
+  (`EnsureOpts.deadline`), the broker guard's backoff/dial timeout (`setBrokerDeadline`), publish (no 6-try floor;
+  `not confirmed` vs `nothing was sent`); `check:dm-deadline`. → [messaging.md#paw-dm](docs/notes/messaging.md#paw-dm)
 - `src/mailbox.ts` — the "you" presence beacon daemon (consume:false); also hosts the sleep host; on a remote space it
   keeps the peer ledger (`src/ledger-recorder.ts`: roster + one DM-backlog seed) — chat-peers reads by every id an agent had. → [messaging.md#paw-mailbox](docs/notes/messaging.md#paw-mailbox)
 - `src/artil-relay.ts` — in the mailbox: each artil-linked agent's (`artil link` in its folder) new email/texts/Telegram/

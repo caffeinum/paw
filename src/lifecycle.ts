@@ -55,7 +55,7 @@ import { daemonRoot } from "./release.ts";
 import { pawCotalRoot } from "./cotal-root.ts";
 import { outsideGuiSession, spawnInGuiSession } from "./gui-session.ts";
 import { withManagerControl, type ManagerControl } from "./control.ts";
-import { withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
+import { LockTimeoutError, withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
 import { customServer, isRemoteSpace, pawServer } from "./server.ts";
 import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
@@ -94,7 +94,22 @@ export interface EnsureOpts {
    *  For callers that only stop/start agents on whatever manager runs (relocate): the runtime is the one
    *  the agent already ran under, so the line is noise there (and printed mid-dry-run, it read as a fault). */
   quietForeignManager?: boolean;
+  /** The caller's own deadline (epoch ms) — `paw dm --wait-for`'s one budget (src/dm-wait.ts dmDeadline). It
+   *  owns ensure()'s WAITS: the lifecycle lock queue (else up to {@link LIFECYCLE_LOCK_HOLD_MS}) and a running
+   *  manager's readiness (else {@link MANAGER_READY_MS}) end at it, each with a {@link DeadlineError} or the
+   *  manager's own "isn't answering". Booting paw's own daemons (a local mesh, the hub, a fresh manager) is
+   *  work, not a wait, and keeps its own caps. */
+  deadline?: number;
 }
+
+/** ensure() stopped waiting because the caller's {@link EnsureOpts.deadline} came. The message names what it
+ *  waited on and for how long; the caller adds what that means for its verb. */
+export class DeadlineError extends Error {
+  override name = "DeadlineError";
+}
+
+/** What is left of a deadline, never negative; `undefined` (no deadline) = `otherwise`. */
+const msUntil = (deadline: number | undefined, otherwise: number): number => (deadline === undefined ? otherwise : Math.max(0, deadline - Date.now()));
 
 /** Machine-wide default space. A folder maps to an agent NAME, not a space, so every paw agent
  *  shares ONE mesh and can address its peers. PAW_SPACE overrides for an isolated mesh. */
@@ -285,11 +300,21 @@ export const LIFECYCLE_LOCK_OPTS: LockOpts = { maxWaitMs: LIFECYCLE_LOCK_HOLD_MS
  * pid-stamped, a dead holder broken at once). Async so the lock spans the awaited boot. A waiter says
  * so on stderr once — a cold boot can keep it waiting for a minute, and a silent wait reads as a hang.
  */
-async function withLock<T>(space: string, fn: () => Promise<T>): Promise<T> {
-  return withFileLockAsync(lockPath(space), fn, {
-    ...LIFECYCLE_LOCK_OPTS,
-    onWait: (holder) => console.error(`◌ another paw command${holder !== undefined ? ` (pid ${holder})` : ""} is starting ${space}…`),
-  });
+async function withLock<T>(space: string, fn: () => Promise<T>, deadline?: number): Promise<T> {
+  const path = lockPath(space);
+  try {
+    return await withFileLockAsync(path, fn, {
+      ...LIFECYCLE_LOCK_OPTS,
+      maxWaitMs: Math.min(LIFECYCLE_LOCK_HOLD_MS, msUntil(deadline, LIFECYCLE_LOCK_HOLD_MS)),
+      onWait: (holder) => console.error(`◌ another paw command${holder !== undefined ? ` (pid ${holder})` : ""} is starting ${space}…`),
+    });
+  } catch (e) {
+    if (deadline === undefined || !(e instanceof LockTimeoutError) || e.lockPath !== path) throw e;
+    throw new DeadlineError(
+      `paw: space ${space} is busy — another paw command${e.holder !== undefined ? ` (pid ${e.holder})` : ""} still held its lifecycle lock when this command's time ran out (waited ${Math.round(e.waitedMs / 1000)}s)`,
+      { cause: e },
+    );
+  }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -1684,13 +1709,14 @@ export function logSince(path: string, from: number, tailN = 25): string {
   return buf.toString("utf8").split("\n").filter((l) => l.length > 0).slice(-tailN).join("\n");
 }
 
+/** Probe until the manager answers or `ms` is up — at least one probe, even with no time left. */
 async function managerReady(space: string, server: string, ms = MANAGER_READY_MS): Promise<boolean> {
   const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
+  for (;;) {
     if (await managerAnswers(space, server)) return true;
-    await sleep(150);
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(150, deadline - Date.now()));
   }
-  return false;
 }
 
 /** The slice of {@link ManagerControl} the pre-stop despawn needs (a seam for check:commands). */
@@ -1862,7 +1888,7 @@ export function runtimeMismatchAction(switchRuntime: boolean, envRuntime: string
   return switchRuntime || envRuntime !== undefined ? "switch" : "warn";
 }
 
-async function ensureManagerUp(space: string, server: string, switchRuntime = false, probe?: () => Promise<boolean>, quietForeign = false): Promise<MailboxScan | undefined> {
+async function ensureManagerUp(space: string, server: string, switchRuntime = false, probe?: () => Promise<boolean>, quietForeign = false, deadline?: number): Promise<MailboxScan | undefined> {
   const runtime = resolveRuntime(space);
   let previous: Runtime | undefined; // the known-good runtime we killed on a switch — the rollback target
 
@@ -1944,12 +1970,14 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     // window, and if it still doesn't answer paw fails loud instead of starting a competitor.
     const running = managerProcs(space);
     if (running.length) {
-      if (await managerReady(space, server)) return undefined;
+      // A caller's deadline owns this wait (paw dm --wait-for): it is the time it asked to wait, not 20s.
+      const readyMs = msUntil(deadline, MANAGER_READY_MS);
+      if (await managerReady(space, server, readyMs)) return undefined;
       // Load is named only when it IS high: "load 3" on 18 cores offered as a cause was a guess.
       const load = loadavg()[0];
       const cores = cpus().length;
       throw new Error(
-        `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one · wait a bit, or \`paw restart --full --space ${space}\` if it's hung` +
+        `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one (it had ${Math.round(readyMs / 1000)}s) · wait a bit, or \`paw restart --full --space ${space}\` if it's hung` +
           (load > cores ? ` (host load ${load.toFixed(0)}/${cores})` : "") +
           keeperHangNote(space, running, Date.now()),
       );
@@ -2272,7 +2300,7 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
         probe = async () => answered;
       }
       try {
-        mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager);
+        mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager, opts.deadline);
       } catch (e) {
         managerError = e;
       }
@@ -2281,7 +2309,7 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
     // refused manager start: the fresh start may have stopped the old mailbox to move the personas.
     if (opts.needMesh || opts.needManager) ensureMailbox(space, mailboxes);
     if (managerError !== undefined) throw managerError;
-  });
+  }, opts.deadline);
   // A `paw restart` that failed after despawning left its revive list; the manager is up now, so bring
   // those agents back (src/revive.ts). Lazy import: revive.ts reaches addressing.ts, which imports this.
   if (opts.needManager && existsSync(reviveListPath(space))) await (await import("./revive.ts")).revivePending(space);

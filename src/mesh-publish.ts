@@ -39,6 +39,21 @@ export class NotPublishedError extends Error {
   override name = "NotPublishedError";
 }
 
+/** The broker answered that no stream holds the subject (JetStream's 503 / "no responders"): nothing was stored. */
+const NOT_STORED_RE = /no responders|\b503\b|no stream|stream not found|jetstream is not enabled/i;
+
+/**
+ * Could a publish that failed with `e` still have been stored? Pure. No when it was never issued
+ * ({@link NotPublishedError}, or paw's broker guard refusing it unsent) or when the broker said no stream takes
+ * it; yes for everything else — above all an ack that timed out or a link that dropped after the bytes went out,
+ * where only a later ack of the same msgID can tell.
+ */
+export function mayHaveLanded(e: Error): boolean {
+  if (e instanceof NotPublishedError) return false;
+  if (/paw broker guard: not sent/.test(String((e.cause as Error | undefined)?.message ?? ""))) return false;
+  return !NOT_STORED_RE.test(e.message);
+}
+
 /** cotal ≥0.192 keeps every connection handle on the private `conn` state (`ConnectionState`): `nc` and
  *  `js` are set together on connect and cleared together in the rebuild window. */
 function jsOf(ep: PublishingEndpoint): JsPublisher {

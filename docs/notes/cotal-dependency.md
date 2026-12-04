@@ -323,6 +323,10 @@ What it does, per process:
   `ClosedConnectionError` beside `TimeoutError` (all four connector patches); an install without it throws.
   paw's own teardowns (src/control.ts rails, src/human-inbox.ts) use cotal's `drainAndClose` (≤1s, ref'd timer).
   Upstream nats.js still has the bug: `check:nats-teardown` asserts the unguarded case still exits 13.
+- **deadline** (2026-12-04, chaos B1 `4-budget`): a one-shot verb with a budget (`paw dm --wait-for`; bin/paw.ts
+  `gateDm` → `setBrokerDeadline`, a process-global `Symbol.for("paw.brokerDeadline")`) owns its waits: a fresh
+  connect's backoff never runs past it, and each dial's timeout is clamped to the time left (never below
+  `DEADLINE_DIAL_FLOOR_MS` = 2s, restored after the dial). Daemons never set it. `check:dm-deadline` G1/G2.
 - Loud: `paw broker guard: ✕ … budget spent …` once per trip and `✓ … clears` after; `⚠ … holding this connection's
   broker requests` once per hold and `✓ … answers again` / `reconnected` after — in manager.log, the mailbox log, the
   CLI's stderr, the seat's MCP log.

@@ -84,21 +84,29 @@ const { loadAllCommands, loadCommandsFor } = await import("../src/command-module
 
 /** `paw dm`'s gate: a broker paw doesn't run (PAW_SERVER, a remote space) that is mid-restart — the
  *  team2027 broker redeploys on every push — is waited out within dm's budget instead of refused
- *  (src/dm-wait.ts). The same clock then bounds the send's own presence wait. */
-async function gateDm(ensureFn: () => Promise<unknown>, args: string[], space: string): Promise<void> {
-  const { dmWaitMs, retryUntil, startDmClock, dmDeadline, waitExpiredMessage, waitingForMeshLine } = await import("../src/dm-wait.ts");
-  const { MeshUnreachableError } = await import("../src/lifecycle.ts");
+ *  (src/dm-wait.ts). ONE deadline owns the whole verb: the gate's retries, ensure()'s lock queue and
+ *  manager wait, the broker guard's connect backoff and dial timeouts (this process is the verb, so the
+ *  guard's deadline is process-wide), then the send's presence wait and publish. */
+async function gateDm(ensureFn: (deadline: number) => Promise<unknown>, args: string[], space: string): Promise<void> {
+  const { dmWaitMs, retryUntil, startDmClock, dmDeadline, deadlineSpentMessage, waitExpiredMessage, waitingForMeshLine } = await import("../src/dm-wait.ts");
+  const { DeadlineError, MeshUnreachableError } = await import("../src/lifecycle.ts");
+  const { setBrokerDeadline } = await import("../src/broker-guard.ts");
   const { pawServer } = await import("../src/server.ts");
   const at = args.indexOf("--wait-for");
   const eq = args.find((a) => a.startsWith("--wait-for="));
   const waitMs = dmWaitMs(at >= 0 ? args[at + 1] : eq?.slice("--wait-for=".length));
   startDmClock();
+  const deadline = dmDeadline(waitMs);
+  setBrokerDeadline(deadline);
   const server = pawServer(space);
-  await retryUntil(ensureFn, {
-    deadline: dmDeadline(waitMs),
+  await retryUntil(() => ensureFn(deadline), {
+    deadline,
     retryable: (e) => e instanceof MeshUnreachableError,
     onWait: () => process.stderr.write(`${process.stderr.isTTY ? "\x1b[2m" : ""}${waitingForMeshLine(space, server)}${process.stderr.isTTY ? "\x1b[0m" : ""}\n`),
     expired: (e) => new Error(waitExpiredMessage({ space, server, budgetMs: waitMs, meshUp: false, lastError: e }), { cause: e }),
+  }).catch((e: unknown) => {
+    if (e instanceof DeadlineError) throw new Error(deadlineSpentMessage(e), { cause: e });
+    throw e;
   });
 }
 const { serverFlagFor } = await import("../src/server-flag.ts");
@@ -287,7 +295,7 @@ try {
     // without one must not start failing on a malformed PAW_SERVER or record it never reads.
     const serverFlag = explicitServer(args);
     const vetted = cmd !== "mesh" && serverFlag !== undefined ? withServer(args, serverFlagFor(space, serverFlag)) : args;
-    if (cmd === "dm") await gateDm(() => ensure({ needMesh: true, needManager: true, space }), vetted, space);
+    if (cmd === "dm") await gateDm((deadline) => ensure({ needMesh: true, needManager: true, space, deadline }), vetted, space);
     else if (NEEDS_MANAGER.has(cmd)) await ensure({ needMesh: true, needManager: true, space });
     else if (NEEDS_MESH.has(cmd)) await ensure({ needMesh: true, space });
 

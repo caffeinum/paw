@@ -39,8 +39,8 @@ import {
 } from "./addressing.ts";
 import { isAddressHandle, resolveAddress } from "./address.ts";
 import { classifyEndpointError } from "./conn-state.ts";
-import { absentVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
-import { draftDm, publishDraft } from "./mesh-publish.ts";
+import { absentVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
+import { draftDm, mayHaveLanded, publishDraft } from "./mesh-publish.ts";
 import { readLedger } from "./peer-ledger.ts";
 import { withManagerControl } from "./control.ts";
 import { attachedPlaceholders, composeMessage, peelWords, stageAttachment } from "./images.ts";
@@ -60,8 +60,8 @@ const c = { dim: wrap("2"), cyan: wrap("36"), red: wrap("31") };
 const errDim = (s: string) => (process.stderr.isTTY ? `\x1b[2m${s}\x1b[0m` : s);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** One deadline shared by the connect wait and the presence wait (src/dm-wait.ts). */
-interface Budget {
+/** One deadline shared by the connect wait, the presence wait and the publish (src/dm-wait.ts). */
+export interface Budget {
   ms: number;
   deadline: number;
   space: string;
@@ -247,28 +247,38 @@ function startWithin(ep: CotalEndpoint, budget: Budget): Promise<void> {
   });
 }
 
+/** A budgetless send ({@link sendToPeerId}) tries this many times. */
+export const BUDGETLESS_TRIES = 6;
+const PUBLISH_RETRY_MS = 800;
+
 /** Send, tolerating the boot-race window and a reconnecting link. A just-spawned agent publishes PRESENCE
  *  before it runs `ensureStreams` (cotal endpoint boot order), so a send right after presence can hit a
  *  not-yet-created DM stream ("jetstream is not enabled"); a publish mid-reconnect times out or finds no
- *  `js`. Both are transient, so retry — at least 6 tries, and on until the wait budget ends. Every retry
- *  re-publishes the SAME drafted message (paw-owned id → JetStream `msgID` dedup), so an attempt whose ack
- *  was lost but that did land is not delivered twice. A non-transient error (bad recipient) fails fast. */
-async function unicastResilient(ep: CotalEndpoint, id: string, text: string, budget?: Budget): Promise<void> {
+ *  `js`. Both are transient, so retry. With a `budget` its deadline is the only bound: one try always (each
+ *  waits at most nats.js's JetStream ack timeout), then more only while time is left — no floor of tries past
+ *  it (chaos B1 4-budget). Without one, {@link BUDGETLESS_TRIES}. Every retry re-publishes the SAME drafted
+ *  message (paw-owned id → JetStream `msgID` dedup), so an attempt whose ack was lost but that did land is not
+ *  delivered twice. When none is acked it says what paw knows ({@link unconfirmedMessage}): not confirmed when
+ *  a copy may have landed, nothing sent when none can have. A non-transient error (bad recipient) fails fast.
+ *  Exported for check:dm-deadline. */
+export async function unicastResilient(ep: CotalEndpoint, id: string, text: string, o: { target: string; space: string; server: string; budget?: Budget }): Promise<void> {
   const bootRace = (m: string) => /jetstream is not enabled|no stream|stream not found|no responders|timeout|503/i.test(m);
   const msg = draftDm(ep, id, text);
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 6 || (budget && left(budget) > 0); attempt++) {
+  const more = (tries: number) => (o.budget ? left(o.budget) > 0 : tries < BUDGETLESS_TRIES);
+  let landed = false;
+  for (let tries = 1; ; tries++) {
     try {
       await publishDraft(ep, msg);
       return;
     } catch (e) {
-      lastErr = e;
-      const err = e as Error;
-      if (!bootRace(err.message) && classifyEndpointError(err) !== "transient") throw e;
-      await sleep(800);
+      const err = e instanceof Error ? e : new Error(String(e));
+      if (!bootRace(err.message) && classifyEndpointError(err) !== "transient") throw err;
+      landed ||= mayHaveLanded(err);
+      if (!more(tries))
+        throw new Error(unconfirmedMessage({ target: o.target, space: o.space, server: o.server, budgetMs: o.budget?.ms, tries, lastError: err, landed }), { cause: err });
+      await sleep(o.budget ? Math.min(PUBLISH_RETRY_MS, left(o.budget)) : PUBLISH_RETRY_MS);
     }
   }
-  throw lastErr;
 }
 
 /**
@@ -325,7 +335,7 @@ export async function sendAsYou(opts: {
     const files = attachedPlaceholders(text);
     const away = files.length ? runsElsewhere(space, tgt.name, ep.getRoster().find((p) => p.card.id === tgt.id)?.card) : undefined;
     if (away) throw new Error(`paw: ${elsewhereFiles(tgt.name, away, files)}`);
-    await unicastResilient(ep, tgt.id, text, budget);
+    await unicastResilient(ep, tgt.id, text, { target: tgt.name, space, server, budget });
     return { name: tgt.name, from: ep.card.id };
   } finally {
     await ep.stop().catch(() => {});
@@ -345,7 +355,7 @@ export async function sendToPeerId(opts: { space: string; server: string; id: st
   ep.on("error", (e: Error) => console.error(c.red("! " + e.message)));
   await ep.start();
   try {
-    await unicastResilient(ep, id, text);
+    await unicastResilient(ep, id, text, { target: id, space, server });
     return { from: ep.card.id };
   } finally {
     await ep.stop().catch(() => {});

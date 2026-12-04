@@ -155,9 +155,10 @@ and in a full `--profile ci` run (no `--only`) a behaviour the plan could not sc
   cotal's hand-off to the agent is at-least-once and re-injects (marked) what it could not confirm. A second
   unmarked copy, or a third copy of any kind, fails. B1 also bounds the run-wide re-delivery rate at 2%.
 - **A refusal says why** (`vocab.mjs`): a non-zero exit must use a refusal word (`not sent`, `nothing was sent`,
-  `unreachable`, `offline`, `isn't answering`, `no agent`, `unknown`, `never reached the mesh`, `did not come
-  up`, `process is gone`, `first-run`, `blocker`, `log in`) AND name the agent or the mesh/space/manager. That
-  is the CLI's contract; rewording within it stays green. A crash trace or a bare `exit 1` does not pass.
+  `not confirmed`, `unreachable`, `offline`, `isn't answering`, `no agent`, `unknown`, `never reached the mesh`,
+  `did not come up`, `process is gone`, `first-run`, `blocker`, `log in`) AND name the agent or the
+  mesh/space/manager. That is the CLI's contract; rewording within it stays green. A crash trace or a bare
+  `exit 1` does not pass.
 - **What may end a live agent** (B6, process table): `restart --full`, `restart <agent>`, `stop`, `sleep`, an
   injected kill. `paw start` and a wake (a dm to an agent with no process, the observer's DM to a sleeper, a keeper
   tick) only START one — the copy a wake started may fail on its own. A smart `paw restart` keeps every agent
@@ -240,6 +241,7 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
 | rail-hang | manager control rail never answers, presence alive | B4,B8 / 18 | B8 (needs the rail-only hang shape — not built) | B4 vacuous, B6/B7/B9 red (review run) |
 | close-strands-flush | `src/broker-guard.ts`: drop the `guardTeardown(P, …)` call, and `src/control.ts` back to raw `nc.drain().catch(() => nc.close())` | B1,B5 / 8 | `check:nats-teardown` T1/T2 (red 2026-12-04, guard line alone: 7 ✕, exit 13); chaos `0-loop-drained`, B1 `3-no-reason`, B5 `2-unnamed` | hermetic red 2026-12-04; chaos not yet run |
 | gate-raw | `src/lifecycle.ts` `streamCheckFailure` returns the raw error, and `meshRefusal` back to "auth-mode mismatch" for any failure | B9 / 4, B1 / 8 | `check:dm` (red 2026-12-04: 2 ✕ for the stream check alone); chaos B9 `4-alpha-unnamed`, B1 `3-no-reason` | hermetic red 2026-12-04; chaos not yet run |
+| dm-floor | `src/dm.ts` `unicastResilient`: `more` back to `tries < 6 \|\| left > 0`; `src/broker-guard.ts` without the `untilDeadline()` clamps; `src/lifecycle.ts` `withLock` back to `maxWaitMs: LIFECYCLE_LOCK_HOLD_MS` | B1 / 8 | `check:dm-deadline` (red 2026-12-04: U1/U2 for the floor, G1/G2 for the guard, L1 for the lock — each alone); chaos B1 `4-budget` | hermetic red 2026-12-04; chaos not yet run |
 | untried | no-reconnect (revert the connector reconnect hunk / transport-node pin) → B7; inbox `--json` advances the cursor → B2 `2-json-moved-cursor`; chat outbox re-sends its head under a fresh id → B3 `3-twice`; restart skips a mesh-muted seat → B5 `1-not-revived`; hang watch reports every tick / never → B8; cron fires twice on concurrent ticks / doesn't collapse → B10 | B7 4 · B2 4 · B3 5 · B5 4 · B8/B10 18 | as named | not yet run |
 
 - **Baseline:** the weekly schedule is OFF (`.github/workflows/chaos.yml`) until the unmutated head has a recorded
@@ -260,8 +262,11 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     so a control rail (`maxReconnectAttempts: 0`) drained while its link was down never settled. The broker guard
     now rejects them (`guardTeardown`), paw's raw drains are cotal's bounded `drainAndClose`;
     `pnpm check:nats-teardown` reproduces the exit 13 unguarded and proves both. Now judged as `0-loop-drained`.
-  - `--wait-for 25` dms giving up after 86-89s (B1 `4-budget`) — seen in the dm-loss run's unmutated paths. (The
-    "auth-mode mismatch" during an outage seen in the same runs is the fix above.)
+  - FIXED on `fix/chaos-known-reds` (chaos re-run pending): `--wait-for 25` dms giving up after 86-89s (B1
+    `4-budget`): no deadline owned the verb — the lifecycle lock queue (480s), a running manager's readiness (20s),
+    the publish loop's 6-try floor and the broker guard's fresh-connect backoff/dial timeout each had their own
+    bound. Now `paw dm`'s one deadline owns all four (messaging.md#paw-dm); a publish with no ack says `not
+    confirmed` (added to the refusal vocabulary) or `nothing was sent`. `pnpm check:dm-deadline` + e2e-dm-wait step 8.
   - from the 25m seed-123 run (before this review's oracle changes): B4 round 0 `slow` boot `1-exit0-lost` (also
     seen with the dm mutants, so a baseline failure, not a catch), B8 no hang report, B10 `2-not-resumed`, B3
     `2-order` once — each to be traced before the schedule goes on.
