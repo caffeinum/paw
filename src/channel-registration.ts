@@ -51,10 +51,11 @@ type RecordedLaunch = Omit<ChannelLaunch, "cwd"> & { sandboxed: boolean };
 
 export type ChannelVerdict = { registered: true } | { registered: false; skipped?: string };
 
-/** The verdict in one MCP log's text for this launch: registered once any line says so, else the last skip seen. */
+/** The verdict in one MCP log's text for this launch: registered once any line says so, else the last skip seen.
+ *  claude ends every line with "\n": the text after the last one is a line it is still writing, read next poll. */
 export function channelVerdict(text: string, launch: Pick<ChannelLaunch, "cwd" | "since">): ChannelVerdict {
   let skipped: string | undefined;
-  for (const line of text.split("\n")) {
+  for (const line of text.split("\n").slice(0, -1)) {
     if (!line.includes("Channel notifications")) continue;
     const e = JSON.parse(line) as { debug?: unknown; timestamp?: unknown; cwd?: unknown };
     if (e.cwd !== launch.cwd || typeof e.timestamp !== "string" || Date.parse(e.timestamp) < launch.since || typeof e.debug !== "string") continue;
