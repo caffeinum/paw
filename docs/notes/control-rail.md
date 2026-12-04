@@ -53,6 +53,15 @@ there is no credential system to isolate. `controlCreds` survives for exactly on
 status`'s own JetStream inbox-lag read. **NOT verified live:** every authed path — no PAW_AUTH mesh was
 stood up.
 
+**Each authed instrument is an ISSUANCE (cotal ≥0.111, SPEC 13.15; 2026-12-03).** `callerFor` mints the tier's
+instrument through cotal's own `mintControlInstrument` (@cotal-ai/workspace) — what `cotal ps`/`cotal spawn` present: an
+`issuer` connection stages the ceiling in the space's issued store first, the caller carries the generation, and every
+request rides `ep.v1`. The manager bounds a static SPAWN by the spawner's issued evidence and hands an unissued caller
+no grant at all, so the plain `mintCreds` paw used before refused every spawn on team2027 (the 0.192 rollback). An
+instrument's evidence (no source, no presence key) is exempt from the bound. Verified live on a sealed cotal 0.192
+broker by `scripts/e2e-authed-spawn.ts` (every spawn path, a remote JWT+TLS space) →
+[cotal-dependency.md#spawns-on-an-authed-space-the-control-instrument-is-an-issuance-2026-12-03-rollback](cotal-dependency.md#spawns-on-an-authed-space-the-control-instrument-is-an-issuance-2026-12-03-rollback).
+
 **SPAWN IS AN ACCEPTANCE, NOT AN OUTCOME (the sharpest edge).** Since cotal's P2 item 2 the `spawn`
 reply returns as soon as the identity is ALLOCATED; the old `start` blocked until the agent was ready.
 cotal offers `submitAndFollowGoal` to restore blocking and **paw deliberately does not use it** — the
