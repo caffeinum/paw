@@ -1066,7 +1066,7 @@ for 3m …` / `● mesh connected again after 4m …` pairs, a raw `! getaddrinf
   call, so a re-send through it could deliver twice. `src/mesh-publish.ts` drafts the message (`draftDm` /
   `draftPost`, the exact shape and subject cotal uses) with an id paw owns and publishes it with
   `msgID = id` (`publishDraft`), so a re-publish of a copy that landed is deduped by the stream (2m
-  `duplicate_window` on the DM and chat streams). It reads cotal's PRIVATE `js` client — the one coupling,
+  `duplicate_window` on the DM and chat streams). It reads cotal's PRIVATE `conn.js` client (0.110 had it on the endpoint as `js`) — the one coupling,
   checked loud (`needs a new hook` if a bump renames it); cotal nulls it in its rebuild window, reported as
   cotal's own `reconnecting - try again shortly` (transient). Upstream gap: `unicast`/`multicast` should
   take `opts.id`.

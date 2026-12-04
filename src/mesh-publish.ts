@@ -9,7 +9,7 @@
  *
  * This builds the exact message `unicast` / `multicast` build and publishes it on the same subject with
  * `msgID = message id` — the stream's duplicate window (2 min on the DM and chat streams) collapses a
- * re-publish of a copy that did land. cotal keeps the JetStream client private; reading it is the one
+ * re-publish of a copy that did land. cotal keeps the JetStream client private (`conn.js`); reading it is the one
  * coupling here, checked loud (upstream gap: `unicast`/`multicast` should accept `opts.id`).
  */
 import { randomUUID } from "node:crypto";
@@ -18,7 +18,7 @@ import { chatSubject, isConcreteChannel, parsePrincipalKey, unicastSubject, type
 /** The stream duplicate window both the DM and chat streams are created with (cotal backup-config). */
 export const DEDUP_WINDOW_MS = 2 * 60_000;
 
-/** The slice of a cotal Endpoint this needs — public fields plus the private JetStream client. */
+/** The slice of a cotal Endpoint this needs — public fields plus the private `conn.js` JetStream client. */
 export interface PublishingEndpoint {
   readonly space: string;
   readonly card: { id: string; name: string; role?: string; owner?: string; actor?: string };
@@ -39,12 +39,15 @@ export class NotPublishedError extends Error {
   override name = "NotPublishedError";
 }
 
+/** cotal ≥0.192 keeps every connection handle on the private `conn` state (`ConnectionState`): `nc` and
+ *  `js` are set together on connect and cleared together in the rebuild window. */
 function jsOf(ep: PublishingEndpoint): JsPublisher {
-  if (!("js" in ep)) throw new Error("paw: cotal's Endpoint has no `js` field — paw's retry-safe publish (src/mesh-publish.ts) needs a new hook");
-  const js = (ep as unknown as { js?: JsPublisher }).js;
-  // cotal nulls it in its rebuild window; its own wording for that is "reconnecting - try again shortly".
-  if (!js) throw new NotPublishedError("reconnecting - try again shortly");
-  return js;
+  const conn = (ep as unknown as { conn?: { nc?: object; js?: JsPublisher } }).conn;
+  if (typeof conn !== "object" || conn === null) throw new Error("paw: cotal's Endpoint has no `conn` state — paw's retry-safe publish (src/mesh-publish.ts) needs a new hook");
+  if (conn.js) return conn.js;
+  if (conn.nc) throw new Error("paw: cotal's Endpoint is connected but has no `conn.js` JetStream client — paw's retry-safe publish (src/mesh-publish.ts) needs a new hook");
+  // cotal's own wording for the window with no connection.
+  throw new NotPublishedError("reconnecting - try again shortly");
 }
 
 function sender(ep: PublishingEndpoint): { owner: string; actor: string } {
