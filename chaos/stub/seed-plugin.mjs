@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 const [app] = process.argv.slice(2);
 if (!app) throw new Error("usage: seed-plugin.mjs <paw checkout>");
 const p = await import(pathToFileURL(join(app, "src", "cotal-plugin.ts")).href);
+const { claudeDirs } = await import(pathToFileURL(join(app, "src", "claude-dirs.ts")).href);
 const { claudeConnector } = await import(pathToFileURL(join(app, "node_modules", "@cotal-ai", "connector-claude-code", "dist", "index.js")).href);
 
 const version = p.connectorVersion();
@@ -21,7 +22,7 @@ const sha = p.PLUGIN_PINS[version];
 if (!sha) throw new Error(`seed-plugin: paw pins no ${p.COTAL_MARKETPLACE} commit for cotal ${version}`);
 if (!claudeConnector.pluginRoot) throw new Error("seed-plugin: the connector declares no pluginRoot");
 
-const dirs = p.claudeDirs();
+const dirs = claudeDirs();
 const clone = join(dirs.config, "plugins", "marketplaces", p.COTAL_MARKETPLACE);
 const pluginDir = join(clone, p.PLUGIN_SUBDIR);
 mkdirSync(join(clone, ".git"), { recursive: true });
