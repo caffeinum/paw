@@ -9,7 +9,8 @@ import { ADDRESSING_BRIEF, BACKGROUND_BASH_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHAN
 import { beadsDir } from "./beads-dir.ts";
 import { voiceLineFor } from "./personality.ts";
 import { personaTranscriptRoots, readClaudeArgs, readCwd, readHeadless, readNice, readResumeId, readSandbox, transcriptExists } from "./session.ts";
-import { sandboxHostPath, sandboxLaunch } from "./sandbox.ts";
+import { sandboxHomeDir, sandboxHostPath, sandboxLaunch } from "./sandbox.ts";
+import { channelRegistration, recordChannelLaunch } from "./channel-registration.ts";
 import { refuseHub } from "./hub/paths.ts";
 import { assertCotalPlugin, claudeDirs, COTAL_PLUGIN_CHANNEL, preparePluginCache } from "./cotal-plugin.ts";
 import { assertPluginChannelOnly, toPluginChannel } from "./plugin-launch.ts";
@@ -130,8 +131,9 @@ export function niced(spec: LaunchSpec, nice: number): LaunchSpec {
   return nice === 0 ? spec : { ...spec, command: "/usr/bin/nice", args: ["-n", String(nice), spec.command, ...spec.args] };
 }
 
-/** What claude prints once the plugin's channel is registered — the startup watch's `confirm`. Seen, the runtime
- *  presses Enter once (a no-op on the empty input box) and records the seat `confirmed`. */
+/** What claude prints from the plugin channel flag — the startup watch's `confirm` (cotal requires one for its ready texts
+ *  and blockers). Not the proof: claude may fold it under "N more notice hidden", and prints it even when it skips the
+ *  server. Whether the channel registered is {@link channelRegistration}'s answer, from claude's MCP log. */
 export const PLUGIN_CHANNEL_NOTICE = `messages from ${COTAL_PLUGIN_CHANNEL} inject directly in this session`;
 
 /** cotal's dev-channel wording, which a plugin-channel seat never shows. launchHint goes; the other two are reworded. */
@@ -154,7 +156,10 @@ export function sealClaudeLaunch(args: string[], o: { cwd: string | undefined; h
   });
 }
 
-export const pawConnector: Connector = {
+/** paw's connector, plus the hook paw's manager patch asks once a seat's startup watch ends (src/channel-registration.ts). */
+export type PawConnector = Connector & { channelRegistration(seat: { name: string; cwd: string | undefined }): Promise<string | undefined> };
+
+export const pawConnector: PawConnector = {
   // Inherit EVERY capability the claude connector declares (eventChannel, requires, supportsPrompt, …), then
   // override only the name, the launch and the dev-channel wording. cotal ≥0.5x refuses to start a seat
   // whose connector lacks `eventChannel` ("does not publish an AG-UI event plane") — a hand-copied
@@ -163,8 +168,9 @@ export const pawConnector: Connector = {
   ...claudeCapabilities,
   kind: "connector",
   name: "paw",
-  onceNeedsConfirmed: `its startup did not show the ${COTAL_PLUGIN_CHANNEL} channel registered ("${PLUGIN_CHANNEL_NOTICE}")`,
-  idleWakeNeedsConfirmed: `claude never showed the ${COTAL_PLUGIN_CHANNEL} channel registered, so mesh traffic does not wake it while idle — check \`paw doctor\` (cotal.plugin) and the organization's allowedChannelPlugins`,
+  onceNeedsConfirmed: `claude did not register the ${COTAL_PLUGIN_CHANNEL} channel (its MCP log says why, in manager.log)`,
+  idleWakeNeedsConfirmed: `claude did not register the ${COTAL_PLUGIN_CHANNEL} channel, so mesh traffic does not wake it while idle — manager.log says why; check \`paw doctor\` (cotal.plugin) and the organization's allowedChannelPlugins`,
+  channelRegistration,
   buildLaunch(opts: LaunchOpts): LaunchSpec {
     // Every claude seat is the cotal plugin's (src/cotal-plugin.ts): refuse here, before anything is written,
     // a plugin that isn't exactly this cotal release, and hub mode, which can't serve it.
@@ -191,6 +197,7 @@ export const pawConnector: Connector = {
     // `sandbox: container` (src/sandbox.ts): the seat runs inside the VM, so tracepaper's host-loopback server
     // doesn't apply to it.
     const sandboxed = readSandbox(opts.configPath) !== undefined;
+    recordChannelLaunch(opts.name, sandboxed ? { sandboxHome: sandboxHomeDir(opts.name) } : {});
     // The folder-trust dialog cotal's startup watch used to answer: paw pre-trusts what its own policy trusts
     // (src/cwd.ts) for EVERY spawn here, cotal_spawn peers included. A folder outside it meets the dialog, and the
     // seat ends loudly at cotal's startup bound.

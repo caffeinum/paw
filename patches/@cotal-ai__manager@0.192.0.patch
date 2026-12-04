@@ -102,3 +102,42 @@ index b66d9bf266e858eba9f25005f9ac375d2d06e2ed..9e8849cde27691d4f896880319c061ee
              // The ordinary backoff sleeps through a cancel. That cancel clears itself, and the next attempt reports the revocation.
              if (wait > 0 && await this.waitForRetry(runId, wait + Math.random() * 1_000, false) === "stop")
                  return;
+diff --git a/dist/seat-start.js b/dist/seat-start.js
+index aa68d617fdb2fd3c5b54cf0d5af0454c41ad7ac0..5f31b50dcebcbb09f8b67d04cbe546e4ab0fa713 100644
+--- a/dist/seat-start.js
++++ b/dist/seat-start.js
+@@ -14,6 +14,16 @@ import { foreignEventChannels, ownLists, ownPersona, userMeshEndpointsRefusal }
+ import { activateStaticLifecycle, casStaticSlot, readStaticSlot } from "./static-lifecycle.js";
+ class LegacyEventCountPermissionError extends Error {
+ }
++/* paw patch */ // A connector's own word on its seat's startup (paw: claude's MCP log says the plugin channel registered)
++// decides a watch that ended at the input screen, whatever the screen showed. Its reason, if any, goes to the log.
++async function pawChannelOutcome(connector, managed, outcome) {
++    if (typeof connector.channelRegistration !== "function" || (outcome !== "ready" && outcome !== "confirmed"))
++        return outcome;
++    const why = await connector.channelRegistration({ name: managed.name, cwd: managed.launch?.cwd }).catch((e) => `its channel check threw: ${rejectionText(e)}`);
++    if (why !== undefined)
++        console.error(`! ${managed.name}: ${why}`);
++    return why === undefined ? "confirmed" : "ready";
++}
+ async function startupFailureDetail(a, outcome) {
+     const failure = outcome === "failed" ? "startup confirmation failed" : "the seat exited before startup confirmation completed";
+     try {
+@@ -1140,7 +1150,7 @@ export class SeatStart {
+             // other ends it like a seat that never joined: stopped before the failed terminal, and its
+             // task, never served, cancelled with the verdict.
+             if (onceTask && connector.onceNeedsConfirmed !== undefined) {
+-                const startup = await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs);
++                const startup = await pawChannelOutcome(connector, managed, await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs));
+                 if (managed.terminalizing || this.leaseStopping) {
+                     hooks?.onTerminalDeferred?.();
+                     return { ok: false, error: `${name} was stopped before its startup ended` };
+@@ -1156,7 +1166,7 @@ export class SeatStart {
+             }
+             // An input screen without the prompt allows a plain launch, but mesh traffic cannot wake it.
+             if (!onceTask && connector.idleWakeNeedsConfirmed !== undefined && runtime.reportsStartupOutcome) {
+-                const startup = await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs);
++                const startup = await pawChannelOutcome(connector, managed, await this.awaitStartupOutcome(managed, launchedAt, readinessTimeoutMs));
+                 if (managed.terminalizing || this.leaseStopping) {
+                     hooks?.onTerminalDeferred?.();
+                     return { ok: false, error: `${name} was stopped before its startup ended` };

@@ -53,6 +53,10 @@ allowBuilds:
 #   the whole 6h pass, so the broker's own `cotal doctor auth --fix` is refused LIFECYCLE_BLOCKED while the
 #   daemon creds run out. Patched: "absent" is eligible only with delivery creds in the manager's own store.
 #   Re-key on every cotal bump; propose upstream. → docs/notes/cotal-dependency.md#broker-cred-renewal
+#   And the plugin channel verdict: seat-start.js asks a connector's `channelRegistration({name, cwd})` (paw: claude's
+#   MCP log says the plugin channel registered, src/channel-registration.ts) once a startup watch ends ready/confirmed,
+#   and that answer decides the outcome — claude's screen hides the channel notice. Propose upstream as a connector hook.
+#   → docs/notes/cotal-dependency.md#the-plugin-channel-2026-12-03
 verifyDepsBeforeRun: false
 patchedDependencies:
   '@cotal-ai/connector-claude-code@0.192.0': patches/@cotal-ai__connector-claude-code@0.192.0.patch

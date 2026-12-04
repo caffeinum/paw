@@ -92,8 +92,19 @@ through `allowedChannelPlugins` with no dev prompt. What the connector does to c
   launch (never user/local scope: it would add cotal's 11 hooks to every claude session), every other user-enabled
   plugin that ships MCP servers `false` — enabled at user, or the folder's project/local scope (artil, slack today;
   their skills go with them), `disableClaudeAiConnectors`;
-- `confirm` = claude's registration notice `messages from plugin:cotal@cotal-mesh inject directly in this session`;
-  `onceNeedsConfirmed`/`idleWakeNeedsConfirmed` reworded for it, `launchHint` dropped;
+- `confirm` = claude's channel notice `messages from plugin:cotal@cotal-mesh inject directly in this session` (cotal
+  needs a `confirm` for its ready texts and blockers), `launchHint` dropped. The notice is NOT the proof: claude 2.1.336
+  folds it under "1 more notice hidden (ctrl+o to expand)" (every seat then stored a false "never showed the channel
+  registered" startupNotice), and prints it from the `--channels` flag even when it skips the server. The verdict is
+  claude's own log line (src/channel-registration.ts): `Channel notifications registered` / `Channel notifications
+  skipped: <why>` in its MCP log for `plugin:cotal:cotal` (`<cache>/<cwd segment>/mcp-logs-plugin-cotal-cotal/*.jsonl`;
+  cache = `~/Library/Caches/claude-cli-nodejs` on macOS, `$XDG_CACHE_HOME|~/.cache/claude-cli-nodejs` on linux, a
+  sandboxed seat's under its VM home). buildLaunch records where the launch logs and when; paw's manager patch
+  (seat-start.js `pawChannelOutcome`) asks the connector's `channelRegistration({name, cwd})` once the startup watch
+  ends `ready`/`confirmed`, and that answer decides `confirmed` vs `ready` (→ once tasks refused / the idle-wake
+  startupNotice), the skip reason logged as `! <name>: claude skipped the plugin:cotal@cotal-mesh channel: <why>`
+  (15s bound; no line = says so). `scripts/e2e-plugin-channel.ts` (real claude, throwaway CLAUDE_CONFIG_DIR, own
+  broker): a registered seat whose screen hides the notice stores none, nor on `--resume`; an unregistered one does;
 - refuses hub mode and `headless:` (the hub can't serve a seat whose command comes from the plugin's .mcp.json;
   `paw hub on` and `ensureHub` refuse too; the hub code is dormant). `scripts/e2e-hub.ts` and `scripts/e2e-headless.ts`
   are retired with them: `scripts/e2e-plugin-refusals.ts` (own broker) proves `paw hub on`, `PAW_COTAL_HUB=1` ensure()
