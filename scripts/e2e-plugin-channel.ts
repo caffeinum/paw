@@ -6,7 +6,9 @@
  *   1. logged in → claude logs "Channel notifications registered" → the seat stores NO startupNotice, even when its
  *      screen folds the channel notice under "N more notice hidden";
  *   2. the same agent respawned (`--resume` its pin) → still none;
- *   3. a second agent with the token gone (claude logs "Channel notifications skipped: …") → the startupNotice is
+ *   3. a folder nobody seeded: paw's pre-trust lands in $CLAUDE_CONFIG_DIR/.claude.json (never ~/.claude.json), so
+ *      the first launch never shows claude's folder-trust dialog;
+ *   4. a second agent with the token gone (claude logs "Channel notifications skipped: …") → the startupNotice is
  *      stored and manager.log names claude's skip reason.
  *
  *   PATH=<nats-server dir>:$PATH PAW_HOME=/tmp/<short> PAW_SPACE=chan-test-<n> PAW_RELEASE=dev PAW_COTAL_ROOT=<tmp> \
@@ -73,6 +75,7 @@ const { ensureAgentSpawned, setFolderName } = await import("../src/addressing.ts
 const { ensure, stop, managerLogPath } = await import("../src/lifecycle.ts");
 const { pawServer } = await import("../src/server.ts");
 const { capturePane } = await import("../src/unstick.ts");
+const { classifyStartupScreen } = await import("../src/native-attach.ts");
 
 let fails = 0;
 const ok = (label: string, cond: boolean, detail = "") => {
@@ -137,7 +140,30 @@ try {
   ok("the respawned seat (--resume) stores no startupNotice either", !!r2 && r2.mesh !== "absent" && r2.startupNotice === undefined, JSON.stringify(r2));
   await ctl.despawn("chon");
 
-  // ── 3. not registered ───────────────────────────────────────────────────────────────────────────────
+  // ── 3. trusted in CLAUDE_CONFIG_DIR ─────────────────────────────────────────────────────────────────
+  const fresh = folder("chtrust");
+  editJson(join(cc, ".claude.json"), (o) => delete o.projects[fresh]);
+  const trustOf = (file: string) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).projects?.[fresh]?.hasTrustDialogAccepted : undefined);
+  let booting = true;
+  let sawTrust = false;
+  const watcher = (async () => {
+    while (booting) {
+      if (classifyStartupScreen(capturePane(space, "chtrust") ?? "").kind === "trust") sawTrust = true;
+      await sleep(250);
+    }
+  })();
+  const spawnError = await ensureAgentSpawned(ctl, { space, name: "chtrust", cwd: fresh }).then(() => undefined, (e: Error) => e.message);
+  await sleep(10_000);
+  booting = false;
+  await watcher;
+  const r4 = await settled("chtrust");
+  ok("the unseeded folder's first launch came up", !spawnError && !!r4 && r4.mesh !== "absent", spawnError ?? JSON.stringify(r4));
+  ok("…without ever showing claude's folder-trust dialog", !sawTrust);
+  ok("paw pre-trusted it in $CLAUDE_CONFIG_DIR/.claude.json", trustOf(join(cc, ".claude.json")) === true);
+  ok("…and wrote nothing for it to ~/.claude.json", trustOf(join(homedir(), ".claude.json")) === undefined);
+  await ctl.despawn("chtrust");
+
+  // ── 4. not registered ───────────────────────────────────────────────────────────────────────────────
   setToken(false);
   const at = logFrom();
   await ensureAgentSpawned(ctl, { space, name: "choff", cwd: off });
