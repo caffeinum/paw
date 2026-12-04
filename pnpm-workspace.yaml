@@ -47,6 +47,12 @@ allowBuilds:
 #   run take-back, interrupted-run, renewal reconnect, chat-session retire) take their waits from paw's broker guard
 #   (`globalThis[Symbol.for("paw.brokerRetry")]`, src/broker-guard.ts RETRY_HOOK; absent = a loud throw). Paw-only.
 #   → docs/notes/cotal-dependency.md#broker-guard
+# '@cotal-ai/workspace' — attach on a remote authed space (cotal 0.192): `attachSeat` (attach/attach-seat.js) and
+#   `locateSeat` (control/seat.js) read the roster by the RESOLVED space's NAME, which re-resolves it through cotal's
+#   registry; a paw remote space isn't there (a signer-only record root), so the read took the raw open arm and the sealed
+#   broker refused it ("requires auth, but no credentials were supplied"). Patched: both pass the operator's own
+#   --space/--server, the flags the target was resolved from. Propose upstream (reuse the resolved target for the read).
+#   → docs/notes/cotal-dependency.md#spawns-on-an-authed-space-the-control-instrument-is-an-issuance-2026-12-03-rollback
 # '@cotal-ai/manager' — renewal-lease squat (cotal 0.110 and 0.192 alike): a manager that finds the delivery
 #   daemon ABSENT counts itself eligible and CAS-takes the space's `renewal` lease even when its store holds no
 #   delivery creds (a paw manager dialling a remote broker), then re-signs nothing and heartbeats the lease for

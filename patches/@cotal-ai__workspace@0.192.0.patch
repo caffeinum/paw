@@ -1,7 +1,16 @@
 diff --git a/dist/attach/attach-seat.js b/dist/attach/attach-seat.js
-index faa2f511ee0886489068a3175f2cac46903e3643..5381a639b9fb24299ef891a805d2ba179c159c63 100644
+index faa2f511ee0886489068a3175f2cac46903e3643..b1562859ab8c16fe635dc0678b63a0b7bc6c0c3f 100644
 --- a/dist/attach/attach-seat.js
 +++ b/dist/attach/attach-seat.js
+@@ -175,7 +175,7 @@ async function establishAttachSession(v, on, reconnect, firstAttempt) {
+     // Picker and spawn targets already carry their own immutable principal/lifecycle fence.
+     if (!t.auth.bearer && !v.expectedSeat && !v.expectedTarget) {
+         try {
+-            v.expectedSeat = presenceSeat(await v.control.roster({ space: t.space, server: t.server }), v.name).expectedSeat;
++            v.expectedSeat = presenceSeat(await v.control.roster(/* paw patch: the operator's own target flags, which resolved t — t.space by NAME takes the registry, where a remote paw space isn't, and its raw open arm */ ({ ...(v.space === undefined ? {} : { space: v.space }), ...(v.server === undefined ? {} : { server: v.server }) })), v.name).expectedSeat;
+         }
+         catch (error) {
+             if (!isCommandFailure(error) || error.code !== "TARGET_NOT_FOUND")
 @@ -566,7 +566,7 @@ async function runAttachLoop(vv, pin, reconnect, key, hold) {
              // has already said it detached and will not give the prompt back. Measured before this line
              // existed: press to first output 0.1s, press to EXIT 27.0s with the next attempt 26.9s away,
@@ -24,3 +33,16 @@ index db55826d4b1b07b40209fe6a6e1d4c2477f6edf2..5baf5312fe8b986469de6bd24b7a7166
          }
      }
  }
+diff --git a/dist/control/seat.js b/dist/control/seat.js
+index 9615f8619424844007639c70ddcc77226353ee81..b5841bd09c016a0c55936919e09a513e6bfca1d6 100644
+--- a/dist/control/seat.js
++++ b/dist/control/seat.js
+@@ -105,7 +105,7 @@ export async function locateSeat(client, v, name, opts = {}) {
+         return { kind: "pin", instanceId: probe.auth.managerInstanceId };
+     if (probe.auth.bearer)
+         return { kind: "unpinned" };
+-    const roster = await client.roster({ space: probe.space, server: probe.server });
++    const roster = await client.roster(/* paw patch: the operator's own target flags, which resolved probe — probe.space by NAME takes the registry, where a remote paw space isn't, and its raw open arm */ ({ ...(v.space === undefined ? {} : { space: v.space }), ...(v.server === undefined ? {} : { server: v.server }) }));
+     try {
+         return { kind: "pin", ...presenceSeat(roster, name, { freshRelay: opts.freshRelay, space: probe.space }) };
+     }

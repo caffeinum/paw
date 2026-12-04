@@ -46,7 +46,7 @@ import type { Socket } from "node:net";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registry, seedChannelRegistry, spacePrefix, type Command, type CotalEndpoint, type CotalMessage } from "@cotal-ai/core";
-import { controlCreds, folderForName, personaFilePath } from "./addressing.ts";
+import { channelWriterCreds, controlCreds, folderForName, personaFilePath } from "./addressing.ts";
 import { claudeProjectDir } from "./adopt.ts";
 import { advanceCursor, cursorPath, readCursor } from "./cursor.ts";
 
@@ -1854,7 +1854,7 @@ async function web(argv: string[]): Promise<void> {
         dm: (to, text) => sendAsYou({ space, server, target: sameSpaceAddress(to, space, "paw web"), text }),
         post: async (channel, text) => { await ep.multicast(text, { channel }); },
         seedChannel: async (slug, description, instructions) => {
-          const creds = await controlCreds(space);
+          const creds = await channelWriterCreds(space);
           await seedChannelRegistry({ servers: server, space, ...(creds ? { creds } : {}), file: { channels: { [slug]: { description, instructions } } } });
         },
         invite: async (slug, names) => {

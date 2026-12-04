@@ -48,7 +48,7 @@ cotal release in src/cotal-plugin.ts, checked every launch + doctor `cotal.plugi
 enablement; no `--strict-mcp-config`: the operator's user/local-scope MCP servers are `deniedMcpServers` per launch;
 paw writes its PATCHED connector runtime into claude's plugin cache before each launch; release/restart/manager start
 refuse on plugin problems when they cover a claude persona (else a warning); persona `claudeArgs` dev-channel flag: `server:cotal`-only dropped by paw, anything else
-refused per agent + doctor `personas.channels`; hub/headless refused, `scripts/e2e-plugin-refusals.ts`; cotal's trust replies stay off — they would make the notice match line-exact; the channel verdict is claude's MCP log `Channel notifications registered`, never its screen, via paw's manager patch + `channelRegistration`, `scripts/e2e-plugin-channel.ts`). Open: 0.111's issued-store retention refusal on `paw`/`team2027` (stop-the-world recreate; the 0.100.2 broker
+refused per agent + doctor `personas.channels`; hub/headless refused, `scripts/e2e-plugin-refusals.ts`; cotal's trust replies stay off — they would make the notice match line-exact; the channel verdict is claude's MCP log `Channel notifications registered`, never its screen, via paw's manager patch + `channelRegistration`, `scripts/e2e-plugin-channel.ts`). On an AUTHED space every control instrument is a SPEC 13.15 ISSUANCE (cotal's `mintControlInstrument`, src/control.ts): the manager bounds a spawn by the spawner's issued evidence, and paw's old unissued mint refused every spawn on team2027 (the 2026-12-03 rollback); `scripts/e2e-authed-spawn.ts` runs every spawn path on a sealed broker with a fake `claude` (scripts/fixtures/claude-seat-stub.mjs). `paw attach` on a remote space: paw's workspace patch makes 0.192's attach/locate roster read use the operator's own `--space`/`--server`, not the resolved space's name (which took the raw open arm); e2e-authed-spawn attaches. Open: 0.111's issued-store retention refusal on `paw`/`team2027` (stop-the-world recreate; the 0.100.2 broker
 can't run it). Persona folder key is `pawCwd:` (0.165 refuses `cwd:`, below). Since 0.109.14 the claude launch carries
 `confirmBlockers`, refused without `confirm` like `confirmBefore`/`confirmReady` — headless launches drop all four.
 Since 0.101 a Cotal home reached through a symlink (macOS `/var`, `/tmp`) is refused, so tests realpath their temp
@@ -192,7 +192,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)
 - `src/control.ts` — the ONE door to the manager: v0.4 service endpoint (`resolveService` once, invoke
-  many); ops `ps`/`spawn`/`inspect`/`despawn`/`attach`/`input` (despawn/attach/input targeted by principal triple;
+  many); on an authed space each tier's instrument is an ISSUANCE (`mintControlInstrument`, SPEC 13.15 — an unissued
+  spawner hands on no grant); ops `ps`/`spawn`/`inspect`/`despawn`/`attach`/`input` (despawn/attach/input targeted by principal triple;
   `input` = a line into a PTY seat, what `paw type` uses there — keys stay tmux-only);
   **spawn is an acceptance, not an outcome** — paw then waits for the mesh, judging the launched seat by
   its PID (`src/seat-witness.ts`: COTAL_LIFECYCLE_UID = the reply's uid) and the manager log, never ps alone

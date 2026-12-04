@@ -40,10 +40,8 @@ import {
   DEV_OWNER,
   EpEnvelopeError,
   fetchContractClosure,
-  instancePinnedInstrumentCapabilities,
   invokeCommand,
   lifecycleBlockedFrom,
-  mintCreds,
   mintLifecycleUid,
   newIdentity,
   parseClusterDocument,
@@ -55,7 +53,7 @@ import {
   type EpVerbTarget,
   type ResolvedService,
 } from "@cotal-ai/core";
-import { authDir, loadSpaceAuth } from "@cotal-ai/workspace";
+import { authDir, loadSpaceAuth, mintControlInstrument } from "@cotal-ai/workspace";
 import { pawCotalRoot } from "./cotal-root.ts";
 import { localManagerInstanceId } from "./hosted.ts";
 import { isRemoteSpace } from "./server.ts";
@@ -322,7 +320,7 @@ export class ManagerControl {
 
   private async openRail(tier: Tier, resolveMs: number): Promise<Rail> {
     const instanceId = pinFor(this.space);
-    const { creds, caller } = await callerFor(this.space, tier, instanceId);
+    const { creds, caller } = await callerFor(this.space, this.server, tier, instanceId);
     const nc = await connect({
       servers: this.server,
       // A remote space REQUIRES TLS (its record is tls:// only); a local one stays exactly as it was.
@@ -489,30 +487,34 @@ function hasSpaceAuth(space: string): boolean {
 /**
  * The credential + caller triple for one tier.
  *
- * AUTH MESH: mint the tier's one-shot operator instrument against the space's trust material,
- * pinning a fresh lifecycle uid — the ep reply rail names ONE incarnation, so the caller must hand
- * its own uid back in every request subject it builds. Copied from @cotal-ai/workspace's
- * `connectOrExit` instrument branch; a triple that disagrees with the minted cred is refused at the
- * broker, which surfaces as a describe timeout, i.e. as "the manager is down".
+ * AUTH MESH: the tier's one-shot operator instrument, minted as an ISSUANCE (SPEC 13.15) by cotal's
+ * own `mintControlInstrument` — exactly what `cotal ps`/`cotal spawn` present. Its ceiling is staged
+ * in the space's issued store over an `issuer` connection BEFORE the material exists, and the caller
+ * carries the fresh generation, so every request rides the versioned `ep.v1` rail. cotal ≥0.111's
+ * manager bounds a static spawn by the spawner's issued evidence: an unissued mint (what paw sent
+ * until 2026-12-03) has none, so the spawn hands on no grant, and every paw persona asks for
+ * `allowSubscribe >`, `allowPublish >` and the event plane — every spawn on an authed space was
+ * refused. An instrument's evidence (no source, no presence key) reads as an operator instrument,
+ * which the bound exempts. A fresh lifecycle uid per rail: the ep reply rail names ONE incarnation.
  *
  * OPEN MESH: no credential system. The manager registered its service under DEV_OWNER and the
  * broker enforces nothing, so a fresh DEV_OWNER triple over a bare connection is the whole story —
  * this is cotal's own open-mesh path in `askManager`, not a paw shortcut.
  */
-async function callerFor(space: string, tier: Tier, instanceId?: string): Promise<{ creds?: string; caller: EpCaller }> {
+async function callerFor(space: string, server: string, tier: Tier, instanceId?: string): Promise<{ creds?: string; caller: EpCaller }> {
   const auth = loadSpaceAuth(authDir(pawCotalRoot(space)), space);
-  const identity = newIdentity();
-  const uid = mintLifecycleUid();
   // A remote space without its signer would otherwise dial bare as if the mesh were open.
   if (!auth && isRemoteSpace(space))
     throw new Error(`paw: space "${space}" is remote but no signer loads under ${authDir(pawCotalRoot(space))} — see \`paw mesh add\``);
-  if (!auth) return { caller: { owner: DEV_OWNER, actor: identity.id, uid } };
-  const profile = tier === "admin" ? "control-caller-admin" : "control-caller-privileged";
-  // A pinned rail needs the exact `ep.inst.<endpoint>.<instance>.<command>` rows for that instance
-  // (cotal's `--on`): the class rows alone are refused at the broker on the instance route.
-  const pinned = instanceId !== undefined ? { endpointCapabilities: instancePinnedInstrumentCapabilities(tier, instanceId) } : {};
-  const creds = await mintCreds(auth, identity, profile, { lifecycleUid: uid, ...pinned });
-  return { creds, caller: { owner: DEV_OWNER, actor: identity.id, uid } };
+  if (!auth) return { caller: { owner: DEV_OWNER, actor: newIdentity().id, uid: mintLifecycleUid() } };
+  try {
+    // `instanceId` pins the instrument to that manager instance (cotal's `--on`): the class rows alone
+    // are refused at the broker on the instance route.
+    const { creds, epCaller } = await mintControlInstrument({ server, space, tlsRequired: isRemoteSpace(space), auth }, tier, instanceId);
+    return { creds, caller: epCaller };
+  } catch (e) {
+    throw new Error(`paw: couldn't issue the ${tier} control credential for space "${space}" at ${server} (SPEC 13.15 issuance over an issuer connection): ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
 }
 
 /**

@@ -351,6 +351,12 @@ one-key `presence-probe` cred — [addressing.md#presence-latch-guard](addressin
 
 ## Test
 
+`scripts/e2e-authed-spawn.ts` (`COTAL_BIN=<cotal-ai@0.192.0>/dist/cotal.js node scripts/e2e-authed-spawn.ts`, ~40s, no
+model, no login) is the spawn gate for a sealed broker: every spawn path (`open`, `start`, the dm wake, the sleep host's
+wake, both restarts), `paw attach` and `paw cotal attach` under a pty (the seat's screen, then Ctrl-]), plus hangwatch and `paw web` on a JWT+TLS `cotal up --no-manager` broker, `claude` on the manager's
+PATH being scripts/fixtures/claude-seat-stub.mjs (cotal's real seat from the pinned plugin cache), and a control proving
+the manager refuses an unissued spawner there. `E2E_COTAL_MESH_CLONE=<clone at the pin>` skips the ssh fetch.
+
 `scripts/check-remote.ts` (`pnpm check:remote`, hermetic unit checks) and `scripts/e2e-remote.ts`
 (`COTAL_BIN=<cotal-ai@0.100.0>/dist/cotal.js node scripts/e2e-remote.ts`). The e2e asserts only
 USER-VISIBLE behavior (~16 checks, rewritten 2026-11-18 from ~83 that pinned internals — echo rendering,

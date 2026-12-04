@@ -11,7 +11,7 @@ patchedDependencies:
   '@cotal-ai/connector-opencode@0.192.0': 1c534603cb865095b3e8c43078e7ba41fbb456a955a92a6f114a7f80f41cd5c8
   '@cotal-ai/core@0.192.0': 72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029
   '@cotal-ai/manager@0.192.0': d47f2018334d82e70fcc2157072076e33d2848d60b4f02a913ab12a4d95bf86a
-  '@cotal-ai/workspace@0.192.0': f23928a5421ffcfb1a70b7c19e619a08a598e169bbaecb64fe43b92eda74e0e6
+  '@cotal-ai/workspace@0.192.0': 8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312
   '@nats-io/transport-node@3.4.0': ede15edbd9f8a1316e377cfd578eabd75f247211c205eb756a7d4b6edcb4217e
 
 importers:
@@ -47,7 +47,7 @@ importers:
         version: 0.192.0(@cotal-ai/core@0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029))
       '@cotal-ai/workspace':
         specifier: 0.192.0
-        version: 0.192.0(patch_hash=f23928a5421ffcfb1a70b7c19e619a08a598e169bbaecb64fe43b92eda74e0e6)
+        version: 0.192.0(patch_hash=8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312)
       '@nats-io/jetstream':
         specifier: 3.4.0
         version: 3.4.0
@@ -727,7 +727,7 @@ snapshots:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
       '@cotal-ai/owner-session': 0.192.0
       '@cotal-ai/seat': 0.192.0(@xterm/xterm@5.5.0)
-      '@cotal-ai/workspace': 0.192.0(patch_hash=f23928a5421ffcfb1a70b7c19e619a08a598e169bbaecb64fe43b92eda74e0e6)
+      '@cotal-ai/workspace': 0.192.0(patch_hash=8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312)
       '@nats-io/jetstream': 3.4.0
       '@nats-io/jwt': 0.0.10-5
       '@nats-io/kv': 3.4.0
@@ -792,7 +792,7 @@ snapshots:
       '@clack/prompts': 1.6.0
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
       '@cotal-ai/seat': 0.192.0(@xterm/xterm@5.5.0)
-      '@cotal-ai/workspace': 0.192.0(patch_hash=f23928a5421ffcfb1a70b7c19e619a08a598e169bbaecb64fe43b92eda74e0e6)
+      '@cotal-ai/workspace': 0.192.0(patch_hash=8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312)
       '@lydell/node-pty': 1.2.0-beta.12
       '@nats-io/jetstream': 3.4.0
       '@nats-io/kv': 3.4.0
@@ -826,7 +826,7 @@ snapshots:
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
 
-  '@cotal-ai/workspace@0.192.0(patch_hash=f23928a5421ffcfb1a70b7c19e619a08a598e169bbaecb64fe43b92eda74e0e6)':
+  '@cotal-ai/workspace@0.192.0(patch_hash=8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312)':
     dependencies:
       '@cotal-ai/core': 0.192.0(patch_hash=72e4f2acf3100c269c2cf3e5d657616b6f270ecd65b4c29d80b82a9c14bae029)
       '@cotal-ai/owner-session': 0.192.0
