@@ -91,6 +91,16 @@ export function gitHead(dir: string): string {
   return line.split(" ")[0]!;
 }
 
+/** The one source claude must declare and record for cotal-mesh: the git url, pinned at `sha`. */
+export function pinnedSource(sha: string): { source: "git"; url: string; ref: string } {
+  return { source: "git", url: COTAL_MARKETPLACE_URL, ref: sha };
+}
+
+export function isPinnedSource(v: unknown, sha: string): boolean {
+  const s = obj(v);
+  return !!s && s.source === "git" && s.url === COTAL_MARKETPLACE_URL && s.ref === sha;
+}
+
 function pinCommand(sha: string): string {
   return `set extraKnownMarketplaces["${COTAL_MARKETPLACE}"].source = {"source":"git","url":"${COTAL_MARKETPLACE_URL}","ref":"${sha}"} in ~/.claude/settings.json, then \`claude plugin marketplace update ${COTAL_MARKETPLACE}\``;
 }
@@ -108,7 +118,7 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
     problems.push(`${settingsFile} enables ${COTAL_PLUGIN_ID} at user scope — it adds cotal's hooks to every claude session on this machine; paw enables it per launch. Remove that enabledPlugins key`);
   const declared = obj(obj(obj(settings?.extraKnownMarketplaces)?.[COTAL_MARKETPLACE])?.source);
   if (!declared) problems.push(`${settingsFile} declares no ${COTAL_MARKETPLACE} marketplace — ${pinCommand(sha)}`);
-  else if (declared.source !== "git" || declared.url !== COTAL_MARKETPLACE_URL || declared.ref !== sha)
+  else if (!isPinnedSource(declared, sha))
     problems.push(`${settingsFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(declared)}, not ${COTAL_MARKETPLACE_URL} pinned at ${sha} (cotal ${version}) — ${pinCommand(sha)}`);
 
   if (existsSync(dirs.userJson) && obj(obj(readJson(dirs.userJson))?.mcpServers)?.cotal !== undefined)
@@ -119,8 +129,10 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
   const known = existsSync(knownFile) ? obj(obj(readJson(knownFile))?.[COTAL_MARKETPLACE]) : undefined;
   if (!known) return { problems: [...problems, `claude knows no ${COTAL_MARKETPLACE} marketplace (${knownFile}) — ${pinCommand(sha)}`] };
   const source = obj(known.source);
-  if (source?.source !== "git" || source.url !== COTAL_MARKETPLACE_URL)
-    problems.push(`${knownFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(source)}, not git ${COTAL_MARKETPLACE_URL} (a \`cotal setup\`/\`up\` repoints it to a local dir) — ${pinCommand(sha)}`);
+  // claude lists no marketplace whose record's source differs from its declaration (claude 2.1.336, 2026-12-04):
+  // a declaration pinned by hand over an unpinned record leaves every launch without the plugin.
+  if (!isPinnedSource(source, sha))
+    problems.push(`${knownFile}'s ${COTAL_MARKETPLACE} source is ${JSON.stringify(source)}, not ${COTAL_MARKETPLACE_URL} pinned at ${sha} (a \`cotal setup\`/\`up\` repoints it to a local dir; claude hides a marketplace whose record differs from its declaration) — ${pinCommand(sha)}`);
   const clone = typeof known.installLocation === "string" ? known.installLocation : undefined;
   if (!clone || !existsSync(join(clone, ".git"))) return { problems: [...problems, `the ${COTAL_MARKETPLACE} clone ${clone ?? "(no installLocation)"} is missing — \`claude plugin marketplace update ${COTAL_MARKETPLACE}\``] };
   const head = gitHead(clone);

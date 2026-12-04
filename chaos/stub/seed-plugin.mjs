@@ -40,7 +40,7 @@ merge(join(dirs.config, "settings.json"), (o) => {
   (o.extraKnownMarketplaces ??= {})[p.COTAL_MARKETPLACE] = { source: { source: "git", url: p.COTAL_MARKETPLACE_URL, ref: sha } };
 });
 merge(join(dirs.config, "plugins", "known_marketplaces.json"), (o) => {
-  o[p.COTAL_MARKETPLACE] = { source: { source: "git", url: p.COTAL_MARKETPLACE_URL }, installLocation: clone, lastUpdated: new Date().toISOString() };
+  o[p.COTAL_MARKETPLACE] = { source: { source: "git", url: p.COTAL_MARKETPLACE_URL, ref: sha }, installLocation: clone, lastUpdated: new Date().toISOString() };
 });
 merge(join(dirs.config, "remote-settings.json"), (o) => {
   o.channelsEnabled = true;
