@@ -427,7 +427,7 @@ console.log("persona keys + wake gate");
   await rejects(ensureAgentSpawned(ctl, { space, name, cwd }), /teleported back to the machine it came from/, "a brought-back copy is refused too");
   setPersonaKeys(space, name, { teleported: undefined, teleportedAt: undefined });
   assert(plan.readTeleported(personaFile) === undefined, "no marker, no refusal");
-  assert(startedLine("✓ paw start — 1 started\n  started:      proj (still starting — messages wait in its inbox)\n", "proj"), "paw start's summary: started");
+  assert(startedLine("✓ paw start — 1 started\n  started:      proj (still starting — a dm to it is sent once it joins)\n", "proj"), "paw start's summary: started");
   assert(!startedLine("✓ paw start — 0 started, 1 skipped\n  skipped:      proj (folder gone: /x)\n", "proj"), "paw start's summary: skipped is not started");
   assert(!startedLine("  started:      proj2\n", "proj"), "another name is not this one");
 }

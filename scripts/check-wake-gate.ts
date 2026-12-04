@@ -48,7 +48,12 @@ const {
 } = await import("../src/addressing.ts");
 const { readResumeId } = await import("../src/session.ts");
 const { withFileLockAsync } = await import("../src/lock.ts");
-const { readyId } = await import("../src/dm.ts");
+const { readyId, NotJoinedError, notJoinedMessage, STARTING_JOIN_MS } = await import("../src/dm.ts");
+type RosterEp = Parameters<typeof readyId>[0];
+/** A sender's roster that reads `peers()` on every poll — what readyId watches for the seat's presence. */
+const roster = (peers: () => Array<{ card: { id: string; name: string }; status: string }>): RosterEp => ({ getRoster: peers }) as unknown as RosterEp;
+const livePeer = (name: string, id: string) => ({ card: { id, name }, status: "idle" });
+const quick = { startingMs: 600, stuckMs: 300 };
 
 let failures = 0;
 function assert(cond: boolean, msg: string): void {
@@ -157,6 +162,38 @@ try {
     const r = await ensureAgentSpawned(ctl, { space: "g3", name: "fresh", cwd: folder, probePresence: healthy, timing: fast });
     assert(r.spawned && r.starting === true && r.id === "local.ACTORNEW", `ready timeout + process running → starting, with the allocated principal (${JSON.stringify(r)})`);
     assert(Date.now() - t < 5000, "ready timeout: returns after the readiness wait, no extra blocking");
+
+    // chaos B4 1-exit0-lost: the allocated principal is no address. On an open mesh the seat creates its
+    // DM durable on connect, starting at the stream's frontier, so a DM published before it joined was
+    // acked and never delivered. readyId sends only to a seat seen live, else NOT sent.
+    assert(STARTING_JOIN_MS === FIRST_SPAWN_READY_MS - SPAWN_READY_MS, "starting: a sender waits out the rest of a fresh session's boot window");
+    const errs: string[] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => void errs.push(a.join(" "));
+    let never: unknown;
+    const t0 = Date.now();
+    await readyId(roster(() => []), "fresh", r, quick)
+      .then(
+        (id) => (never = id),
+        (e: unknown) => (never = e),
+      )
+      .finally(() => (console.error = orig));
+    assert(
+      never instanceof NotJoinedError && never.agent === "fresh" && /"fresh" is still starting and did not join the mesh within 1s more — the DM was NOT sent/.test(never.message),
+      `starting + never joins → NOT sent, nothing published to ${r.id} (${String((never as Error)?.message ?? never)})`,
+    );
+    assert(Date.now() - t0 >= quick.startingMs, "starting: it waited the join window before saying no");
+    assert(errs.some((l) => l.includes('"fresh" is still starting — waiting up to')), `starting: says it is waiting for the seat to join (${errs.join(" | ")})`);
+    assert(
+      never instanceof NotJoinedError && notJoinedMessage(never, "g3", "it's done").endsWith(`paw: retry once it's live: paw dm fresh#g3 'it'\\''s done'`),
+      "starting: the refusal ends with the exact retry command, text shell-quoted",
+    );
+    const joinsAt = Date.now() + 250;
+    console.error = () => {};
+    const joined = await readyId(roster(() => (Date.now() >= joinsAt ? [livePeer("fresh", "local.ACTORLIVE")] : [{ card: { id: "local.ACTOROLD", name: "fresh" }, status: "offline" }])), "fresh", r, quick).finally(
+      () => (console.error = orig),
+    );
+    assert(joined === "local.ACTORLIVE", `starting + joins inside the window → sent to the LIVE presence id, never the allocated one (${joined})`);
   }
   {
     const calls: string[] = [];
@@ -393,19 +430,21 @@ try {
       assert(!err && calls.length === 0, `lone seat: past the cap → nothing stopped or started, and no throw (${err || calls.join() || "no calls"})`);
       assert(
         r?.starting === true && r.id === "local.ACTORLONE" && !!r.stuck && r.stuck.includes(`${name} is stuck`) && r.stuck.includes(`${RESTART_CAP}×`) && r.stuck.includes("needs a human"),
-        `lone seat: past the cap → stuck outcome with its inbox address (${JSON.stringify(r)})`,
+        `lone seat: past the cap → stuck outcome with its allocated principal (${JSON.stringify(r)})`,
       );
-      const warn = stuckWarning(name, r!.stuck!, true);
-      assert(warn.startsWith(`⚠ ${name} is stuck`) && warn.includes("message queued in its inbox, it will read it once fixed") && warn.endsWith(`paw open/log/restart ${name}`), `stuck warning (dm/chat): ${warn}`);
-      assert(!stuckWarning(name, r!.stuck!, false).includes("queued"), "stuck warning (global/start): no inbox claim");
-      const errs: string[] = [];
-      const orig = console.error;
-      console.error = (...a: unknown[]) => void errs.push(a.join(" "));
-      const to = await readyId({} as Parameters<typeof readyId>[0], name, r!).finally(() => (console.error = orig));
-      assert(to === "local.ACTORLONE" && errs.some((l) => l === warn), `dm: a stuck seat's message goes to its durable inbox, with the loud warning (${errs.join(" | ")})`);
-      let noId = "";
-      await readyId({} as Parameters<typeof readyId>[0], name, { spawned: false, starting: true, stuck: r!.stuck }).catch((e: Error) => (noId = e.message));
-      assert(noId.includes("is stuck") && noId.includes("nothing could be queued"), "dm: stuck with no mesh address → fails loud, never a silent drop");
+      const warn = stuckWarning(name, r!.stuck!);
+      assert(warn.startsWith(`⚠ ${name} is stuck`) && !warn.includes("queued") && warn.endsWith(`paw open/log/restart ${name}`), `stuck warning: no inbox claim (${warn})`);
+      let notSent: unknown;
+      await readyId(roster(() => []), name, r!, quick).then(
+        (id) => (notSent = id),
+        (e: unknown) => (notSent = e),
+      );
+      assert(
+        notSent instanceof NotJoinedError && notSent.message.includes(warn) && notSent.message.includes("the DM was NOT sent"),
+        `dm: a stuck seat not seen live → NOT sent, never published to its allocated id (${String((notSent as Error)?.message ?? notSent)})`,
+      );
+      const back = await readyId(roster(() => [livePeer(name, "local.ACTORLONE2")]), name, r!, quick);
+      assert(back === "local.ACTORLONE2", `dm: a stuck seat that joins after all → sent to its LIVE id, not the allocated one (${back})`);
       assert(R.readRestartHistory(space, name)?.stuck !== undefined, "lone seat: marked stuck on disk (paw status reads it)");
       age(RESTART_WINDOW_MS * 3);
       const later: string[] = [];
@@ -625,13 +664,13 @@ try {
       console.log(`    refusal: ${r.stuck}`);
       assert(calls.length === 0, `no consent: nothing stopped or started (${calls.join() || "no calls"})`);
       assert(r.stuck === restartRefusal("2027-intern", "g14", why) && r.stuck.endsWith("NOT restarted without your go: `paw restart 2027-intern#g14`"), `no consent: refusal names the exact command (${r.stuck})`);
-      assert(r.starting === true && r.id === "local.ACTORZ", "no consent: still addressable — the message goes to its durable inbox");
+      assert(r.starting === true && r.id === "local.ACTORZ", "no consent: the outcome still names its allocated principal");
       assert(R.readRestartHistory("g14", "2027-intern") === undefined, "no consent: no restart recorded");
-      const errs: string[] = [];
-      const orig = console.error;
-      console.error = (...a: unknown[]) => void errs.push(a.join(" "));
-      const to = await readyId({} as Parameters<typeof readyId>[0], "2027-intern", r).finally(() => (console.error = orig));
-      assert(to === "local.ACTORZ" && errs.some((l) => l.includes("paw restart 2027-intern#g14") && l.includes("message queued")), `dm: refused restart → queued + loud (${errs.join(" | ")})`);
+      const refused = await readyId(roster(() => []), "2027-intern", r, quick).catch((e: Error) => e);
+      assert(
+        refused instanceof NotJoinedError && refused.message.includes("paw restart 2027-intern#g14") && refused.message.includes("NOT sent"),
+        `dm: refused restart → NOT sent + the exact command (${String((refused as Error)?.message ?? refused)})`,
+      );
     }
     {
       const { ctl, calls } = zombie("g15");

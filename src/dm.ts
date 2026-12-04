@@ -25,7 +25,9 @@ import {
   humanEndpointAuth,
   cliRestartConsent,
   ensureAgentSpawned,
+  FIRST_SPAWN_READY_MS,
   SeatAliveError,
+  SPAWN_READY_MS,
   stuckWarning,
   type RestartConsent,
   folderForName,
@@ -110,22 +112,44 @@ function parseArgs(argv: string[]): Args {
  *  A REUSED live agent is already provisioned — its start-reply/presence id is usable at once. */
 export const FRESH_SPAWN_MS = 20_000;
 export const LIVE_AGENT_MS = 8_000;
+/** How long a send waits for a seat that is still starting to join: the rest of a fresh session's boot
+ *  window, of which the wake gate already spent {@link SPAWN_READY_MS}. */
+export const STARTING_JOIN_MS = FIRST_SPAWN_READY_MS - SPAWN_READY_MS;
 
-export async function readyId(ep: CotalEndpoint, name: string, r: { spawned: boolean; id?: string; starting?: true; stuck?: string }): Promise<string> {
-  if (r.stuck) {
-    // The gate gave up restarting it (it never reached the mesh): queue to its durable inbox, say so loudly.
-    if (!r.id) throw new Error(`paw: ${stuckWarning(name, r.stuck, false)} — and it has no mesh address, so nothing could be queued`);
-    console.error(stuckWarning(name, r.stuck, true));
-    return r.id;
+/** A woken seat never joined the mesh in time, so nothing was published to it. */
+export class NotJoinedError extends Error {
+  override name = "NotJoinedError";
+  readonly agent: string;
+  constructor(message: string, agent: string) {
+    super(message);
+    this.agent = agent;
   }
-  if (r.starting) {
-    // Its process runs but it isn't on the mesh yet (ensureAgentSpawned said so). Its principal is
-    // allocated, so the message goes to its durable inbox and lands when the seat drains it.
-    const live = await waitForPeerId(ep, name, LIVE_AGENT_MS);
+}
+
+/**
+ * A seat the wake gate left starting or stuck is sent to only once it is seen live. Its allocated principal
+ * is no proof that its DM inbox exists: on an open mesh (paw's default) the seat creates its durable when it
+ * connects, starting at the DM stream's frontier, so a message stored before that is acked and never
+ * delivered (chaos B4 `1-exit0-lost`). Presence is the proof — cotal binds a seat's consumers before it
+ * publishes presence. Not live in time → {@link NotJoinedError}, nothing sent.
+ */
+export async function readyId(
+  ep: Pick<CotalEndpoint, "getRoster">,
+  name: string,
+  r: { spawned: boolean; id?: string; starting?: true; stuck?: string },
+  waits: { startingMs: number; stuckMs: number } = { startingMs: STARTING_JOIN_MS, stuckMs: LIVE_AGENT_MS },
+): Promise<string> {
+  if (r.stuck || r.starting) {
+    const ms = r.stuck ? waits.stuckMs : waits.startingMs;
+    if (!r.stuck) console.error(errDim(`paw: "${name}" is still starting — waiting up to ${Math.round(ms / 1000)}s for it to join the mesh before sending…`));
+    const live = await waitForPeerId(ep, name, ms);
     if (live) return live;
-    if (!r.id) throw new Error(`paw: "${name}" is still starting and has no mesh address yet — retry once \`paw status\` shows it live`);
-    console.error(`paw: "${name}" is still starting — the message will be delivered by its durable inbox`);
-    return r.id;
+    throw new NotJoinedError(
+      r.stuck
+        ? `paw: ${stuckWarning(name, r.stuck)} — the DM was NOT sent`
+        : `paw: "${name}" is still starting and did not join the mesh within ${Math.round(ms / 1000)}s more — the DM was NOT sent (a seat that hasn't joined has no inbox to hold it)`,
+      name,
+    );
   }
   const id = r.spawned ? await waitForPeerId(ep, name, FRESH_SPAWN_MS) : (r.id ?? (await waitForPeerId(ep, name, LIVE_AGENT_MS)));
   if (!id) throw new Error(`paw: agent "${name}" did not come up in time`);
@@ -236,6 +260,11 @@ export function notSentMessage(e: SeatAliveError, text: string): string {
   return `${e.message}\npaw: "${e.agent}" is alive (pid ${e.pids.join(", ")}) — the DM was NOT sent. Retry once it's reachable: paw dm ${e.agent}#${e.space} ${shellQuote(text)}`;
 }
 
+/** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */
+export function notJoinedMessage(e: NotJoinedError, space: string, text: string): string {
+  return `${e.message}\npaw: retry once it's live: paw dm ${e.agent}#${space} ${shellQuote(text)}`;
+}
+
 /** `ep.start()`, waiting out a DOWN mesh (refused/reset/DNS/timeout) within the budget. Auth and anything
  *  unrecognised still throw at once. Re-calling start() on the same endpoint is safe (startResilient). */
 function startWithin(ep: CotalEndpoint, budget: Budget): Promise<void> {
@@ -329,6 +358,7 @@ export async function sendAsYou(opts: {
     await startWithin(ep, budget);
     const tgt = await resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget).catch((e: unknown) => {
       if (e instanceof SeatAliveError) throw new Error(notSentMessage(e, text));
+      if (e instanceof NotJoinedError) throw new Error(notJoinedMessage(e, space, text), { cause: e });
       throw e;
     });
     // Attachments are paths on THIS machine — an agent running elsewhere would be told about files it can't open.

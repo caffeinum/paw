@@ -1171,7 +1171,7 @@ export async function ensureAgentSpawned(
       const activeMs = lastWrite();
       if (seatBooting(row, activeMs, Date.now())) {
         say(
-          `paw: "${opts.name}" is still starting (process running, transcript written ${Math.round((Date.now() - (activeMs as number)) / 1000)}s ago) — NOT restarting; messages wait in its durable inbox`,
+          `paw: "${opts.name}" is still starting (process running, transcript written ${Math.round((Date.now() - (activeMs as number)) / 1000)}s ago) — NOT restarting; a message is sent once it joins the mesh`,
         );
         return { spawned: false, starting: true, ...(row?.id ? { id: wirePrincipal(row.id) } : {}) };
       }
@@ -1240,13 +1240,13 @@ export async function ensureAgentSpawned(
         if (verdict.kind === "wait") {
           say(
             `paw: "${opts.name}" reads ${row.mesh ?? "?"} with its process running, and was restarted ${verdict.restarts.length}× in the last ${Math.round((now - verdict.restarts[0]) / 60_000)}m without reaching the mesh — ` +
-              `NOT restarting again for ${Math.ceil((verdict.nextAt - now) / 60_000)}m (backoff); messages wait in its durable inbox`,
+              `NOT restarting again for ${Math.ceil((verdict.nextAt - now) / 60_000)}m (backoff); a message is sent only once it joins the mesh`,
           );
           return { spawned: false, starting: true, ...(row.id ? { id: wirePrincipal(row.id) } : {}) };
         }
         if (verdict.kind === "stuck") {
-          // Stuck: no more restarts, but never a dropped message — the caller queues to its durable inbox
-          // (like `starting`) and shows the loud warning; the evidence for the human goes to stderr here.
+          // Stuck: no more restarts. The caller sends only if it joins after all (readyId), else says NOT sent
+          // with the loud warning; the evidence for the human goes to stderr here.
           markStuck(opts.space, opts.name, verdict.restarts, verdict.since);
           const watch = watchStartup();
           watch.poll();
@@ -1259,7 +1259,7 @@ export async function ensureAgentSpawned(
           return { spawned: false, starting: true, stuck, ...(row.id ? { id: wirePrincipal(row.id) } : {}) };
         }
         // A live process is never killed without the operator's go (the repo rule). Ask on a tty; refuse
-        // anywhere else, and leave the message in its durable inbox like the stuck cap above.
+        // anywhere else, and hand the caller the refusal like the stuck cap above.
         const reason = stuckReason(row, activeMs, now);
         const consent = opts.restartLive;
         const go = consent === "allow" || (typeof consent === "function" && (await consent(restartQuestion(opts.name, reason))));
@@ -1572,14 +1572,14 @@ export async function ensureAgentSpawned(
           { name: opts.name, space: opts.space, pids },
         );
       }
-      // Listed, alive, not parked at a prompt: still starting. Its principal is allocated and its durable
-      // inbox exists, so messages wait there and land when it joins.
+      // Listed, alive, not parked at a prompt: still starting. Its principal is allocated, but on an open
+      // mesh its DM inbox is created only when it connects — a sender waits for its presence (readyId).
       if (listed && !watch.stuck()) {
         const activeMs = lastWrite();
         say(
           `paw: "${opts.name}" ${pids.length ? `launched as ${pidText(pids)}, alive,` : "is running but"} not on the mesh yet after ${waited}s` +
             (activeMs ? ` (transcript written ${secs(Date.now() - activeMs)}s ago)` : "") +
-            ` — still starting; messages wait in its durable inbox`,
+            ` — still starting; a message is sent once it joins the mesh`,
         );
         return { spawned: true, id, starting: true };
       }
@@ -1670,10 +1670,11 @@ function healSleep(space: string, name: string, say: (line: string) => void = (l
 
 /** What {@link ensureAgentSpawned} did. `unmanaged`: the agent was already running outside the current
  *  manager (a manager restart spares its agents) and paw is talking to it as is. `starting`: its process
- *  runs but it isn't on the mesh yet — not a failure; DMs to `id` wait in its durable inbox. */
+ *  runs but it isn't on the mesh yet — not a failure, but `id` is no proof its DM inbox exists yet (an
+ *  open-mesh seat creates it on connect), so a sender waits for its presence first (readyId). */
 /** `stuck`: the gate left a non-live seat as is and it needs a human — the restart cap gave up
  *  (src/restart-history.ts), or nobody approved restarting its live process (`restartLive`). The "⚠ …"
- *  headline; `starting` is set too, so messages still go to its durable inbox. `busy`: offline on the
+ *  headline; `starting` is set too, and a sender still waits for its presence before sending. `busy`: offline on the
  *  mesh but its transcript is fresh — left alone, it will drain its inbox when its turn ends. */
 export type SpawnOutcome = { spawned: boolean; id?: string; unmanaged?: true; starting?: true; stuck?: string; busy?: true; elsewhere?: Elsewhere };
 
@@ -1755,9 +1756,9 @@ export function cliRestartConsent(restartFlag: boolean): RestartConsent | undefi
   };
 }
 
-/** The warning a wake caller prints for a stuck seat; `queued` when its message went to the inbox. */
-export function stuckWarning(name: string, stuck: string, queued: boolean): string {
-  return `${stuck}${queued ? "; message queued in its inbox, it will read it once fixed" : ""}: paw open/log/restart ${name}`;
+/** The warning a wake caller prints for a stuck seat. */
+export function stuckWarning(name: string, stuck: string): string {
+  return `${stuck}: paw open/log/restart ${name}`;
 }
 
 /** Evidence that `name` is running even though the manager's ps doesn't list it. */
@@ -2046,7 +2047,7 @@ export async function stopAgent(ctl: ManagerControl, name: string): Promise<bool
 /** Poll the endpoint's roster until a present peer named `name` appears, returning its mesh id, or
  *  undefined on timeout. Used to address an already-running agent (its id isn't in `ps`, only the
  *  roster). Case-insensitive, mirroring cotal's own name resolution. */
-export async function waitForPeerId(ep: CotalEndpoint, name: string, timeoutMs: number, signal?: AbortSignal): Promise<string | undefined> {
+export async function waitForPeerId(ep: Pick<CotalEndpoint, "getRoster">, name: string, timeoutMs: number, signal?: AbortSignal): Promise<string | undefined> {
   const want = name.toLowerCase();
   const deadline = Date.now() + timeoutMs;
   for (;;) {

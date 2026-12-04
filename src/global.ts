@@ -123,9 +123,9 @@ async function globalUp(argv: string[]): Promise<void> {
     // without their go. `paw unstick <name>` is the manual tool.
     console.log(
       stuck
-        ? stuckWarning(name, stuck, false)
+        ? stuckWarning(name, stuck)
         : starting
-        ? `… global agent @${name} still starting (process running, not on the mesh yet) — messages wait in its inbox`
+        ? `… global agent @${name} still starting (process running, not on the mesh yet) — a dm to it is sent once it joins`
         : spawned
           ? `✓ global agent up @${name} — full machine access, cwd ${folder}`
           : `✓ global agent already live @${name}`,

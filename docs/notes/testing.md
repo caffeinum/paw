@@ -267,8 +267,12 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     the publish loop's 6-try floor and the broker guard's fresh-connect backoff/dial timeout each had their own
     bound. Now `paw dm`'s one deadline owns all four (messaging.md#paw-dm); a publish with no ack says `not
     confirmed` (added to the refusal vocabulary) or `nothing was sent`. `pnpm check:dm-deadline` + e2e-dm-wait step 8.
-  - from the 25m seed-123 run (before this review's oracle changes): B4 round 0 `slow` boot `1-exit0-lost` (also
-    seen with the dm mutants, so a baseline failure, not a catch), B8 no hang report, B10 `2-not-resumed`, B3
+  - FIXED on `fix/chaos-known-reds` (chaos re-run pending): B4 round 0 `slow` boot `1-exit0-lost` (also seen with
+    the dm mutants, so a baseline failure, not a catch): a dm to a seat still starting was published to its
+    allocated principal, but an open-mesh seat creates its DM durable only on connect, from the stream's frontier,
+    so the stored DM was acked (exit 0) and never delivered. `readyId` now sends only to a seat seen live (waits
+    the rest of the 180s boot window), else NOT sent with the retry command (addressing.md). `pnpm check:wake-gate`.
+  - from the 25m seed-123 run (before this review's oracle changes): B8 no hang report, B10 `2-not-resumed`, B3
     `2-order` once — each to be traced before the schedule goes on.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a

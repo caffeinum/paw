@@ -82,8 +82,8 @@ export async function startAgents(space: string, targets: Array<{ name: string; 
     );
     for (const o of outcomes) {
       if (o.err) skipped.push(`${o.t.name} (${o.err.message.split("\n")[0]})`);
-      else if (o.r.stuck) stuck.push(stuckWarning(o.t.name, o.r.stuck, false));
-      else started.push(o.r.starting ? `${o.t.name} (still starting — messages wait in its inbox)` : o.t.name);
+      else if (o.r.stuck) stuck.push(stuckWarning(o.t.name, o.r.stuck));
+      else started.push(o.r.starting ? `${o.t.name} (still starting — a dm to it is sent once it joins)` : o.t.name);
     }
   });
   return { started, alive, skipped, stuck };

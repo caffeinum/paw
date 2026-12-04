@@ -410,7 +410,7 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
         if (r.starting) {
           // Its seat runs but isn't on the mesh yet. Not a failed wake: keep the stand-in and the backlog,
           // and wait for THIS seat — the next tick asks the gate again, which won't restart a booting seat.
-          if (!booting.has(name)) sleepLog(space, r.stuck ? `${stuckWarning(name, r.stuck, false)} — stand-in + backlog kept (${why})` : `${name} is still starting — waiting for its seat (stand-in kept, ${why})`);
+          if (!booting.has(name)) sleepLog(space, r.stuck ? `${stuckWarning(name, r.stuck)} — stand-in + backlog kept (${why})` : `${name} is still starting — waiting for its seat (stand-in kept, ${why})`);
           booting.add(name);
           return;
         }

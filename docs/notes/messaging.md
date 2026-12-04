@@ -27,7 +27,8 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   `github:owner/repo[#branch]`, a URL, a host) in every usage/error line — `github:` worked but only `rm`
   listed it. A slow first boot is waited out inside `ensureAgentSpawned` (first-spawn budget 180s while its
   pid lives, control-rail.md) and the DM goes out once it joins (same drafted msg id → `msgID` dedup);
-  listed-but-starting still queues to its durable inbox. When the gate throws `SeatAliveError` (pid alive,
+  a listed-but-starting seat is waited for (`STARTING_JOIN_MS`, 120s more) and sent to once live, else NOT
+  sent — an open-mesh seat has no DM inbox until it connects ([addressing.md](addressing.md)). When the gate throws `SeatAliveError` (pid alive,
   but the manager dropped the seat / it never joined), `sendAsYou` rethrows with `notSentMessage`: "<name>
   is alive (pid N) — the DM was NOT sent. Retry once it's reachable: paw dm <name>#<space> '<text>'"
   (`shellQuote`d). `check:dm`.
