@@ -64,41 +64,52 @@ export const BYPASS_CONSENT_KEY = "skipDangerousModePermissionPrompt";
 export function hasBypassConsent(): boolean {
   const file = claudeUserSettingsPath();
   if (!existsSync(file)) return false;
-  return readSettings(file)[BYPASS_CONSENT_KEY] === true;
+  return readSettings(file, "record claude's bypass-permissions consent")[BYPASS_CONSENT_KEY] === true;
 }
 
-function readSettings(file: string): Record<string, unknown> {
+function readSettings(file: string, purpose: string): Record<string, unknown> {
   const raw = readFileSync(file, "utf8");
   let parsed: unknown;
   try {
     parsed = raw.trim() === "" ? {} : JSON.parse(raw);
   } catch (e) {
-    throw new Error(`paw: ${file} is not valid JSON (${(e as Error).message}); refusing to record claude's bypass-permissions consent in it — fix the file, or run \`claude --permission-mode bypassPermissions\` once and accept`);
+    throw new Error(`paw: ${file} is not valid JSON (${(e as Error).message}); refusing to ${purpose} in it — fix the file`);
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`paw: ${file} is not a JSON object; refusing to record claude's bypass-permissions consent in it`);
+    throw new Error(`paw: ${file} is not a JSON object; refusing to ${purpose} in it`);
   }
   return parsed as Record<string, unknown>;
 }
 
 /**
- * Record claude's bypass consent (`skipDangerousModePermissionPrompt: true`) in the user settings file
- * so a paw seat never meets the dialog. Idempotent (no write when already set), creates the file when
- * claude has never run, preserves every other key and the file's mode, serialized against concurrent
- * paw spawns, atomic (temp + rename). Returns true when it wrote.
+ * Apply `edit` to the user settings file — serialized against concurrent paw writers, atomic (temp + rename),
+ * every other key and the file's mode kept, the file created when claude has never run. `edit` returns false to
+ * write nothing. Returns whether it wrote.
  */
-export function ensureBypassConsent(): boolean {
+export function editClaudeUserSettings(purpose: string, edit: (settings: Record<string, unknown>) => boolean): boolean {
   const file = claudeUserSettingsPath();
   mkdirSync(dirname(file), { recursive: true });
   return withFileLock(`${file}.paw-lock`, () => {
     const exists = existsSync(file);
-    const settings = exists ? readSettings(file) : {};
-    if (settings[BYPASS_CONSENT_KEY] === true) return false;
-    settings[BYPASS_CONSENT_KEY] = true;
+    const settings = exists ? readSettings(file, purpose) : {};
+    if (!edit(settings)) return false;
     const tmp = `${file}.paw-${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode: exists ? statSync(file).mode & 0o777 : 0o644 });
     renameSync(tmp, file);
-    console.error(`paw: recorded Claude Code's bypass-permissions consent (${BYPASS_CONSENT_KEY}: true) in ${file} — paw agents run --permission-mode bypassPermissions unattended`);
     return true;
   });
+}
+
+/**
+ * Record claude's bypass consent (`skipDangerousModePermissionPrompt: true`) in the user settings file
+ * so a paw seat never meets the dialog. Idempotent (no write when already set). Returns true when it wrote.
+ */
+export function ensureBypassConsent(): boolean {
+  const wrote = editClaudeUserSettings("record claude's bypass-permissions consent", (settings) => {
+    if (settings[BYPASS_CONSENT_KEY] === true) return false;
+    settings[BYPASS_CONSENT_KEY] = true;
+    return true;
+  });
+  if (wrote) console.error(`paw: recorded Claude Code's bypass-permissions consent (${BYPASS_CONSENT_KEY}: true) in ${claudeUserSettingsPath()} — paw agents run --permission-mode bypassPermissions unattended`);
+  return wrote;
 }
