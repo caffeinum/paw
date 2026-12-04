@@ -30,6 +30,7 @@ import {
   dlvStream,
   dmDurable,
   dmStream,
+  drainAndClose,
   isConsumerNotFound,
   memberKey,
   mintCreds,
@@ -229,7 +230,7 @@ async function retireHumanInbox(space: string, server: string, creds: string, t:
       });
     }
   } finally {
-    await nc.drain().catch(() => {});
+    await drainAndClose(nc).catch(() => {});
   }
   if (left.length) throw new Error(`paw: chat left its inbox footprint on "${space}": ${left.join("; ")}`);
 }

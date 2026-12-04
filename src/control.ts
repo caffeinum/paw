@@ -38,6 +38,7 @@ import {
   contractStoreContext,
   describeEndpoint,
   DEV_OWNER,
+  drainAndClose,
   EpEnvelopeError,
   fetchContractClosure,
   invokeCommand,
@@ -201,12 +202,13 @@ export class ManagerControl {
   }
 
   /** Close every rail this control opened. Best-effort: a failed drain must never turn a completed
-   *  command into an error the operator sees. */
+   *  command into an error the operator sees. Bounded (`drainAndClose`, ≤1s on a ref'd timer): a raw
+   *  `drain()` on a rail whose link just dropped never settled and drained the CLI's event loop (exit 13). */
   async close(): Promise<void> {
     const rails = [...this.rails.values()];
     this.rails.clear();
     for (const p of rails) {
-      await p.then((r) => r.nc.drain().catch(() => r.nc.close())).catch(() => {});
+      await p.then((r) => drainAndClose(r.nc)).catch(() => {});
     }
   }
 
@@ -239,7 +241,7 @@ export class ManagerControl {
     const key = railKey(this.space, tier);
     const p = this.rails.get(key);
     this.rails.delete(key);
-    await p?.then((r) => r.nc.drain().catch(() => r.nc.close())).catch(() => {});
+    await p?.then((r) => drainAndClose(r.nc)).catch(() => {});
   }
 
   /** Invoke an UNTARGETED command, translating a rail failure into paw's `{ok:false, error}`. */
@@ -334,7 +336,8 @@ export class ManagerControl {
         : await resolveService(nc, this.space, BASELINE_LIFECYCLE_ENDPOINT, caller, { deadlineMs: resolveMs, ...pin });
       return { nc, caller, service };
     } catch (e) {
-      await nc.drain().catch(() => nc.close());
+      // The resolve's own failure is the one to report; teardown must not replace it.
+      await drainAndClose(nc).catch(() => {});
       throw e;
     }
   }
