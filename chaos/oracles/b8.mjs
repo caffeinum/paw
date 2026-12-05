@@ -51,9 +51,13 @@ export function b8(ix) {
   // (5) no `paw global` lives longer than 16 min
   for (const i of incarnations(ix, (p) => (p.role === "cli" && p.verb === "global" ? "global" : null))) if (i.last - i.first > 16 * 60_000) v.push({ rule: "5-global-stuck", msg: `a \`paw global\` tick (pid ${i.pid}) lived ${Math.round((i.last - i.first) / 60_000)} min`, refs: [`ps@${i.first}`] });
 
-  // liveness: the freeze bit (an alpha dm did not succeed normally) and the report arrived
-  const alphaDm = ix.clis.filter((c) => c.argv[0] === "dm" && c.target?.[0] === SPACE && c.start >= fz.begin && c.start <= fz.end && c.end !== null);
-  const bit = alphaDm.some((c) => c.exit !== 0 || c.ms > 10_000);
+  // liveness: the freeze bit (a verb that needs alpha's manager did not succeed normally) and the report arrived. A dm
+  // to a LIVE alpha agent no longer bites: since round 4 it needs neither the lifecycle lock nor the manager (src/dm.ts
+  // dmGate) and is sent while the manager is frozen (round 4's first run: alphaDmHitFreeze false, the report on time);
+  // B8's own `status --problems --space alpha` reads ask the manager, as does a dm that must wake an agent.
+  const onAlpha = (c) => c.target?.[0] === SPACE || (c.argv.includes("--space") && c.argv[c.argv.indexOf("--space") + 1] === SPACE);
+  const alphaVerbs = ix.clis.filter((c) => ["dm", "status"].includes(c.argv[0]) && onAlpha(c) && c.start >= fz.begin && c.start <= fz.end && c.end !== null);
+  const bit = alphaVerbs.some((c) => c.exit !== 0 || c.ms > 10_000);
   const liveness = { hangReports: during.length, inboxReports: inboxDuring.length, recoveryDms: recovery.length, alphaDmHitFreeze: bit, problemsSamples: probs.length };
   return verdict("B8-hung-manager-reported-never-touched", "B8", { violations: v, liveness, livenessOk: bit && during.length >= 1 });
 }
