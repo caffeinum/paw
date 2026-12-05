@@ -317,14 +317,20 @@ if (MODE === "setup") await setup();
     const off = Date.now() - t0;
     const pause = (plan.keeper.pauses ?? []).find((p) => off >= p.from && off < p.until);
     if (pause) {
+      // A tick running at `from` is never cut short (launchd starts no tick, it doesn't kill one), so the pause
+      // can begin late; it still lasts its planned length from when it began — B10's liveness needs the full gap.
       const fid = `keeper-pause-${pause.from}`;
-      if (pause.fault) fl("fault.begin", { fid, fault: "keeper-pause", target: "keeper loop", params: {}, behaviour: pause.behaviour, until: t0 + pause.until });
-      await at(pause.until);
+      const until = Math.max(pause.until, off + (pause.until - pause.from));
+      if (pause.fault) fl("fault.begin", { fid, fault: "keeper-pause", target: "keeper loop", params: {}, behaviour: pause.behaviour, until: t0 + until });
+      await at(until);
       if (pause.fault) fl("fault.end", { fid, fault: "keeper-pause" });
       continue;
     }
     await keeperTick();
-    await sleep(plan.keeper.gapMs);
+    // the gap ends early at a planned pause — or at once for one already due (the tick ran across its start)
+    const now = Date.now() - t0;
+    const next = (plan.keeper.pauses ?? []).filter((p) => p.until > now).map((p) => p.from).sort((a, b) => a - b)[0];
+    await sleep(Math.min(plan.keeper.gapMs, next === undefined ? Infinity : Math.max(0, next - now)));
   }
 })();
 
