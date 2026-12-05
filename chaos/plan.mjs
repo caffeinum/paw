@@ -452,7 +452,11 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       { method: "stop", variant: "normal", fault: "nats-restart" },
       { method: "crash", variant: "normal", fault: "latency" },
     ];
-    const holdOf = (tr) => (tr.variant === "normal" ? 100 * S : 170 * S);
+    // never-join holds past paw's honest no: its dms (sent at once, the last at +8s) wait 60s for the seat + 120s for a
+    // starting seat to join, so the variant fails every boot until +205s, then the cleanup stop and recovery dm. At
+    // 125s the cleanup stop and recovery wake satisfied the waiting dm, and "said no" never ran (1010885373, round 2).
+    const NEVER_JOIN = { until: 205 * S, cleanup: 210 * S, recovery: 220 * S };
+    const holdOf = (tr) => (tr.variant === "normal" ? 100 * S : tr.variant === "never-join" ? NEVER_JOIN.recovery + 30 * S : 170 * S);
     const shieldOf = (tr) => (tr.variant === "normal" ? 75 * S : 110 * S);
     const clearOfRestarts = (t, hold) => !restarts.some((r) => t + hold > r.at - 40 * S && t - 10 * S < r.at + r.len);
     const freeAt = Object.fromEntries(pool.map((a) => [a, 0]));
@@ -465,14 +469,19 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     // there tests B7, not the wake (in a short window the drop sits at its end)
     let t = full && b7 ? b7.dropUntil + 150 * S : chaosFrom + 40 * S;
     const clearOf = (from, to, tag) => tl.clear(from, to, tag) && !blocks.some((b) => b.tags.includes(tag) && from < b.to && to > b.from);
-    for (let k = 0; k < trials.length && t < chaosTo - 90 * S; ) {
-      const tr = trials[k];
+    // first fit in trial order: a trial that can't start at t (never-join's long hold straddling a restart) lets the next
+    // ones go first instead of holding every later trial back (90 of 300 plans then lost B1/B2's net slots)
+    const placed = new Set();
+    while (placed.size < trials.length && t < chaosTo - 90 * S) {
       const a = pool.find((x) => freeAt[x] <= t);
-      const ok = a && clearOfRestarts(t, holdOf(tr)) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || clearOf(t, t + 60 * S, "net")) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop"));
-      if (!ok) {
+      const fits = (tr) => clearOfRestarts(t, holdOf(tr)) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || clearOf(t, t + 60 * S, "net")) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop"));
+      const k = a ? trials.findIndex((tr, i) => !placed.has(i) && fits(tr)) : -1;
+      if (k === -1) {
         t += 10 * S;
         continue;
       }
+      const tr = trials[k];
+      placed.add(k);
       freeAt[a] = t + holdOf(tr) + 10 * S;
       rounds.push({ round: rounds.length, at: t, agent: a, method: tr.method, variant: tr.variant, triple: !!tr.triple, fault: tr.fault ?? null });
       if (!tr.fault) blocks.push({ name: `b4-${k}`, from: t - 5 * S, to: t + shieldOf(tr), tags: ["net", "b4"] });
@@ -480,7 +489,6 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       if (tr.fault === "latency") faults.push({ at: t + 1 * S, fault: "toxic", toxic: { type: "latency", attributes: { latency: 2500, jitter: 500 } }, durationMs: 40 * S, behaviour: "B4" });
       if (tr.fault) blocks.push({ name: `b4f-${k}`, from: t, to: t + 60 * S, tags: ["net", "fault"] });
       if (tr.fault === "latency") blocks.push({ name: `b4f-toxi-${k}`, from: t - 1 * S, to: t + 46 * S, tags: ["toxi"] });
-      k++;
       t += R.int(38, 45) * S;
     }
     if (rounds.length < trials.length) {
@@ -498,9 +506,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       else if (method === "sleep") step({ at: t, kind: "cli", lane: "b4", behaviour: "B4", argv: ["sleep", a, "--now", "--force", "--space", "beta"], intent: "sleep", target: ["beta", a], action: { intent: "sleep", space: "beta", agent: a }, round: i });
       else step({ at: t, kind: "signal", sig: "SIGKILL", target: { proc: "stub", space: "beta", name: a }, behaviour: "B4", action: { intent: "kill-stub", space: "beta", agent: a }, round: i });
       // a failing variant applies to EVERY boot of the trial (a second dm's respawn fails the same way); slow, once
-      const knob = variant === "slow" || variant === "normal" ? { after: t, mode: variant } : { after: t, until: t + 125 * S, mode: variant };
+      const knob = variant === "slow" || variant === "normal" ? { after: t, mode: variant } : { after: t, until: t + (variant === "never-join" ? NEVER_JOIN.until : 125 * S), mode: variant };
       (stubs[`beta/${a}`] ??= {}).bootModes = [...(stubs[`beta/${a}`].bootModes ?? []), knob];
-      const wait = R.int(0, 30) * S;
+      const drawn = R.int(0, 30) * S;
+      const wait = variant === "never-join" ? 0 : drawn;
       const k = triple ? 3 : R.int(1, 3);
       for (let j = 0; j < k; j++)
         step({ at: t + 2 * S + wait + (triple ? 0 : j * 3 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, variant, method, triple, timeoutMs: 5 * M });
@@ -508,8 +517,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       step({ at: t + 25 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i });
       if (variant === "exit1" || variant === "blocker") step({ at: t + 120 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i, deadRead: true });
       if (variant === "normal") obs({ at: t + 50 * S + wait, op: "probe", space: "beta", target: a, nonce: nonce(), recall: true, behaviour: "B4", round: i, phase: "after" });
-      if (variant === "never-join" || variant === "blocker") step({ at: t + 130 * S, kind: "cli", lane: "b4", behaviour: "B4", argv: ["stop", a, "--space", "beta"], intent: "stop", target: ["beta", a], action: { intent: "stop", space: "beta", agent: a }, round: i, cleanup: true });
-      if (variant !== "normal") step({ at: t + 140 * S, kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M });
+      if (variant === "never-join" || variant === "blocker") step({ at: t + (variant === "never-join" ? NEVER_JOIN.cleanup : 130 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["stop", a, "--space", "beta"], intent: "stop", target: ["beta", a], action: { intent: "stop", space: "beta", agent: a }, round: i, cleanup: true });
+      if (variant !== "normal") step({ at: t + (variant === "never-join" ? NEVER_JOIN.recovery : 140 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M });
     }
     setup.wakeRounds = rounds;
   } else notRun("B4", "filtered out");
