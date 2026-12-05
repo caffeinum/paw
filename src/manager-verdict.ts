@@ -20,7 +20,7 @@
  * The probe's timeouts are generous next to the link: it only runs on a link under {@link SLOW_LINK_MS}, and a
  * resolve + `ps` get 10s each (hangwatch's own probe budget).
  */
-import { connectVerdict, diagnoseConnect } from "./connect-diag.ts";
+import { checkLink, SLOW_LINK_MS, type LinkCheck } from "./connect-diag.ts";
 import { ManagerControl } from "./control.ts";
 import { MeshUnreachableError } from "./lifecycle.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
@@ -32,13 +32,7 @@ export type ManagerVerdict =
   /** The link was slow or dropped, or the probe was refused: no verdict on the manager either way. */
   | { kind: "unknown"; why: string };
 
-/** One greeting from the broker: how long it took, or why there was none (a fixed reason word). */
-export type LinkCheck = { ok: true; ms: number } | { ok: false; why: string };
-
-/** A greeting slower than this makes the link too slow to judge a manager through. A local broker greets in ms. */
-export const SLOW_LINK_MS = 500;
-/** Each step of the broker check (TCP, INFO, TLS): a link slower than this reads as down, and is waited out. */
-export const LINK_STEP_MS = 5_000;
+export { SLOW_LINK_MS, type LinkCheck };
 /** The manager's readiness window on a working link — ensure()'s own (MANAGER_READY_MS). */
 export const MANAGER_JUDGE_MS = 20_000;
 /** The window when the manager has no responder on the mesh: the broker guard's longest redial wait + the readiness window. */
@@ -123,15 +117,6 @@ export async function judgeManager(space: string, server: string, o: JudgeOpts, 
   }
   if (slowest >= SLOW_LINK_MS) return slow(slowest);
   return { kind: "silent", why: `no answer in ${secsText(d.now() - start)} over a link that greets in ${slowest}ms (${tries} ${tries === 1 ? "try" : "tries"}; last: ${last})` };
-}
-
-/** The broker's greeting through `diagnoseConnect` — raw TCP + INFO (+ TLS), no credentials needed. */
-export async function checkLink(server: string): Promise<LinkCheck> {
-  const t = await diagnoseConnect(server, { stepMs: LINK_STEP_MS });
-  const ok = (step: string) => t.steps.some((x) => x.step === step && x.outcome === "ok");
-  const answered = ok("tcp") && (t.info?.tlsRequired || t.tlsFirst ? ok("tls") : ok("info"));
-  if (!answered) return { ok: false, why: connectVerdict("unreachable", t).word };
-  return { ok: true, ms: t.steps.filter((s) => s.step !== "dns").reduce((sum, s) => sum + s.ms, 0) };
 }
 
 export const realJudgeDeps: JudgeDeps = {

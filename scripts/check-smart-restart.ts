@@ -282,6 +282,20 @@ console.log("judgeManager");
   ok(classifyPsMiss({ ok: false } as { error?: string }).kind === "silent", "classifyPsMiss: a refusal with no text is silence, never a guess");
 }
 
+console.log("slow links read as slow, not dead (chaos round 2, item 10)");
+{
+  const { probeTimeouts, READY_PROBE_MS } = await import("../src/lifecycle.ts");
+  const fast = probeTimeouts(3);
+  ok(fast.resolveMs === READY_PROBE_MS && fast.psMs === 2000, "a working link keeps the fast readiness probe (an early attempt must fail fast and retry)", fast);
+  const slowT = probeTimeouts(1500);
+  ok(slowT.resolveMs === 18_000 && slowT.psMs === 6000, "a 1.5s link gets timeouts that fit its ~10 round trips (a 1.5s resolve failed every attempt; measured 15s)", slowT);
+  const lc = readFileSync(join(REPO, "src", "lifecycle.ts"), "utf8");
+  ok(/const link = await checkLink\(server\);\s*const slow = link\.ok && link\.ms >= SLOW_LINK_MS;\s*if \(await managerReady\(space, server, readyMs, probeTimeouts\(slow \? link\.ms : 0\)\)\)/.test(lc), "ensure(): the readiness wait for a running manager measures the link first and probes with timeouts that fit it");
+  ok(/resolveMs: t\.resolveMs, only: \["ps"\]/.test(lc), "the readiness probe resolves only `ps` (the one command it sends)");
+  ok(/didn't answer through a slow link — the broker's greeting took/.test(lc), "…a slow link that still doesn't carry an answer is said as a slow link, never as a hung manager");
+  ok(/isReachable\(server, \{ \.\.\.\(creds \? \{ creds \} : \{\}\), timeoutMs: LINK_STEP_MS \}\)/.test(lc), "ensureMesh probes the broker with the 5s link step, not cotal's 1s (a 1.5s greeting is a broker that answers)");
+}
+
 console.log("releaseIdOfRoot");
 ok(releaseIdOfRoot(rel("abc123def456")) === "abc123def456", "a release dir → its id");
 ok(releaseIdOfRoot(join(rel("abc123def456"), "src")) === undefined, "a path inside a release isn't a root");

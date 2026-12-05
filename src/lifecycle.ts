@@ -61,7 +61,7 @@ import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
-import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
+import { checkLink, connectVerdict, diagnoseConnect, explainConnectFailure, LINK_STEP_MS, serverHostPort, SLOW_LINK_MS } from "./connect-diag.ts";
 import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
 import { reasonOf } from "./ux.ts";
 import { retryUntil } from "./dm-wait.ts";
@@ -879,16 +879,29 @@ async function ensureSpaceAuth(space: string): Promise<void> {
  * adopt an already-running manager (the operator's or a prior paw) instead of starting a second
  * one that would split queue-grouped control requests.
  */
-async function managerAnswers(space: string, server: string): Promise<boolean> {
+async function managerAnswers(space: string, server: string, t: ProbeTimeouts = probeTimeouts(0)): Promise<boolean> {
   // `creds` used to be a parameter (probeCreds' output). ManagerControl mints its own per-tier
   // instrument from the same space auth material, so passing one in would be a second answer to
   // "which credential does a control call use" — and the tier now follows the command, which a
   // caller-supplied cred cannot express.
   try {
-    return await withManagerControl(space, server, async (ctl) => (await ctl.ps(2000)).ok, { resolveMs: READY_PROBE_MS });
+    // The resolve narrowed to `ps`, the one command a readiness probe sends (src/control.ts resolveCommands): through a
+    // 1.5s link a full resolve took 21s, this one 15s — and both are the same tamper-checked walk.
+    return await withManagerControl(space, server, async (ctl) => (await ctl.ps(t.psMs)).ok, { resolveMs: t.resolveMs, only: ["ps"] });
   } catch {
     return false; // a probe failure is just "no manager" — never a thrown startup
   }
+}
+
+export type ProbeTimeouts = { resolveMs: number; psMs: number };
+/** The readiness probe's timeouts for a link whose broker greeting took `linkMs`. On a working link the short
+ *  {@link READY_PROBE_MS} (a probe made before the manager registers must fail fast and retry); on a slow one a
+ *  resolve is several round trips, so that cap failed every attempt and a healthy manager read as hung — the keeper
+ *  tick held a space's lifecycle lock 107s with "isn't answering — it had 20s" under a 1.5s latency toxic (chaos
+ *  round 2). Pure. */
+export function probeTimeouts(linkMs: number): ProbeTimeouts {
+  // Measured through a 1.5s downstream link: the narrowed resolve + ps took 15s (~10 link delays), a ps on it 3s.
+  return { resolveMs: Math.max(READY_PROBE_MS, 12 * linkMs), psMs: Math.max(2000, 4 * linkMs) };
 }
 
 /**
@@ -957,7 +970,10 @@ async function ensureMesh(space: string, server: string): Promise<void> {
   if (!open) await ensureSpaceAuth(space);
   const creds = open ? undefined : await probeCreds(space);
 
-  if (await isReachable(server, creds ? { creds } : undefined)) {
+  // 5s, not cotal's 1s default: a greeting 1.5s late on a slow link is a broker that answers — read at 1s it printed
+  // "mesh unreachable … start that broker yourself" for a PAW_SERVER that was merely slow (chaos round 2, `paw stop`).
+  // A refused port still answers at once; only a silent one is waited for.
+  if (await isReachable(server, { ...(creds ? { creds } : {}), timeoutMs: LINK_STEP_MS })) {
     // isReachable() returns true even when the server AUTH-REJECTS us, so it can't distinguish our
     // mesh from a foreign / auth-mismatched one squatting the port. Confirm we can actually open a
     // connection in our mode before adopting; otherwise fail loud rather than adopt an unusable mesh.
@@ -1711,10 +1727,10 @@ export function logSince(path: string, from: number, tailN = 25): string {
 }
 
 /** Probe until the manager answers or `ms` is up — at least one probe, even with no time left. */
-async function managerReady(space: string, server: string, ms = MANAGER_READY_MS): Promise<boolean> {
+async function managerReady(space: string, server: string, ms = MANAGER_READY_MS, t?: ProbeTimeouts): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
-    if (await managerAnswers(space, server)) return true;
+    if (await managerAnswers(space, server, t)) return true;
     if (Date.now() >= deadline) return false;
     await sleep(Math.min(150, deadline - Date.now()));
   }
@@ -2000,7 +2016,15 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     if (running.length) {
       // A caller's deadline owns this wait (paw dm --wait-for): it is the time it asked to wait, not 20s.
       const readyMs = msUntil(deadline, MANAGER_READY_MS);
-      if (await managerReady(space, server, readyMs)) return undefined;
+      // The link first: through a slow one the fast probe fails every attempt and a healthy manager read as hung.
+      const link = await checkLink(server);
+      const slow = link.ok && link.ms >= SLOW_LINK_MS;
+      if (await managerReady(space, server, readyMs, probeTimeouts(slow ? link.ms : 0))) return undefined;
+      if (slow)
+        throw new Error(
+          `paw: ${space}'s manager (pid ${running.join(", ")}) didn't answer through a slow link — the broker's greeting took ${link.ms}ms — and paw won't start a second one · it is likely fine: retry once the link settles` +
+            keeperHangNote(space, running, Date.now()),
+        );
       // Load is named only when it IS high: "load 3" on 18 cores offered as a cause was a guess.
       const load = loadavg()[0];
       const cores = cpus().length;

@@ -295,3 +295,21 @@ export function explainConnectFailure(reason: "timeout" | "unreachable", trace: 
   }
   return `${head}. A step-by-step re-check: ${verdict}`;
 }
+
+/** One greeting from the broker: how long it took (TCP + INFO + TLS), or why there was none (a fixed reason word). */
+export type LinkCheck = { ok: true; ms: number } | { ok: false; why: string };
+
+/** A greeting slower than this makes the link too slow to judge a manager through. A local broker greets in ms. */
+export const SLOW_LINK_MS = 500;
+/** Each step of a link check: a link slower than this reads as down. */
+export const LINK_STEP_MS = 5_000;
+
+/** The broker's greeting through {@link diagnoseConnect} — raw TCP + INFO (+ TLS), no credentials needed. Measures
+ *  the link (a downstream latency shows up as the INFO step's time) without asking anything of a manager. */
+export async function checkLink(server: string): Promise<LinkCheck> {
+  const t = await diagnoseConnect(server, { stepMs: LINK_STEP_MS });
+  const ok = (step: string) => t.steps.some((x) => x.step === step && x.outcome === "ok");
+  const answered = ok("tcp") && (t.info?.tlsRequired || t.tlsFirst ? ok("tls") : ok("info"));
+  if (!answered) return { ok: false, why: connectVerdict("unreachable", t).word };
+  return { ok: true, ms: t.steps.filter((s) => s.step !== "dns").reduce((sum, s) => sum + s.ms, 0) };
+}

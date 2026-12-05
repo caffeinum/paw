@@ -4,6 +4,17 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
 
 ## src/lifecycle.ts
 
+- **A slow link is not a dead broker or a hung manager (2026-12-05, chaos round 2 item 10).** Under a 1.5s downstream
+  latency toxic `ensureMesh` read cotal's 1s INFO probe as `mesh unreachable … start that broker yourself` (s123's
+  `paw stop`), and a running manager's readiness wait probed with a 1.5s resolve that a 1.5s link can never meet (the
+  narrowed resolve + `ps` measured 15s through it, a full one 21s) — the keeper tick held beta's lifecycle lock 107s
+  and called a healthy manager "isn't answering". Now `ensureMesh` probes with the 5s link step (a refused port still
+  answers at once), and the running-manager wait measures the link first (`checkLink`, src/connect-diag.ts: raw
+  TCP+INFO, no creds): on a slow one (≥ `SLOW_LINK_MS`, 500ms) it probes with `probeTimeouts(linkMs)` (resolve 12×,
+  ps 4× the greeting; the resolve narrowed to `ps`) and, if that still gets no answer, says `didn't answer through a
+  slow link — the broker's greeting took Nms`, never "isn't answering". A working link keeps the fast probe.
+  `scripts/e2e-slow-link.ts` (own nats-server behind an in-process 1.5s proxy): `paw status --json` answers in ~60s;
+  on 8fdf8c3 `mesh unreachable` in 1.3s. check:smart-restart pins it.
 - `src/lifecycle.ts` — paw owns the cotal daemon lifecycle: `ensure({needMesh,needManager,space})`
   auto-starts (or adopts) a **detached** mesh + manager under a per-space lock, with readiness gates;
   `stop()` tears down only daemons paw started.
