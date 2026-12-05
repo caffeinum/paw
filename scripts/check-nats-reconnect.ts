@@ -98,6 +98,27 @@ ok(
   !/await this\._send\(new TextEncoder\(\)\.encode\(""\)\)/.test(mcp),
 );
 
+// review of PR #171, finding 8: c899529 patched the transport and the MCP server's copy; every other seat-side bundle of
+// nats.js kept the early return, and a long-lived seat leaked a socket on each redial that met the connect timeout
+{
+  const { join } = await import("node:path");
+  const pkgRoot = (pkg: string) => join(new URL("..", import.meta.url).pathname, "node_modules", pkg); // package.json isn't exported
+  const bundles: Array<[string, string]> = [
+    ["@cotal-ai/connector-claude-code", "dist/structured-host.cjs"],
+    ["@cotal-ai/connector-codex", "dist/host.js"],
+    ["@cotal-ai/connector-codex", "dist/personal.js"],
+    ["@cotal-ai/connector-hermes", "dist/launch.js"],
+    ["@cotal-ai/connector-opencode", "dist/plugin/index.js"],
+  ];
+  for (const [pkg, file] of bundles) {
+    const src = readFileSync(join(pkgRoot(pkg), file), "utf8");
+    ok(
+      `${pkg}/${file}'s bundled transport remembers the socket it dials and destroys an abandoned dial`,
+      src.includes("*/this.dialing=socket;") && src.includes("if(!this.connected){/* paw patch: destroy an abandoned dial */this.done=true;this.dialing?.destroy();this.socket?.destroy();return}") && !/async _closed\([A-Za-z0-9_$]+,internal=true\)\{if\(!this\.connected\)return;/.test(src),
+    );
+  }
+}
+
 if (fails) {
   console.error(`\n${fails} check(s) failed`);
   process.exit(1);
