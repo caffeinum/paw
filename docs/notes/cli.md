@@ -477,7 +477,9 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   Each channel's delivery is in the record (`told.desktop|mesh = {at?, tries, why?}`, written AFTER the
   `alertedAt` write, so a tick that dies mid-send never re-reports): retried every tick, the mesh only on a
   `silent` tick (the broker just answered), ≤30 tries; the first failure and the giving up are one log line
-  each. Both name `paw restart --full --space <s>` (bounces every agent there — the operator's go); the mesh
+  each. A failed mesh try keeps its message id per human (`told.mesh.ids`, drafted before the publish) and the
+  retry reuses it, so a try that landed but failed its ack or cap is stored once by the 2-min duplicate window
+  (chaos B8 seed 123, 2026-12-05: both humans got the report, the tell failed, the next tick sent a second one). Both name `paw restart --full --space <s>` (bounces every agent there — the operator's go); the mesh
   text names the machine it runs on. From then on, while the record is fresh (≤10 min since the last probe) and names a running pid: `paw status --problems` / `paw top
   --problems` show one DEAD `manager-hung` space row (command SHOWN, never bound to a key; the hung ps is never
   waited on), `paw doctor`'s manager row adds `keeper: no answer for 14m, 12 probes, reported`, and ensure()'s

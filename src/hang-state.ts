@@ -70,6 +70,10 @@ export interface Tell {
   at?: number;
   tries: number;
   why?: string;
+  /** The mesh report's message id per human peer id, kept across tries: a try whose publish landed but whose
+   *  ack (or the tell's cap) didn't is retried under the SAME id, so the broker stores it once (B8: a report
+   *  that reached both humans, then failed its cap, was sent again 49s later as a second report). */
+  ids?: Record<string, string>;
 }
 
 /** What one probe of a manager found. */
@@ -136,7 +140,10 @@ export function readHangState(space: string, home = pawHome()): HangState | unde
 const validTold = (t: unknown): boolean =>
   typeof t === "object" &&
   t !== null &&
-  Object.entries(t).every(([k, v]) => (TELL_CHANNELS as readonly string[]).includes(k) && typeof v === "object" && v !== null && Number.isInteger((v as Tell).tries) && ((v as Tell).at === undefined || Number.isFinite((v as Tell).at)));
+  Object.entries(t).every(([k, v]) => (TELL_CHANNELS as readonly string[]).includes(k) && typeof v === "object" && v !== null && Number.isInteger((v as Tell).tries) && ((v as Tell).at === undefined || Number.isFinite((v as Tell).at)) && validIds((v as Tell).ids));
+
+const validIds = (ids: unknown): boolean =>
+  ids === undefined || (typeof ids === "object" && ids !== null && Object.values(ids).every((id) => typeof id === "string" && id.length > 0));
 
 /** Atomic replace through a tmp file of this process's own (two writers never share one). */
 function writeAtomic(p: string, body: unknown): void {

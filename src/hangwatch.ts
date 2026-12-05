@@ -19,6 +19,7 @@
  * (`managerOwnerHome`: the release path, else the process's environment). Another home's manager on the same space name is not ours to judge; one whose home can't
  * be read is said in the log and left alone.
  */
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { cpus, loadavg } from "node:os";
 import { mkdirSync } from "node:fs";
@@ -223,7 +224,7 @@ export function humanPeers(roster: Presence[], now: number): Array<{ id: string;
  * notification reaches nobody). Returns who was told; throws when nobody could be — never a silent no-op.
  * Bounded by {@link TELL_CAP_MS}; the handle's close is never awaited.
  */
-export async function tellHumans(space: string, server: string, text: string, capMs = TELL_CAP_MS): Promise<string[]> {
+export async function tellHumans(space: string, server: string, text: string, ids: Record<string, string> = {}, capMs = TELL_CAP_MS): Promise<string[]> {
   const auth = await senderEndpointAuth(space, KEEPER_PEER);
   const card = auth.creds ? { name: KEEPER_PEER, kind: "endpoint" as const } : { name: KEEPER_PEER, kind: "endpoint" as const, id: stableSenderId(space, KEEPER_PEER) };
   const ep = new CotalEndpoint({ space, servers: server, ...auth, card, channels: [], registerPresence: false, consume: false, watchPresence: true });
@@ -233,7 +234,10 @@ export async function tellHumans(space: string, server: string, text: string, ca
     const snap = await ep.waitForPresenceSnapshot(5_000);
     const humans = humanPeers(ep.getRoster(), Date.now());
     if (!humans.length) throw new Error(snap === "timeout" ? "the roster didn't load in 5s" : "no human peer is online on the mesh");
-    for (const h of humans) await publishDraft(ep, draftDm(ep, h.id, text));
+    for (const h of humans) {
+      ids[h.id] ??= randomUUID(); // recorded BEFORE the publish: a retry of a try that may have landed reuses it
+      await publishDraft(ep, { ...draftDm(ep, h.id, text), id: ids[h.id] });
+    }
     return [...new Set(humans.map((h) => h.name))];
   })();
   run.catch(() => {});
@@ -260,7 +264,7 @@ export interface SweepDeps {
   probe: (space: string, server: string) => Promise<ProbeVerdict>;
   notify: (title: string, body: string) => void;
   /** The mesh report ({@link tellHumans}): who was told. */
-  tell: (space: string, server: string, text: string) => Promise<string[]>;
+  tell: (space: string, server: string, text: string, ids: Record<string, string>) => Promise<string[]>;
   /** This machine's name in `space` — the mesh report says where the restart runs. */
   machine: (space: string) => string;
   log: (line: string) => void;
@@ -298,7 +302,7 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
     server: pawServer,
     probe: (s, server) => probeManager(s, server),
     notify: notifyDesktop,
-    tell: (s, server, text) => tellHumans(s, server, text),
+    tell: (s, server, text, ids) => tellHumans(s, server, text, ids),
     machine: (s) => machineName(s),
     log: (l) => console.error(l),
     ...partial,
@@ -326,7 +330,7 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
   };
 
   /** Try one channel for `e`; true when it landed. */
-  const send = async (space: string, c: TellChannel, e: HangEvent, now: number): Promise<{ ok: true } | { ok: false; why: string }> => {
+  const send = async (space: string, c: TellChannel, e: HangEvent, now: number, ids: Record<string, string> = {}): Promise<{ ok: true } | { ok: false; why: string }> => {
     try {
       if (c === "desktop") {
         const n = hangSay(e, now).notify;
@@ -335,7 +339,7 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
       } else {
         const text = hangMeshText(e, now, d.machine(space));
         if (!text) throw new Error(`paw: no mesh report for a ${e.kind} event`);
-        const who = await d.tell(space, d.server(space), text);
+        const who = await d.tell(space, d.server(space), text, ids);
         d.log(`paw keeper: ${e.kind === "alert" ? "the report" : "its end"} reached ${who.join(", ")} on the mesh (as "${KEEPER_PEER}")`);
       }
       return { ok: true };
@@ -350,10 +354,12 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
     const alert: HangEvent = { kind: "alert", state: s };
     for (const c of pendingTells(s)) {
       if (c === "mesh" && verdict?.kind !== "silent") continue;
-      const r = await send(s.space, c, alert, now);
       const prev = s.told?.[c];
+      const ids = { ...prev?.ids };
+      const r = await send(s.space, c, alert, now, ids);
       const tries = (prev?.tries ?? 0) + 1;
-      s.told = { ...s.told, [c]: r.ok ? { at: now, tries } : { tries, why: r.why } };
+      const kept = Object.keys(ids).length ? { ids } : {};
+      s.told = { ...s.told, [c]: r.ok ? { at: now, tries } : { tries, why: r.why, ...kept } };
       if (r.ok) continue;
       if (tries === 1) d.log(`paw keeper: couldn't send ${CHANNEL_TEXT[c]} for ${s.space} (${r.why}) — retrying each tick, up to ${TELL_TRIES} times`);
       else if (tries >= TELL_TRIES) d.log(`paw keeper: gave up on ${CHANNEL_TEXT[c]} for ${s.space} after ${tries} tries (last: ${r.why}) — the ✕ line above is the report`);

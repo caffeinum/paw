@@ -357,6 +357,24 @@ console.log("delivery: retried until it lands, never repeated");
   const rec = H.readHangState("d");
   assert(rec?.told?.desktop?.tries === 16 && rec.told.desktop.at === T0 + 25 * MIN && rec.told.mesh?.tries === 4, "the record keeps the tries and when each landed", rec?.told);
 
+  // A try whose publish may have landed (B8: both humans got the report, then the tell failed its cap) is retried
+  // under the SAME message id per human, so the broker stores one report.
+  H.clearHangState("d");
+  const idsSeen: string[][] = [];
+  let capFails = 1;
+  const capTell = async (_s: string, _server: string, _text: string, ids: Record<string, string>) => {
+    ids["local.HUMAN1"] ??= `id-${idsSeen.length}`;
+    idsSeen.push(Object.values(ids));
+    if (capFails-- > 0) throw new Error("no answer from the mesh in 20s");
+    return ["you"];
+  };
+  for (let i = 0; i <= 12; i++) {
+    clock = T0 + i * MIN;
+    await run({ tell: capTell });
+  }
+  assert(idsSeen.length === 2 && idsSeen[0].join() === "id-0" && idsSeen[1].join() === "id-0", "a mesh report retried after a failed try reuses its message id", idsSeen);
+  assert(H.readHangState("d")?.told?.mesh?.at !== undefined && H.readHangState("d")?.told?.mesh?.ids === undefined, "the ids go once it lands", H.readHangState("d")?.told);
+
   // A mesh that never takes it: given up after TELL_TRIES, said once; a non-silent verdict doesn't spend a try.
   H.clearHangState("d");
   logs.length = 0;
