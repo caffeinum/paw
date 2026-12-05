@@ -482,7 +482,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const placed = new Set();
     while (placed.size < trials.length && t < chaosTo - 90 * S) {
       const a = pool.find((x) => freeAt[x] <= t);
-      const fits = (tr) => clearOfRestarts(t, holdOf(tr)) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || clearOf(t, t + 60 * S, "net")) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop"));
+      // a failing variant's cleanup stop + recovery dm bring its agent back for the trials after it: a network fault there
+      // (another trial's nats-restart) failed the recovery wake and left s3 down for the next round's SIGKILL (455188487,
+      // round 3 — a harness error)
+      const recoveryOf = (tr) => (tr.variant === "normal" || tr.variant === "slow" ? undefined : tr.variant === "never-join" ? [NEVER_JOIN.cleanup - 5 * S, NEVER_JOIN.recovery + 40 * S] : [125 * S, 180 * S]);
+      const recoveryClear = (tr) => !recoveryOf(tr) || clearOf(t + recoveryOf(tr)[0], t + recoveryOf(tr)[1], "fault");
+      const fits = (tr) => clearOfRestarts(t, holdOf(tr)) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || (clearOf(t, t + 60 * S, "net") && clearOf(t, t + 60 * S, "b4rec"))) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop")) && recoveryClear(tr);
       const k = a ? trials.findIndex((tr, i) => !placed.has(i) && fits(tr)) : -1;
       if (k === -1) {
         t += 10 * S;
@@ -493,6 +498,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       freeAt[a] = t + holdOf(tr) + 10 * S;
       rounds.push({ round: rounds.length, at: t, agent: a, method: tr.method, variant: tr.variant, triple: !!tr.triple, fault: tr.fault ?? null });
       if (!tr.fault) blocks.push({ name: `b4-${k}`, from: t - 5 * S, to: t + shieldOf(tr), tags: ["net", "b4"] });
+      if (recoveryOf(tr)) blocks.push({ name: `b4r-${k}`, from: t + recoveryOf(tr)[0], to: t + recoveryOf(tr)[1], tags: ["b4rec"] });
       if (tr.fault === "nats-restart") faults.push({ at: t + 6 * S, fault: "nats-down", downMs: 10 * S, behaviour: "B4" });
       if (tr.fault === "latency") faults.push({ at: t + 1 * S, fault: "toxic", toxic: { type: "latency", attributes: { latency: 2500, jitter: 500 } }, durationMs: 40 * S, behaviour: "B4" });
       if (tr.fault) blocks.push({ name: `b4f-${k}`, from: t, to: t + 60 * S, tags: ["net", "fault"] });
@@ -526,7 +532,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       if (variant === "exit1" || variant === "blocker") step({ at: t + 120 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i, deadRead: true });
       if (variant === "normal") obs({ at: t + 50 * S + wait, op: "probe", space: "beta", target: a, nonce: nonce(), recall: true, behaviour: "B4", round: i, phase: "after" });
       if (variant === "never-join" || variant === "blocker") step({ at: t + (variant === "never-join" ? NEVER_JOIN.cleanup : 130 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["stop", a, "--space", "beta"], intent: "stop", target: ["beta", a], action: { intent: "stop", space: "beta", agent: a }, round: i, cleanup: true });
-      if (variant !== "normal") step({ at: t + (variant === "never-join" ? NEVER_JOIN.recovery : 140 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M });
+      // the recovery dm is cleanup (no rule judges it): it waits out a lane fault rather than leave the agent down
+      if (variant !== "normal") step({ at: t + (variant === "never-join" ? NEVER_JOIN.recovery : 140 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta", "--wait-for", "120"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M });
     }
     setup.wakeRounds = rounds;
   } else notRun("B4", "filtered out");
