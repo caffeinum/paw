@@ -2038,7 +2038,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   assert(!targetDown(undefined, true, now), "restart: no record says nothing (the lost/away paths decide)");
   assert(heldLine("s1", "paw start s1#beta") === "◌ queued — sends when s1 is back · start it: paw start s1#beta", "restart: a held line to a stopped local agent says how to start it");
 
-  // Outbox.retarget: only what never reached a publish moves, in place; the head in flight stays.
+  // Outbox.retarget: the queued lines move in place under their own ids; the head in flight stays.
   const sentTo: string[] = [];
   let release: (() => void) | undefined;
   const box = new Outbox<{ id: string; to: string }>({
@@ -2057,9 +2057,36 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   release!();
   await Promise.all([a, b, c2]);
   assert(moved === 2 && eq(sentTo, ["a>old", "b>new", "c>new"]), `restart: retarget re-addresses the queued lines in place, never the head in flight (got ${moved}, ${JSON.stringify(sentTo)})`);
+  // s123 round 2: L67 had already been tried (a timed-out publish to the old id) and was retrying when the new incarnation
+  // joined; left on the old id it landed there and arrived, forwarded, after L68. A retried head moves too, same id.
+  {
+    const tried: string[] = [];
+    let fail = true;
+    let wake: (() => void) | undefined;
+    const box2 = new Outbox<{ id: string; to: string }>({
+      schedule: (fn) => ((wake = fn), () => {}),
+      random: () => 0,
+      publish: (m) => {
+        tried.push(`${m.id}>${m.to}`);
+        if (fail) {
+          fail = false;
+          return Promise.reject(Object.assign(new Error("timeout"), { name: "TimeoutError" }));
+        }
+        return Promise.resolve();
+      },
+      onEvent: () => {},
+    });
+    const p1 = box2.submit("s1", { id: "L67", to: "old" });
+    await settle();
+    const n = box2.retarget((m) => (m.to === "old" ? { ...m, to: "new" } : undefined));
+    wake!();
+    await p1;
+    assert(n === 1 && eq(tried, ["L67>old", "L67>new"]), `restart: a line retrying after a timed-out attempt is re-addressed too, under its own id (got ${n}, ${JSON.stringify(tried)})`);
+  }
   const chatSrc = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");
   assert(/targetDown\(findPeer\(curName\)[\s\S]{0,700}heldAway\.hold\(curName, flush\(text, curName\)\)/.test(chatSrc), "restart: a line to a target that is down is HELD, never drafted to the dead id");
   assert(/card\.id !== curId\) \{\s*curId = card\.id;\s*retargetQueued\(card\);/.test(chatSrc), "restart: a new incarnation re-addresses the lines still queued to the old one");
+  assert(/msg: \{ \.\.\.o\.msg, to: card\.id \}/.test(chatSrc), "restart: a re-addressed line keeps its msg id (a landed earlier attempt makes it the broker's duplicate, never a second copy)");
   assert(/retargetQueued\(card\);\s*if \(curName\?\.toLowerCase\(\) === card\.name\.toLowerCase\(\)\) curId = card\.id;[\s\S]{0,300}for \(const text of lines\) sendDm/.test(chatSrc), "restart: cameBack re-addresses the queue, then flushes what was held — before any later line");
   assert(/away \|\| heldAway\.count\(curName\) \? findPeer\(curName\)/.test(chatSrc), "restart: a missed presence event flushes the held lines before the next typed line");
   assert(/sort\(\(a, b\) => b\.ts - a\.ts\);\s*return peers\.find\(\(p\) => presenceIsLive\(p\.status\)\)/.test(chatSrc), "restart: findPeer takes the NEWEST live record (a killed copy reads live beside its successor)");

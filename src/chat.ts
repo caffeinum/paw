@@ -2150,10 +2150,12 @@ async function chat(argv: string[]): Promise<void> {
     updateBanner();
     refreshFooter();
   }
-  /** Lines queued to an earlier incarnation of `card.name` that never reached a publish (none can have landed) go to
-   *  its live id, in place — else they'd land on the dead id and arrive, forwarded, after the lines sent after them. */
+  /** Lines still queued to an earlier incarnation of `card.name` go to its live id, in place and under their own msg
+   *  id — else they'd land on the dead id and arrive, forwarded, after the lines sent after them (chaos round 2's
+   *  s123 L67, retrying to the old id across the restart). An attempt that did land makes the re-addressed publish
+   *  the broker's duplicate: still one copy (the forwarder delivers the landed one). */
   function retargetQueued(card: { id: string; name: string }): void {
-    outboxRef?.retarget((o) => (o.toName?.toLowerCase() === card.name.toLowerCase() && o.msg.to && o.msg.to !== card.id ? { ...o, msg: mine(draftDm(needEp(), card.id, textOf(o.msg))) } : undefined));
+    outboxRef?.retarget((o) => (o.toName?.toLowerCase() === card.name.toLowerCase() && o.msg.to && o.msg.to !== card.id ? { ...o, msg: { ...o.msg, to: card.id } } : undefined));
   }
   /** An away agent (the target, or one with lines held for it) is on the mesh: send what waited, in order. */
   function cameBack(card: { id: string; name: string }): void {

@@ -131,14 +131,15 @@ export class Outbox<M> {
   }
 
   /**
-   * Re-address queued messages that never reached a publish — none can have landed, so the replacement can't
-   * double one — in place, so their order holds. `fn` returns the replacement, or undefined to keep a message. The
-   * head in flight is left alone (its attempt may be landing). Returns how many changed.
+   * Re-address queued messages in place, so their order holds. `fn` returns the replacement, or undefined to keep a
+   * message. The replacement must keep the message's id: an earlier attempt that did land is then the broker's
+   * duplicate (one stream, one msgID window), never a second copy. The head in flight is left alone (its attempt may
+   * be landing as this runs). Returns how many changed.
    */
   retarget(fn: (msg: M) => M | undefined): number {
     let n = 0;
     this.q.forEach((it, i) => {
-      if (it.published || (i === 0 && this.busy)) return;
+      if (i === 0 && this.busy) return;
       const next = fn(it.msg);
       if (next === undefined) return;
       it.msg = next;
