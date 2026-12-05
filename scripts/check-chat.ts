@@ -1208,7 +1208,8 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
     const ep = {
       space: "test",
       card: { id: "you_owner.you", name: "you" },
-      js: { publish: async (subject: string, data: string, o: { msgID: string }) => (published.push({ subject, data, msgID: o.msgID }), { seq: published.length, duplicate: published.length > 1 }) },
+      // cotal ≥0.192 keeps the JetStream client on the endpoint's private `conn` state (src/mesh-publish.ts jsOf).
+      conn: { js: { publish: async (subject: string, data: string, o: { msgID: string }) => (published.push({ subject, data, msgID: o.msgID }), { seq: published.length, duplicate: published.length > 1 }) } },
     };
     const m = draftDm(ep, "agent_owner.kit", "status");
     await publishDraft(ep, m);
@@ -1227,7 +1228,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
     assert(/needs a new hook/.test(threw), "publish: an endpoint without cotal's private `js` fails LOUD (a cotal bump renamed it)");
     const { classifyEndpointError } = await import("../src/conn-state.ts");
     try {
-      await publishDraft({ space: "test", card: ep.card, js: undefined } as never, m);
+      await publishDraft({ space: "test", card: ep.card, conn: {} } as never, m);
     } catch (e) {
       threw = (e as Error).message;
     }
@@ -2017,6 +2018,51 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   assert(/heldAway\.hold\(curName, flush\(text, curName\)\)/.test(chatSrc), "away: a plain line to an offline away target is held, not refused");
   assert(/for \(const text of lines\) sendDm\(card\.name, card\.id, text\)/.test(chatSrc), "away: held lines go to the NEW id when it comes back");
   assert(/offline — was waiting for it/.test(chatSrc), "away: a quit prints held lines in full");
+}
+
+// chaos round 2, B3 `2-order` (seeds 123 and 4242): a THIS-machine target whose incarnation went offline mid-chat (a
+// restart's bounce). Lines drafted to its dead id were re-sent by the forwarder in batches AFTER lines typed once the
+// new incarnation joined. Now: held while it is down, flushed first; queued lines that never published re-addressed.
+{
+  const { targetDown, heldLine, PRESENCE_TTL_MS } = await import("../src/chat-away.ts");
+  const { Outbox } = await import("../src/outbox.ts");
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+  const now = 1_000_000;
+  assert(targetDown({ status: "offline", ts: now - 100 }, true, now), "restart: an offline record (a despawn) is down");
+  assert(targetDown({ status: "idle", ts: now - PRESENCE_TTL_MS - 1 }, true, now), "restart: no beat for a whole presence TTL on a current view (killed) is down");
+  assert(!targetDown({ status: "idle", ts: now - PRESENCE_TTL_MS - 1 }, false, now), "restart: …but not on a view that is itself behind (the mesh dropped under chat)");
+  assert(!targetDown({ status: "idle", ts: now - 1500 }, true, now) && !targetDown({ status: "working", ts: now - 100 }, true, now), "restart: a beating record is up");
+  assert(!targetDown({ status: "asleep", ts: now - 60_000 }, true, now), "restart: asleep is not down — a DM is what wakes it");
+  assert(!targetDown(undefined, true, now), "restart: no record says nothing (the lost/away paths decide)");
+  assert(heldLine("s1", "paw start s1#beta") === "◌ queued — sends when s1 is back · start it: paw start s1#beta", "restart: a held line to a stopped local agent says how to start it");
+
+  // Outbox.retarget: only what never reached a publish moves, in place; the head in flight stays.
+  const sentTo: string[] = [];
+  let release: (() => void) | undefined;
+  const box = new Outbox<{ id: string; to: string }>({
+    schedule: () => () => {},
+    publish: (m) => {
+      sentTo.push(`${m.id}>${m.to}`);
+      return m.id === "a" ? new Promise<void>((res) => (release = res)) : Promise.resolve();
+    },
+    onEvent: () => {},
+  });
+  const a = box.submit("s1", { id: "a", to: "old" });
+  const b = box.submit("s1", { id: "b", to: "old" });
+  const c2 = box.submit("s1", { id: "c", to: "old" });
+  await settle();
+  const moved = box.retarget((m) => (m.to === "old" ? { ...m, to: "new" } : undefined));
+  release!();
+  await Promise.all([a, b, c2]);
+  assert(moved === 2 && eq(sentTo, ["a>old", "b>new", "c>new"]), `restart: retarget re-addresses the queued lines in place, never the head in flight (got ${moved}, ${JSON.stringify(sentTo)})`);
+  const chatSrc = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");
+  assert(/targetDown\(findPeer\(curName\)[\s\S]{0,700}heldAway\.hold\(curName, flush\(text, curName\)\)/.test(chatSrc), "restart: a line to a target that is down is HELD, never drafted to the dead id");
+  assert(/card\.id !== curId\) \{\s*curId = card\.id;\s*retargetQueued\(card\);/.test(chatSrc), "restart: a new incarnation re-addresses the lines still queued to the old one");
+  assert(/retargetQueued\(card\);\s*if \(curName\?\.toLowerCase\(\) === card\.name\.toLowerCase\(\)\) curId = card\.id;[\s\S]{0,300}for \(const text of lines\) sendDm/.test(chatSrc), "restart: cameBack re-addresses the queue, then flushes what was held — before any later line");
+  assert(/away \|\| heldAway\.count\(curName\) \? findPeer\(curName\)/.test(chatSrc), "restart: a missed presence event flushes the held lines before the next typed line");
+  assert(/sort\(\(a, b\) => b\.ts - a\.ts\);\s*return peers\.find\(\(p\) => presenceIsLive\(p\.status\)\)/.test(chatSrc), "restart: findPeer takes the NEWEST live record (a killed copy reads live beside its successor)");
 }
 
 // ── the draft is INPUT, not history (2026-11-17): source pins — the screens run in check:chat-draft ──

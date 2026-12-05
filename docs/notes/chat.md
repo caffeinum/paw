@@ -943,6 +943,29 @@ with it". Now (`src/chat-away.ts`):
   PAW_AUTH), and no over-the-mesh path asks ANOTHER machine's paw to start an agent (the sleep host stands in
   only for agents this machine hosts; `wake <name>` via `global` is the local space's LLM agent). A held
   line lives in this chat's memory only — the exact start command is the operator's lever.
+
+## a target that restarts mid-chat (2026-12-05)
+
+Chaos round 2, B3 `2-order` on seeds 123 and 4242 (and 16 lines lost at 3g): a smart `paw restart`'s bounce gave
+the target a new id mid-chat. With no live peer, `refreshTarget` kept the dead id and every line was drafted to it;
+chat switched only when the new presence appeared, the stale-id forwarder then re-sent the backlog in batches
+(`[paw: forwarded …]`), and lines typed after the switch went direct and overtook them (s123: L67–L115 arrived
+forwarded at 1004.16s, L116 direct at 1004.157s). Now the same hold as an away agent (`src/chat-away.ts`):
+- `targetDown(record, viewFresh, now)`: the sticky target's record went `offline` (a despawn — a bounce, a stop), or
+  it hasn't beaten for a whole presence TTL (6s) on a view that is current (killed). `asleep` is not down (a DM
+  wakes it); no record says nothing (the lost/away paths decide).
+- A line to a target that is down is HELD (`◌ queued — sends when x is back`, plus `· start it: paw start x#s`
+  for a registered agent — a stop needs a start, a restart's revive brings it back by itself). Its next live
+  presence (`onPresence`, or a missed event caught before the next typed line) runs `cameBack`: the held lines go
+  to the NEW id first, in typed order, then whatever is typed after. A quit prints them in full.
+- Lines still QUEUED in the outbox for the old id when the new one appears are re-addressed in place
+  (`Outbox.retarget`) — only those that never reached a publish (none can have landed, so none can double); the
+  head in flight and anything published stay as they are.
+- `findPeer` (and `paw dm`'s `waitForPeerId`) take the NEWEST live record of a name: a seat killed a moment ago
+  reads live beside its successor until cotal ages it out.
+check:chat (targetDown, retarget, source pins), check:chat-tty 24 (an incarnation stops, two lines held, a new
+one joins: they reach it first, then the later line, once each — on 8fdf8c3 they went to the dead id and arrived
+`[paw: forwarded …]`).
 Tests: `check:chat` (`away:` cases), `check:chat-tty` 23 (teleported, offline → held → delivered once each,
 in order, when it appears; quit prints the held line).
 

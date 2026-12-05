@@ -130,6 +130,23 @@ export class Outbox<M> {
     void this.pump();
   }
 
+  /**
+   * Re-address queued messages that never reached a publish — none can have landed, so the replacement can't
+   * double one — in place, so their order holds. `fn` returns the replacement, or undefined to keep a message. The
+   * head in flight is left alone (its attempt may be landing). Returns how many changed.
+   */
+  retarget(fn: (msg: M) => M | undefined): number {
+    let n = 0;
+    this.q.forEach((it, i) => {
+      if (it.published || (i === 0 && this.busy)) return;
+      const next = fn(it.msg);
+      if (next === undefined) return;
+      it.msg = next;
+      n++;
+    });
+    return n;
+  }
+
   /** Not yet sent and not failed (in flight, retrying, or queued behind one). */
   pending(): OutItem<M>[] {
     return [...this.q];

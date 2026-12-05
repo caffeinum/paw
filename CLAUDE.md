@@ -424,7 +424,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/chat-away.ts` — chat to ANOTHER machine's agent that is offline (teleported, or roster/ledger host elsewhere):
   ONE `○ offline — what you type sends when it's back · start it: <cmd>` note, never the teleport history; lines are
   HELD and sent to its new id when its presence appears; quit prints them. Gate refusal = typed `AwayOfflineError`.
-  No cross-machine wake exists. → [chat.md#offline-on-another-machine-2026-11-11](docs/notes/chat.md#offline-on-another-machine-2026-11-11)
+  No cross-machine wake exists. The same hold covers a LOCAL target whose incarnation went offline mid-chat
+  (`targetDown`: a restart's bounce, a stop) — never drafted to a dead id; queued unpublished lines are re-addressed
+  (`Outbox.retarget`). → [chat.md#offline-on-another-machine-2026-11-11](docs/notes/chat.md#offline-on-another-machine-2026-11-11), [chat.md#a-target-that-restarts-mid-chat-2026-12-05](docs/notes/chat.md#a-target-that-restarts-mid-chat-2026-12-05)
 - `src/chat-own.ts` — chat's echo tap + earlier block's read + the messages view's other-peer reads; remote: narrow creds
   only, never the space wildcard — `chat-echo`/`chat-history` for "you"'s own subjects, operator-only `chat-peers` (5 min,
   per read + one renewed live tap) for the TARGET's own DM subjects (every id) + its channel posts.
