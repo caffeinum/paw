@@ -240,6 +240,32 @@ const iptablesRun = (step, args) => {
 // 47051004056: every beta daemon down from +737s, every behaviour `harness-blind`). The pinned OUTPUT DROP spares RST
 // segments, or it would swallow REJECT's own RST (it leaves with the pinned source port; CI run 47059538086). A seat
 // sends a RST only when it aborts that socket — it has given the flow up by then, so its view is unchanged.
+// A pinned flow's rules match its local PORT, not the flow: once the seat's socket is gone the kernel hands that port to
+// the next dial, whose SYN they would black-hole too (seed 123 round 5: `paw inbox` at +550s drew c2's old port 41084 and
+// read "mesh unreachable" after 5s with no fault on the path). A router that forgot a flow passes a new one, so a pinned
+// port's rules are lifted as soon as its owner no longer holds a socket on it (`unpinWhenGone`, from the heal on).
+const pinnedRules = [];
+const pinRules = (ip, sport) => [
+  ["OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(sport), "--tcp-flags", "RST", "NONE", "-j", "DROP"],
+  ["INPUT", "-p", "tcp", "-s", ip, "--dport", String(sport), "-j", "REJECT", "--reject-with", "tcp-reset"],
+];
+const holds = (ip, f) => {
+  const r = spawnSync("ss", ["-tanpH", "dst", ip, "sport", "=", `:${f.sport}`], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`chaos: ss failed reading port ${f.sport}: ${r.stderr}`);
+  return r.stdout.split("\n").some((l) => l.includes(`pid=${f.pid},`));
+};
+async function unpinWhenGone(step, ip) {
+  const healedAt = Date.now();
+  while (pinnedRules.length && Date.now() < t0 + plan.endAt) {
+    for (const f of [...pinnedRules]) {
+      if (holds(ip, f)) continue;
+      for (const rule of pinRules(ip, f.sport)) iptablesRun(step, ["-D", ...rule]);
+      pinnedRules.splice(pinnedRules.indexOf(f), 1);
+      wl("iptables.unpin", { step: step.id, sport: f.sport, pid: f.pid, name: f.name, afterHealMs: Date.now() - healedAt });
+    }
+    await sleep(250);
+  }
+}
 function iptables(step) {
   const ip = toxiIp();
   if (!ip) throw new Error("chaos: can't resolve toxiproxy");
@@ -250,14 +276,15 @@ function iptables(step) {
   if (step.op === "drop") {
     const pinned = flowsTo(ip).filter((f) => f.space === "beta" && (step.pin ?? []).includes(f.name));
     for (const f of pinned) {
-      iptablesRun(step, ["-I", "OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(f.sport), "--tcp-flags", "RST", "NONE", "-j", "DROP"]);
-      iptablesRun(step, ["-I", "INPUT", "-p", "tcp", "-s", ip, "--dport", String(f.sport), "-j", "REJECT", "--reject-with", "tcp-reset"]);
+      for (const rule of pinRules(ip, f.sport)) iptablesRun(step, ["-I", ...rule]);
+      pinnedRules.push(f);
     }
     for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-I", chain, dir, addr, "-j", "DROP"]);
     fl("fault.begin", { fid: step.fault.fid, fault: "iptables-drop", target: `paw-host→toxiproxy ${ip}`, params: { pinned }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
   } else {
     for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-D", chain, dir, addr, "-j", "DROP"]);
     fl("fault.end", { fid: step.fault.fid, fault: "iptables-drop", behaviour: step.behaviour });
+    return unpinWhenGone(step, ip);
   }
 }
 
