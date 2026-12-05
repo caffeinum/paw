@@ -150,24 +150,28 @@ const facts = (over: Partial<Parameters<typeof planRestart>[0]> = {}): Parameter
   full: false,
   pendingRevive: false,
   managerPids: [42],
+  managerPidsBefore: [42],
   managerRoot: rel("aaaaaaaaaaaa"),
+  mailboxRoot: rel("aaaaaaaaaaaa"),
   runningRuntime: "tmux",
   preferredRuntime: "tmux",
   targetRoot: rel("bbbbbbbbbbbb"),
   releaseOf: (root) => releaseIdOfRoot(root),
   fingerprintOf: () => "same",
-  managerAnswers: async () => true,
+  judgeManager: async () => ({ kind: "answered" }),
   ...over,
 });
 const keep = await planRestart(facts());
-ok(keep.kind === "keep-manager" && keep.from === "aaaaaaaaaaaa" && keep.to === "bbbbbbbbbbbb", "same fingerprint, one answering manager → keep it", keep);
+ok(keep.kind === "keep-manager" && keep.from === "aaaaaaaaaaaa" && keep.to === "bbbbbbbbbbbb" && keep.unknown === undefined, "same fingerprint, one answering manager → keep it", keep);
 const why = async (over: Partial<Parameters<typeof planRestart>[0]>) => {
   const p = await planRestart(facts(over));
-  return p.kind === "full" ? p.why : "(kept)";
+  return p.kind === "full" ? p.why : `(${p.kind})`;
 };
 ok((await why({ full: true })) === "--full", "--full → full");
 ok(/runtime tmux/.test(await why({ runtime: "tmux" })), "an explicit runtime → full");
-ok(/failed restart/.test(await why({ pendingRevive: true })), "a pending revive list → full");
+const pend = await planRestart(facts({ pendingRevive: true }));
+ok(pend.kind === "keep-manager", "a pending revive list alone keeps the manager (the restart revives the list through it — chaos round 2's escalation)", pend);
+ok(/no manager/.test(await why({ pendingRevive: true, managerPids: [] })), "a pending list with no manager → full (starts one, revives the list)");
 ok(/no manager/.test(await why({ managerPids: [] })), "no manager → full (starts one)");
 ok(/2 manager processes/.test(await why({ managerPids: [1, 2] })), "duplicate managers → full (a restart leaves one)");
 ok(/manager code changed/.test(await why({ fingerprintOf: (r) => r })), "different fingerprints → full");
@@ -176,10 +180,107 @@ ok(/not a release/.test(await why({ managerRoot: "/Users/x/Github/paw" })), "a m
 ok(/not a release/.test(await why({ targetRoot: "/Users/x/Github/paw" })), "PAW_RELEASE=dev target → full");
 ok(/can't tell/.test(await why({ managerRoot: { error: "ps failed" } })), "an unreadable manager root → full");
 ok(/couldn't fingerprint/.test(await why({ fingerprintOf: () => { throw new Error("boom"); } })), "a fingerprint that can't be computed → full");
-ok(/isn't answering/.test(await why({ managerAnswers: async () => false })), "a hung manager → full (restart still replaces it)");
+ok(/isn't answering \(no answer in 20s/.test(await why({ judgeManager: async () => ({ kind: "silent", why: "no answer in 20s over a link that greets in 3ms" }) })), "a silent manager on a working link → full, naming the silence");
+const unk = await planRestart(facts({ judgeManager: async () => ({ kind: "unknown", why: "the link to the broker is slow" }) }));
+ok(unk.kind === "keep-manager" && unk.unknown === "the link to the broker is slow", "a manager that can't be judged (slow/down link) is KEPT, never read as hung", unk);
 let asked = false;
-await planRestart(facts({ fingerprintOf: (r) => r, managerAnswers: async () => (asked = true) }));
+await planRestart(facts({ fingerprintOf: (r) => r, judgeManager: async () => ((asked = true), { kind: "answered" }) }));
 ok(!asked, "the mesh round-trip is skipped once the code already differs");
+
+console.log("planRestart: a restart that queued behind another");
+const target = rel("bbbbbbbbbbbb");
+const fresh = { managerPids: [77], managerPidsBefore: [42], managerRoot: target, mailboxRoot: target, targetRoot: target };
+const rep = await planRestart(facts({ ...fresh, judgeManager: async () => { throw new Error("must not be asked"); } }));
+ok(rep.kind === "replaced" && rep.pid === 77 && rep.release === "bbbbbbbbbbbb" && rep.was.join() === "42", "the manager changed while it queued, it and the mailbox on the target → nothing to do, no probe", rep);
+ok((await planRestart(facts({ ...fresh, managerPidsBefore: [] }))).kind === "replaced", "no manager before queuing, one on the target now → nothing to do");
+ok((await planRestart(facts({ ...fresh, managerPidsBefore: [77] }))).kind === "keep-manager", "the SAME manager as before queuing → judged as usual");
+ok((await planRestart(facts({ ...fresh, mailboxRoot: rel("aaaaaaaaaaaa") }))).kind === "keep-manager", "a fresh manager but the mailbox on an older release → the keep path moves the mailbox");
+ok((await planRestart(facts({ ...fresh, mailboxRoot: { error: "no mailbox running" } }))).kind === "keep-manager", "a fresh manager but no mailbox → the keep path starts it");
+ok((await planRestart(facts({ ...fresh, managerRoot: rel("aaaaaaaaaaaa") }))).kind === "keep-manager", "a fresh manager on an older release (same fingerprint) → judged as usual");
+ok((await planRestart(facts({ ...fresh, pendingRevive: true }))).kind === "keep-manager", "a fresh manager with a failed restart's list left → not done (the keep path revives it)");
+ok((await planRestart(facts({ ...fresh, full: true }))).kind === "full", "--full bounces even a fresh manager (the operator asked)");
+
+console.log("judgeManager");
+{
+  const { judgeManager, classifyPsMiss, SLOW_LINK_MS, MANAGER_JUDGE_MS, MANAGER_REJOIN_MS } = await import("../src/manager-verdict.ts");
+  const { MeshUnreachableError } = await import("../src/lifecycle.ts");
+  /** A scripted world: `links` (ms or a reason) and `answers` are consumed in order, the last one repeating. */
+  const world = (links: Array<number | string>, answers: Array<{ ok: boolean; error?: string; code?: string }>, psMs = 0) => {
+    let t = 0;
+    let li = 0;
+    let ai = 0;
+    const said: string[] = [];
+    const deps = {
+      link: async () => {
+        const l = links[Math.min(li++, links.length - 1)]!;
+        return typeof l === "number" ? { ok: true as const, ms: l } : { ok: false as const, why: l };
+      },
+      ps: async () => {
+        t += psMs;
+        return answers[Math.min(ai++, answers.length - 1)]!;
+      },
+      now: () => t,
+      sleep: async (ms: number) => void (t += ms),
+    };
+    return { deps, said, opts: { meshWaitMs: 90_000, say: (l: string) => said.push(l) }, elapsed: () => t, asked: () => ai };
+  };
+  const ANSWER = { ok: true };
+  const TIMEOUT = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: ps got no reply in 10000ms)", code: "deadline-exceeded" };
+  const ABSENT = { ok: false, error: "no manager answered on the endpoint rails (unavailable: no responders)", code: "unavailable" };
+  const RESET = { ok: false, error: "the describe retry for manager could not publish: closed connection", code: "unavailable" };
+
+  let w = world([3], [ANSWER]);
+  ok((await judgeManager("beta", "nats://x", w.opts, w.deps)).kind === "answered", "a fast link and an answer → answered");
+
+  w = world(["connection refused", "connection refused", 3], [ANSWER]);
+  let v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "answered" && w.said.length === 1 && /waiting up to 90s/.test(w.said[0]!), "a down mesh is waited out (said once), THEN the manager is asked — the stale-verdict bug", { v, said: w.said });
+
+  w = world(["connection refused"], [ANSWER]);
+  let threw: unknown;
+  try {
+    await judgeManager("beta", "nats://x", w.opts, w.deps);
+  } catch (e) {
+    threw = e;
+  }
+  ok(threw instanceof MeshUnreachableError && /nothing was restarted/.test((threw as Error).message) && w.asked() === 0, "a mesh still down after the wait → mesh unreachable, nothing restarted, the manager never judged", (threw as Error)?.message);
+
+  w = world([SLOW_LINK_MS + 1000], [TIMEOUT]);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "unknown" && /slow/.test(v.why) && w.asked() === 0, "a slow link (the 1.5s latency toxic) → unknown, never hung", v);
+
+  w = world([3], [TIMEOUT], 10_000);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "silent" && w.elapsed() >= MANAGER_JUDGE_MS && /no answer in/.test(v.why), "silence on a fast, steady link for the readiness window → silent (the one verdict that bounces)", { v, t: w.elapsed() });
+
+  w = world([3, 900], [TIMEOUT], 10_000);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "unknown" && /slow/.test(v.why), "a link that slows mid-judgement → unknown", v);
+
+  w = world([3, "hung up"], [TIMEOUT]);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "unknown" && /mesh dropped/.test(v.why), "the mesh drops while asking → unknown", v);
+
+  w = world([3], [RESET]);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "unknown" && /link dropped/.test(v.why), "a ps that failed on the transport (closed connection) → unknown", v);
+
+  const answersAfter = (n: number) => [...Array(n).fill(ABSENT), ANSWER];
+  w = world([3], answersAfter(80), 100);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "answered" && w.elapsed() > MANAGER_JUDGE_MS, "a manager with NO responder (redialling after an outage) gets the rejoin window, then answers", { v, t: w.elapsed() });
+
+  w = world([3], [ABSENT], 100);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "silent" && w.elapsed() >= MANAGER_REJOIN_MS, "still off the mesh after the rejoin window → silent", { v, t: w.elapsed() });
+
+  w = world([3], [{ ok: false, error: "Permissions Violation for Publish to \"$SRV.x\"" }]);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "unknown" && /refused/.test(v.why), "a probe the broker refuses (credentials) → unknown, never hung", v);
+
+  ok(classifyPsMiss(ABSENT).kind === "absent" && classifyPsMiss(TIMEOUT).kind === "silent" && classifyPsMiss(RESET).kind === "transport", "classifyPsMiss: no responders / deadline / closed connection");
+  ok(classifyPsMiss({ ok: false } as { error?: string }).kind === "silent", "classifyPsMiss: a refusal with no text is silence, never a guess");
+}
 
 console.log("releaseIdOfRoot");
 ok(releaseIdOfRoot(rel("abc123def456")) === "abc123def456", "a release dir → its id");

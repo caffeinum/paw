@@ -126,9 +126,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   runs (`releasesInUse`), `PAW_RELEASE=dev|<id>`. → [lifecycle.md#release-discipline](docs/notes/lifecycle.md#release-discipline)
 - `src/manager-fingerprint.ts` — smart restart: each release stores a MANAGER FINGERPRINT (cotald.ts import
   graph + hub + manager-features + `startManagerDaemon`'s launch closure + every lockfile); `paw restart` with
-  an equal one (one answering manager, release roots, same runtime) restarts ONLY the mailbox — manager + agents
-  keep running on the older release. `--full` = always bounce; `<runtime>` stays full. `check:smart-restart`.
-  → [lifecycle.md#smart-restart](docs/notes/lifecycle.md#smart-restart)
+  an equal one (one manager not judged silent, release roots, same runtime) restarts ONLY the mailbox — manager + agents
+  keep running on the older release. `--full` = always bounce; `<runtime>` stays full. Decided INSIDE the revive lock:
+  a queued restart that finds the manager replaced onto the target does nothing; `src/manager-verdict.ts` judges the
+  manager only on a working link (down mesh waited out, slow/dropping link = `unknown` = kept, never "hung"); a pending
+  revive list keeps the manager and revives through it; a despawn whose ps refuses reads the seats off the process table.
+  `check:smart-restart`, `scripts/e2e-restart-race.ts`. → [lifecycle.md#smart-restart](docs/notes/lifecycle.md#smart-restart)
 - `src/seat-runtime.ts` — persona `runtime: pty|tmux` = ONE agent on another runtime than its space's manager
   (cotal ≥0.107 spawn `runtime`, feature `seat-runtime`); every pane reader asks `seatRuntimeOf` (persona over
   the space's runtime — ps rows carry none). `check:seat-runtime` (+ `PAW_SEAT_RUNTIME_LIVE=1`).

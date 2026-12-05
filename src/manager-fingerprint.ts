@@ -29,6 +29,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import type { ManagerVerdict } from "./manager-verdict.ts";
 
 export const MANAGER_FINGERPRINT_FILE = "manager-fingerprint.json";
 
@@ -250,17 +251,22 @@ export function releaseManagerFingerprint(root: string): { fingerprint: string; 
 
 // ---- the restart decision --------------------------------------------------------------------
 
-/** What `paw restart` (no target) learned before deciding. Gathered impurely by the command. */
+/** What `paw restart` (no target) learned before deciding — INSIDE the revive lock, so a restart that queued
+ *  behind another decides on what that one left, never on what it saw before waiting. Gathered impurely. */
 export interface RestartFacts {
   /** `--full` given. */
   full: boolean;
   /** `paw restart <runtime>` — always a full restart. */
   runtime?: string;
-  /** A failed earlier restart left agents to revive. */
+  /** A failed earlier restart left agents to revive. A manager that is kept revives them (ensure()'s own move). */
   pendingRevive: boolean;
   managerPids: number[];
+  /** The manager pids this restart saw before it queued for the lock. */
+  managerPidsBefore: number[];
   /** The running manager's code root, or why it couldn't be read. */
   managerRoot: string | { error: string };
+  /** The running mailbox's code root, or why it couldn't be read (none running is an error too). */
+  mailboxRoot: string | { error: string };
   runningRuntime?: string;
   preferredRuntime: string;
   /** The live manager's seat cap and the one paw would start it with (src/seat-cap.ts); undefined = unlimited. */
@@ -271,18 +277,24 @@ export interface RestartFacts {
   /** `releaseId` of a root under the releases dir, undefined for anything else (the dev checkout). */
   releaseOf: (root: string) => string | undefined;
   fingerprintOf: (root: string) => string;
-  /** Does the running manager answer ps? Asked last (a mesh round-trip). */
-  managerAnswers: () => Promise<boolean>;
+  /** Is the manager hung, or is the way to it down or slow (src/manager-verdict.ts)? Asked last (mesh round-trips). */
+  judgeManager: () => Promise<ManagerVerdict>;
 }
 
-export type RestartPlan = { kind: "full"; why: string } | { kind: "keep-manager"; from: string; to: string; fingerprint: string };
+export type RestartPlan =
+  | { kind: "full"; why: string }
+  /** `unknown`: the manager couldn't be judged (a slow or dropping link) — kept, and the restart says why. */
+  | { kind: "keep-manager"; from: string; to: string; fingerprint: string; unknown?: string }
+  /** The manager changed while this restart waited for the lock, and it and the mailbox already run the target. */
+  | { kind: "replaced"; was: number[]; pid: number; release: string };
 
 /** Keep the manager (and so every agent) only when everything says its code would be identical. */
 export async function planRestart(f: RestartFacts): Promise<RestartPlan> {
   const full = (why: string): RestartPlan => ({ kind: "full", why });
   if (f.full) return full("--full");
   if (f.runtime !== undefined) return full(`runtime ${f.runtime} asked for`);
-  if (f.pendingRevive) return full("a failed restart left agents to revive");
+  const replaced = replacedWhileQueued(f);
+  if (replaced) return replaced;
   if (f.managerPids.length === 0) return full("no manager running");
   if (f.managerPids.length > 1) return full(`${f.managerPids.length} manager processes (pid ${f.managerPids.join(", ")}) — a restart leaves one`);
   if (typeof f.managerRoot !== "string") return full(`can't tell which code the manager runs (${f.managerRoot.error})`);
@@ -302,6 +314,18 @@ export async function planRestart(f: RestartFacts): Promise<RestartPlan> {
     return full(`couldn't fingerprint the manager code (${(e as Error).message})`);
   }
   if (a !== b) return full(`manager code changed (release ${from} → ${to})`);
-  if (!(await f.managerAnswers())) return full("the manager isn't answering");
-  return { kind: "keep-manager", from, to, fingerprint: a };
+  const verdict = await f.judgeManager();
+  if (verdict.kind === "silent") return full(`the manager isn't answering (${verdict.why})`);
+  return { kind: "keep-manager", from, to, fingerprint: a, ...(verdict.kind === "unknown" ? { unknown: verdict.why } : {}) };
+}
+
+/** A restart that queued behind another finds the manager it would have bounced already gone: ONE manager now,
+ *  not one it saw before queuing, it AND the mailbox on the target release, and no failed restart's list left.
+ *  That restart's work is done — bouncing again would kill the fleet the other one just revived. Pure. */
+function replacedWhileQueued(f: RestartFacts): RestartPlan | undefined {
+  if (f.pendingRevive || f.managerPids.length !== 1 || f.managerPidsBefore.includes(f.managerPids[0]!)) return undefined;
+  if (typeof f.managerRoot !== "string" || typeof f.mailboxRoot !== "string" || typeof f.targetRoot !== "string") return undefined;
+  const release = f.releaseOf(f.targetRoot);
+  if (release === undefined || f.releaseOf(f.managerRoot) !== release || f.releaseOf(f.mailboxRoot) !== release) return undefined;
+  return { kind: "replaced", was: f.managerPidsBefore, pid: f.managerPids[0]!, release };
 }

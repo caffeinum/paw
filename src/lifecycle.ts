@@ -1781,7 +1781,11 @@ export async function despawnManagedAgents(
  *  (bounded ~4s), SIGKILL any straggler, then drop the now-secondary pid + runtime markers. A process
  *  gone is stronger than "stopped answering ps", so a following start binds a free control subject.
  *  Best-effort, never throws. */
-async function stopOwnedManager(space: string, onTargets?: (rows: DespawnTarget[]) => void): Promise<void> {
+/** A restart's half of the stop: who to revive is reported to `onTargets`; when the manager's ps refuses (a hung
+ *  manager — exactly what a restart replaces), `seatsWhenPsRefused` reads the seats off the process table instead. */
+export type StopTargets = { onTargets: (rows: DespawnTarget[]) => void; seatsWhenPsRefused: (managerPids: number[]) => string[] };
+
+async function stopOwnedManager(space: string, targets?: StopTargets): Promise<void> {
   const pids = managerProcs(space);
   if (pids.length) {
     // cotal ≥0.49: a SIGTERM'd manager SPARES its agents — they keep running, stay on the mesh, and
@@ -1790,9 +1794,25 @@ async function stopOwnedManager(space: string, onTargets?: (rows: DespawnTarget[
     // can't see it in ps, and its two-writer guard then REFUSES to revive it (its session is held).
     // So despawn every managed agent explicitly first. A manager that won't answer falls through to
     // the signal (and the runtime UI reap) — the old behaviour.
-    await withManagerControl(space, pawServer(space), (ctl) => despawnManagedAgents(ctl, { onTargets })).catch((e: Error) =>
-      console.error(`paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway`),
-    );
+    let reported = false;
+    const onTargets = targets ? (rows: DespawnTarget[]) => ((reported = true), targets.onTargets(rows)) : undefined;
+    await withManagerControl(space, pawServer(space), (ctl) => despawnManagedAgents(ctl, { onTargets })).catch((e: Error) => {
+      if (!targets || reported) return console.error(`paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway`);
+      // The seats go down with the manager (a pty seat is its child), and a restart owes each a revive. ps
+      // refused, so the process table is the witness — a restart that revived nobody here once said "none
+      // were live" after killing 14 (chaos round 2). A table that can't be read throws: nothing is stopped.
+      let seats: string[];
+      try {
+        seats = targets.seatsWhenPsRefused(pids);
+      } catch (te) {
+        throw new Error(`paw: the manager's ps refused (${e.message}) and the process table couldn't be read (${(te as Error).message}) — can't tell which agents run, so nothing was stopped`);
+      }
+      console.error(
+        `paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway; ` +
+          (seats.length ? `the process table shows ${seats.length} seat(s) of space ${space}: ${seats.join(", ")} — they are revived after` : `the process table shows no seat of space ${space}`),
+      );
+      targets.onTargets(seats.map((name) => ({ name, status: "running" })));
+    });
     signalProcs(pids, "SIGTERM");
     console.error(`paw: stopped manager (pid ${pids.join(", ")})`);
   }
@@ -1847,10 +1867,13 @@ export async function restartMailbox(space: string): Promise<number[]> {
  * started. Returns the mailbox pids it stopped.
  */
 export async function restartKeepingManager(space: string): Promise<number[]> {
-  await withLock(space, async () => {
-    await ensureMeshFor(space, pawServer(space));
-    await ensureHub(space);
-  });
+  const server = pawServer(space);
+  await withLock(space, () =>
+    restartThroughMeshBlip(space, server, "before restarting the mailbox", async () => {
+      await ensureMeshFor(space, server);
+      await ensureHub(space);
+    }),
+  );
   return restartMailbox(space);
 }
 
@@ -2424,12 +2447,15 @@ export async function restartThroughMeshBlip<T>(space: string, server: string, w
     deadline: Date.now() + waitMs,
     retryable: (e) => e instanceof MeshUnreachableError || classifyEndpointError(e) === "transient",
     onWait: () => console.error(`paw: the mesh of space ${space} (${server}) dropped ${what} — waiting up to ${Math.round(waitMs / 1000)}s for it to come back…`),
-    expired: (e) =>
-      new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) did not come back within ${Math.round(waitMs / 1000)}s ${what} (${reasonOf(e.message)})`, { reason: reasonOf(e.message), cause: e }),
+    expired: (e) => {
+      // A paw MeshUnreachableError already carries its reason word; its message's first clause is just "paw".
+      const reason = (e instanceof MeshUnreachableError ? e.reason : undefined) ?? reasonOf(e.message.replace(/^paw: /, ""));
+      return new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) did not come back within ${Math.round(waitMs / 1000)}s ${what} (${reason})`, { reason, cause: e });
+    },
   });
 }
 
-export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void }): Promise<void> {
+export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void; seatsWhenPsRefused?: (managerPids: number[]) => string[] }): Promise<void> {
   const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
@@ -2456,7 +2482,8 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
       // With none running, the personas move first and ensureManagerUp's fresh start refuses after them.
       await throughBlip("before stopping anything", () => assertIssuedStoresRetained(space, server));
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
-      await stopOwnedManager(space, opts.onDespawnTargets);
+      const targets = opts.onDespawnTargets ? { onTargets: opts.onDespawnTargets, seatsWhenPsRefused: opts.seatsWhenPsRefused ?? (() => { throw new Error("no process-table witness given"); }) } : undefined;
+      await stopOwnedManager(space, targets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
     }
     // Refresh the beacon too — a restart renews the whole daemon set. A STALE beacon (old paw code or
