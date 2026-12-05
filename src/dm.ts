@@ -361,10 +361,13 @@ export function unresolvedMessage(e: Error, target: string): string {
 }
 
 /** The wake's first manager call (ps) failed on a dropped or timed-out link — nothing was spawned yet, so the resolve
- *  can run again. Matched on paw's own wording plus the endpoint classifier; "no manager answered" (none on the mesh)
+ *  can run again. Matched on paw's own wording plus the endpoint classifier (or a closed control connection); "no manager answered" (none on the mesh)
  *  stays the gate's to judge. Pure; exported for check:dm-deadline. */
 export function isManagerLinkDrop(e: Error): boolean {
-  return /^paw: manager isn't answering \(/.test(e.message) && classifyEndpointError(e) === "transient";
+  if (!/^paw: manager isn't answering \(/.test(e.message)) return false;
+  // the control rail's own connection closing under it (cotal: "the describe retry … could not publish: closed
+  // connection") is the same drop: 4242 round 3 final gave up at 10.9s on it, the retry's second try
+  return classifyEndpointError(e) === "transient" || /\bclosed connection\b|\bconnection closed\b/i.test(e.message);
 }
 
 /** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */

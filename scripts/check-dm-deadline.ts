@@ -171,6 +171,7 @@ try {
     "R4 a wake whose first ps met a dropped link is retried within the budget; no manager on the mesh, a spawn timeout and others are not",
     isManagerLinkDrop(new Error("paw: manager isn't answering (read ECONNRESET)")) &&
       isManagerLinkDrop(new Error("paw: manager isn't answering (timeout)")) &&
+      isManagerLinkDrop(new Error("paw: manager isn't answering (unavailable: the describe retry for manager could not publish: closed connection)")) &&
       !isManagerLinkDrop(new Error("paw: manager isn't answering (no manager answered)")) &&
       !isManagerLinkDrop(new Error(`paw: couldn't start agent "s3" — space ${space}'s manager didn't answer the spawn request in time`)),
   );
