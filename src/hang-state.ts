@@ -37,7 +37,9 @@
  * peer on the space's roster, so a headless machine's hang reaches the operator's chat on another machine;
  * the broker is known to answer whenever a manager is judged silent). A channel that fails is retried on
  * later ticks, up to {@link TELL_TRIES}; the log says the first failure and the giving up, nothing between.
- * The end of a reported streak goes once to the channels the report reached.
+ * The end of a reported streak goes once to the channels the report reached — on the mesh to the roster's humans then
+ * AND every peer the report reached (`to`): whoever read "hung" reads "answers again", on the roster at that moment
+ * or not (chaos B8 `2-no-recovery`, seed 1010885373: the report reached observer + you, the end only you).
  *
  * A BLIND watch (`spaces/<s>/hangwatch-blind.json`): a probe that can't judge the manager — the broker
  * unreachable, or the broker answering but refusing the probe's credentials — is no miss, so a watch that
@@ -74,6 +76,8 @@ export interface Tell {
    *  ack (or the tell's cap) didn't is retried under the SAME id, so the broker stores it once (B8: a report
    *  that reached both humans, then failed its cap, was sent again 49s later as a second report). */
   ids?: Record<string, string>;
+  /** The mesh report's recipients once it landed: human peer id → name. Its end goes to them too. */
+  to?: Record<string, string>;
 }
 
 /** What one probe of a manager found. */
@@ -140,7 +144,7 @@ export function readHangState(space: string, home = pawHome()): HangState | unde
 const validTold = (t: unknown): boolean =>
   typeof t === "object" &&
   t !== null &&
-  Object.entries(t).every(([k, v]) => (TELL_CHANNELS as readonly string[]).includes(k) && typeof v === "object" && v !== null && Number.isInteger((v as Tell).tries) && ((v as Tell).at === undefined || Number.isFinite((v as Tell).at)) && validIds((v as Tell).ids));
+  Object.entries(t).every(([k, v]) => (TELL_CHANNELS as readonly string[]).includes(k) && typeof v === "object" && v !== null && Number.isInteger((v as Tell).tries) && ((v as Tell).at === undefined || Number.isFinite((v as Tell).at)) && validIds((v as Tell).ids) && validIds((v as Tell).to));
 
 const validIds = (ids: unknown): boolean =>
   ids === undefined || (typeof ids === "object" && ids !== null && Object.values(ids).every((id) => typeof id === "string" && id.length > 0));

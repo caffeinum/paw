@@ -491,7 +491,9 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   waited on), `paw doctor`'s manager row adds `keeper: no answer for 14m, 12 probes, reported`, and ensure()'s
   "isn't answering" error adds the keeper's fact + the command (`keeperHangNote`). The streak's start and end
   are one log line each; the end ("answers again" / "is gone" / "was replaced by pid N") goes once to the
-  channels the report reached.
+  channels the report reached — on the mesh to the roster's humans AND every peer the report reached (`told.mesh.to`,
+  id → name, `withPeers`): chaos seed 1010885373 (round 5) had the report reach observer + you and the end, read off
+  a roster that lacked the observer right after the freeze, only you (B8 `2-no-recovery`).
 - **A blind watch is said too** (`spaces/<s>/hangwatch-blind.json`): `unreachable` / `blind` probes never count
   as misses, so a watch getting only those would say nothing forever. 2h of nothing else (a gap > 10 min — a
   sleeping laptop — restarts the count) = ONE log line + notification ("can't watch <s>'s manager: … a hang
