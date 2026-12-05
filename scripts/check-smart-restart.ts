@@ -225,8 +225,8 @@ console.log("judgeManager");
     return { deps, said, opts: { meshWaitMs: 90_000, say: (l: string) => said.push(l) }, elapsed: () => t, asked: () => ai };
   };
   const ANSWER = { ok: true };
-  const TIMEOUT = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: ps got no reply in 10000ms)", code: "deadline-exceeded" };
-  const ABSENT = { ok: false, error: "no manager answered on the endpoint rails (unavailable: no responders)", code: "unavailable" };
+  const TIMEOUT = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: ps got no reply in 10000ms)", code: "deadline-exceeded", unanswered: { command: "ps" } };
+  const ABSENT = { ok: false, error: "no manager answered on the endpoint rails (unavailable: no responders)", code: "unavailable", unanswered: { command: "ps" } };
   const RESET = { ok: false, error: "the describe retry for manager could not publish: closed connection", code: "unavailable" };
 
   let w = world([3], [ANSWER]);
@@ -276,21 +276,45 @@ console.log("judgeManager");
 
   // round 2's 840s burst: after B10's 75s outage the manager was still redialling; its describe went unanswered, the
   // restart read "silent" after 21s and bounced a fleet the manager then despawned seconds later
-  const NODESCRIBE = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: no describe reply from manager within 10000ms on the ep rail)", code: "deadline-exceeded" };
+  const NODESCRIBE = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: no describe reply from manager within 10000ms on the ep rail)", code: "deadline-exceeded", unanswered: { command: "describe" } };
   ok(classifyPsMiss(NODESCRIBE).kind === "absent", "classifyPsMiss: an unanswered DESCRIBE is a manager not serving its endpoint (redialling), not a hung ps");
   w = world(["connection refused", 3], [...Array(60).fill(NODESCRIBE), ANSWER], 500);
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "answered", "after a mesh it waited out, a manager that takes 40s+ to rejoin is waited for (the rejoin window), not bounced at 21s", { v, t: w.elapsed() });
-  w = world([3], [{ ok: false, error: "ps got no reply in 10000ms", code: "deadline-exceeded" }], 10_000);
+  w = world([3], [TIMEOUT], 10_000);
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "silent" && w.elapsed() < MANAGER_REJOIN_MS, "a manager that resolved but leaves `ps` unanswered on a steady link is silent after the readiness window", { v, t: w.elapsed() });
+
+  // review of PR #171, P0 gap 2: every ps failure that wasn't transport, credentials or absent read "silent", so after
+  // the 20s window a fast link bounced a manager that had ANSWERED (with an error), or that paw couldn't ask at all
+  const ANSWERED_ERROR = { ok: false, error: "the manager could not list its seats: store read failed", code: "internal" };
+  const MISMATCH = { ok: false, error: "contract-mismatch: the manager's contract digest differs from the caller's", code: "contract-mismatch" };
+  const NOT_FOUND = { ok: false, error: "not-found: no endpoint manager in space beta", code: "not-found" };
+  const BARE_DEADLINE = { ok: false, error: "deadline-exceeded: ps got no reply in 10000ms", code: "deadline-exceeded" };
+  for (const [label, r] of [["a reply the manager sent ({ok:false})", ANSWERED_ERROR], ["a contract mismatch", MISMATCH], ["not-found", NOT_FOUND], ["a deadline WITHOUT cotal's unanswered marker", BARE_DEADLINE], ["a local resolve error", { ok: false, error: "paw: can't read the space auth for beta: ENOENT" }]] as const) {
+    ok(classifyPsMiss(r).kind === "unknown", `classifyPsMiss: ${label} is no verdict, never silence`, classifyPsMiss(r));
+    w = world([3], [r], 100);
+    v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+    ok(v.kind === "unknown" && w.elapsed() < MANAGER_JUDGE_MS, `…and the judge keeps the manager at once on ${label}, never "isn't answering" after the window`, { v, t: w.elapsed() });
+  }
+  ok(classifyPsMiss({ ok: false, error: "no manager answered on the endpoint rails (cancelled: x)", code: "cancelled", unanswered: { command: "ps" } }).kind === "unknown", "classifyPsMiss: an unanswered request with a code that isn't a timeout is no verdict");
+  {
+    const { railFailure } = await import("../src/control.ts");
+    const { EpEnvelopeError, EP_UNANSWERED } = await import("@cotal-ai/core");
+    const marked = railFailure(new EpEnvelopeError("deadline-exceeded", "ps got no reply in 10000ms", [{ kind: EP_UNANSWERED, endpoint: "manager", command: "ps", rail: "ep" }]));
+    ok(marked.unanswered?.command === "ps" && /no manager answered/.test(marked.error ?? ""), "railFailure carries cotal's unanswered marker and the command it names", marked);
+    const bare = railFailure(new EpEnvelopeError("deadline-exceeded", "a caller-side read failed after the describe"));
+    ok(bare.unanswered === undefined && classifyPsMiss(bare).kind === "unknown", "railFailure: the same code without the marker carries none, and is no verdict", bare);
+    const describe = railFailure(new EpEnvelopeError("deadline-exceeded", "no describe reply from manager within 10000ms on the ep rail", [{ kind: EP_UNANSWERED, endpoint: "manager", command: "describe", rail: "ep" }]));
+    ok(classifyPsMiss(describe).kind === "absent", "railFailure → classifyPsMiss: an unanswered describe is a manager off its rails", describe);
+  }
 
   w = world([3], [{ ok: false, error: "Permissions Violation for Publish to \"$SRV.x\"" }]);
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "unknown" && /refused/.test(v.why), "a probe the broker refuses (credentials) → unknown, never hung", v);
 
   ok(classifyPsMiss(ABSENT).kind === "absent" && classifyPsMiss(TIMEOUT).kind === "silent" && classifyPsMiss(RESET).kind === "transport", "classifyPsMiss: no responders / deadline / closed connection");
-  ok(classifyPsMiss({ ok: false } as { error?: string }).kind === "silent", "classifyPsMiss: a refusal with no text is silence, never a guess");
+  ok(classifyPsMiss({ ok: false } as { error?: string }).kind === "unknown", "classifyPsMiss: a failure with no text is no verdict, never silence");
 }
 
 console.log("slow links read as slow, not dead (chaos round 2, item 10)");

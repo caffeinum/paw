@@ -45,7 +45,7 @@ const PROBE_RETRY_MS = 500;
 
 export interface JudgeDeps {
   link(server: string): Promise<LinkCheck>;
-  ps(space: string, server: string): Promise<{ ok: boolean; error?: string; code?: string }>;
+  ps(space: string, server: string): Promise<{ ok: boolean; error?: string; code?: string; unanswered?: { command: string | undefined } }>;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
@@ -61,20 +61,30 @@ export interface JudgeOpts {
 /** Words about the way to the broker: a `ps` that failed with one of these says nothing about the manager. */
 const TRANSPORT = new Set(["connection refused", "no route", "dns failed", "hung up", "reconnecting"]);
 
-/** A failed `ps` reply as a miss. `absent` = the manager isn't serving its endpoint at all: no responder on its rails
- *  (cotal's no-responders `unavailable`), or no answer to the DESCRIBE — a manager still redialling after a broker
- *  restart answers neither, and cotal reports a describe it retried to its deadline as `no describe reply` (round 2's
- *  840s burst: judged "silent" after 21s, the manager answered the despawn seconds later). Only a `ps` the manager
- *  resolved and then left unanswered is `silent`. Pure. */
-export function classifyPsMiss(r: { error?: string; code?: string }): { kind: "absent" | "silent" | "transport" | "refused"; why: string } {
+/** A failed `ps` reply ({@link JudgeDeps.ps}) as a miss. Only cotal's EP_UNANSWERED marker is evidence of silence
+ *  (control.ts `ManagerReply.unanswered`): no valid reply reached paw.
+ *   - `absent`: the manager isn't serving its endpoint at all — no responder on its rails (`unavailable`), or no answer
+ *     to the DESCRIBE. A manager still redialling after a broker restart answers neither (round 2's 840s burst: judged
+ *     "silent" after 21s, the manager answered the despawn seconds later);
+ *   - `silent`: the manager resolved, and the `ps` ITSELF went unanswered to its deadline — the one miss that may bounce;
+ *   - `transport` / `refused`: the link dropped, or the broker refused paw's credentials;
+ *   - `unknown`: everything else — a reply the manager sent (`{ok:false}`), a contract or digest mismatch, `not-found`,
+ *     a local resolve error, a failure with no reason. `unavailable`/`deadline-exceeded` WITHOUT the marker are raised
+ *     where something did answer too, so they are no verdict either. Reading them as silence bounced a manager that
+ *     was answering (review of PR #171, P0 gap 2). Pure. */
+export function classifyPsMiss(r: { ok?: boolean; error?: string; code?: string; unanswered?: { command: string | undefined } }): { kind: "absent" | "silent" | "transport" | "refused" | "unknown"; why: string } {
   const text = (r.error ?? "").trim();
-  if (!text) return { kind: "silent", why: "a refusal with no reason" };
-  if (r.code === "unavailable" && /no manager answered/i.test(text)) return { kind: "absent", why: "no responder on the manager's rails" };
-  if (/no describe reply/i.test(text)) return { kind: "absent", why: "no answer to the describe" };
+  if (r.unanswered) {
+    if (r.unanswered.command === "describe") return { kind: "absent", why: "no answer to the describe" };
+    if (r.code === "unavailable") return { kind: "absent", why: "no responder on the manager's rails" };
+    if (r.code === "deadline-exceeded") return { kind: "silent", why: `${r.unanswered.command ?? "the request"} went unanswered to its deadline` };
+    return { kind: "unknown", why: `an unanswered ${r.unanswered.command ?? "request"} with code ${r.code ?? "none"} — not a timeout` };
+  }
+  if (!text) return { kind: "unknown", why: "the probe failed and gave no reason" };
   const word = reasonWord(text);
   if (word === "rejected credentials") return { kind: "refused", why: word };
   if (word && TRANSPORT.has(word)) return { kind: "transport", why: word };
-  return { kind: "silent", why: word ?? reasonOf(text.replace(/^paw: /, "")) };
+  return { kind: "unknown", why: `${word ?? reasonOf(text.replace(/^paw: /, ""))}${r.code ? ` (${r.code})` : ""} — an error, not silence` };
 }
 
 const slow = (ms: number): ManagerVerdict => ({
@@ -113,6 +123,7 @@ export async function judgeManager(space: string, server: string, o: JudgeOpts, 
     if (r.ok) return { kind: "answered" };
     const miss = classifyPsMiss(r);
     if (miss.kind === "refused") return { kind: "unknown", why: `the manager's rail refused paw's probe (${miss.why})` };
+    if (miss.kind === "unknown") return { kind: "unknown", why: `paw's probe of the manager failed without going unanswered: ${miss.why}` };
     const again = await d.link(server);
     if (!again.ok) return { kind: "unknown", why: `the mesh dropped while paw asked the manager (${again.why})` };
     slowest = Math.max(slowest, again.ms);

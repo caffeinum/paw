@@ -39,6 +39,7 @@ import {
   describeEndpoint,
   DEV_OWNER,
   drainAndClose,
+  EP_UNANSWERED,
   EpEnvelopeError,
   fetchContractClosure,
   invokeCommand,
@@ -70,7 +71,11 @@ export type LifecycleBlock = { blockedOp: string; opId?: string; remedy?: string
 /** A spawn refused at the manager's per-owner seat cap (cotal's `ai.cotal.ep.seat-cap` detail, src/seat-cap.ts). */
 export type SeatCapBlock = { owner: string; seats: number; cap: number };
 
-export type ManagerReply = { ok: boolean; data?: unknown; error?: string; code?: string; blocked?: LifecycleBlock; seatCap?: SeatCapBlock };
+/** `unanswered`: cotal's EP_UNANSWERED marker was on the failure — no valid reply reached paw (no responder, or the
+ *  deadline passed with nothing attributed to the request) — naming the command that went unanswered (`describe` while
+ *  resolving, else the command itself). The one shape that is evidence of SILENCE: the same codes without it are raised
+ *  where something did answer, or a caller-side read failed (src/manager-verdict.ts classifyPsMiss). */
+export type ManagerReply = { ok: boolean; data?: unknown; error?: string; code?: string; blocked?: LifecycleBlock; seatCap?: SeatCapBlock; unanswered?: { command: string | undefined } };
 
 /** How long a `resolveService` may take. Generous because it is not one round trip: a describe, a
  *  store fetch per visible cluster, and a recompile. Matches cotal's own 10s. */
@@ -564,9 +569,12 @@ function seatCapOf(source: unknown): { seatCap?: SeatCapBlock } {
  * refusal is the manager's own words and must be shown as such. Anything that is not an
  * `EpEnvelopeError` carries no provenance at all, so it gets no verdict — just its message.
  */
-function railFailure(e: unknown): ManagerReply {
+export function railFailure(e: unknown): ManagerReply {
   if (!(e instanceof EpEnvelopeError)) return { ok: false, error: e instanceof Error ? e.message : String(e) };
   const detail = `${e.code}: ${e.message}`;
-  if (unansweredRequest(e)) return { ok: false, error: `no manager answered on the endpoint rails (${detail})`, code: e.code };
+  if (unansweredRequest(e)) {
+    const marker = (e.details ?? []).find((d) => (d as { kind?: unknown }).kind === EP_UNANSWERED) as { command?: unknown } | undefined;
+    return { ok: false, error: `no manager answered on the endpoint rails (${detail})`, code: e.code, unanswered: { command: typeof marker?.command === "string" ? marker.command : undefined } };
+  }
   return { ok: false, error: detail, code: e.code, ...seatCapOf(e) };
 }
