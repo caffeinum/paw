@@ -137,7 +137,7 @@ export async function readyId(
   ep: Pick<CotalEndpoint, "getRoster">,
   name: string,
   r: { spawned: boolean; id?: string; starting?: true; stuck?: string },
-  waits: { startingMs: number; stuckMs: number } = { startingMs: STARTING_JOIN_MS, stuckMs: LIVE_AGENT_MS },
+  waits: { startingMs: number; stuckMs: number; freshMs?: number; liveMs?: number } = { startingMs: STARTING_JOIN_MS, stuckMs: LIVE_AGENT_MS },
 ): Promise<string> {
   if (r.stuck || r.starting) {
     const ms = r.stuck ? waits.stuckMs : waits.startingMs;
@@ -151,9 +151,19 @@ export async function readyId(
       name,
     );
   }
-  const id = r.spawned ? await waitForPeerId(ep, name, FRESH_SPAWN_MS) : (r.id ?? (await waitForPeerId(ep, name, LIVE_AGENT_MS)));
-  if (!id) throw new Error(`paw: agent "${name}" did not come up in time`);
+  if (!r.spawned && r.id) return r.id;
+  const ms = r.spawned ? (waits.freshMs ?? FRESH_SPAWN_MS) : (waits.liveMs ?? LIVE_AGENT_MS);
+  const id = await waitForPeerId(ep, name, ms);
+  if (!id) throw new NotJoinedError(`paw: "${name}" did not come up on the mesh within ${Math.round(ms / 1000)}s — the DM was NOT sent`, name);
   return id;
+}
+
+/** readyId's waits under `paw dm`'s one deadline: a seat that isn't on the mesh yet is waited for as long as
+ *  the verb's budget has left — never less than the fixed floors (a `--wait-for 25` dm gave up after the 8s
+ *  live-agent floor, chaos B1 `4-budget`). */
+export function budgetWaits(budget: Budget): { startingMs: number; stuckMs: number; freshMs: number; liveMs: number } {
+  const rest = left(budget);
+  return { startingMs: STARTING_JOIN_MS, stuckMs: LIVE_AGENT_MS, freshMs: Math.max(FRESH_SPAWN_MS, rest), liveMs: Math.max(LIVE_AGENT_MS, rest) };
 }
 
 async function resolveTarget(
@@ -186,7 +196,7 @@ async function resolveTarget(
         ? setFolderName(space, addr.cwd, addr.name).name
         : resolveFolderAgent(space, addr.cwd);
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd: addr.cwd, model, brief: addr.brief, kind: addr.kind, restartLive }));
-    return { id: await readyId(ep, name, r), name };
+    return { id: await readyId(ep, name, r, budgetWaits(budget)), name };
   }
   let folder: string | undefined;
   try {
@@ -199,7 +209,7 @@ async function resolveTarget(
     // folder's default agent; registerInstance fails loud if the name collides with any known agent.
     const name = nameFlag ? registerInstance(space, folder, nameFlag) : resolveFolderAgent(space, folder);
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd: folder, model, restartLive }));
-    return { id: await readyId(ep, name, r), name };
+    return { id: await readyId(ep, name, r, budgetWaits(budget)), name };
   }
 
   // An agent name: --name is meaningless here — a bare name already IS the address (an extra is minted
@@ -238,7 +248,7 @@ async function resolveByName(
   if (verdict === "send") return { id: present!.card.id, name: present!.card.name };
   if (verdict === "wake") {
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive }));
-    return { id: await readyId(ep, target, r), name: target };
+    return { id: await readyId(ep, target, r, budgetWaits(budget)), name: target };
   }
   if (verdict === "unknown") throw new Error(unknownAgentMessage(target));
   // Known (seen on this mesh) but not here right now — a broker redeploy / reconnect gap. Wait, bounded.
@@ -258,6 +268,13 @@ export function shellQuote(word: string): string {
  *  was NOT sent, and the exact command that sends it once the agent is reachable (#96). Pure. */
 export function notSentMessage(e: SeatAliveError, text: string): string {
   return `${e.message}\npaw: "${e.agent}" is alive (pid ${e.pids.join(", ")}) — the DM was NOT sent. Retry once it's reachable: paw dm ${e.agent}#${e.space} ${shellQuote(text)}`;
+}
+
+/** Resolving the target publishes nothing, so a failure there is a DM NOT sent — said once, after paw's
+ *  own line (a spawn the manager didn't answer read only `failed to start agent "s3" (timeout)`, chaos
+ *  B1/B4 `no-reason`). Pure. */
+export function unresolvedMessage(e: Error, target: string): string {
+  return /\b(?:not sent|nothing was sent)\b/i.test(e.message) ? e.message : `${e.message}\npaw: the DM to "${target}" was NOT sent`;
 }
 
 /** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */
@@ -359,7 +376,8 @@ export async function sendAsYou(opts: {
     const tgt = await resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget).catch((e: unknown) => {
       if (e instanceof SeatAliveError) throw new Error(notSentMessage(e, text));
       if (e instanceof NotJoinedError) throw new Error(notJoinedMessage(e, space, text), { cause: e });
-      throw e;
+      if (!(e instanceof Error)) throw e;
+      throw new Error(unresolvedMessage(e, target), { cause: e });
     });
     // Attachments are paths on THIS machine — an agent running elsewhere would be told about files it can't open.
     const files = attachedPlaceholders(text);

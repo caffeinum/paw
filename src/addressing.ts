@@ -1466,7 +1466,8 @@ export async function ensureAgentSpawned(
             `  cmux-launched processes may drive the socket). Set it to "password" (+ automation.socketPassword)\n` +
             `  or "automation" in ~/.config/cmux/cmux.json, then \`cmux reload-config\`. Or use \`paw runtime tmux\`.`
           : "";
-        throw new Error(`paw: failed to start agent "${opts.name}" (${err})${cmuxGate}`);
+        const why = err === "timeout" ? "didn't answer the spawn request in time (it may still start it — `paw status`)" : `refused the spawn (${err})`;
+        throw new Error(`paw: couldn't start agent "${opts.name}" — space ${opts.space}'s manager ${why}${cmuxGate}`);
       }
 
       // The v0.4 spawn reply STATES the allocated principal (`owner`+`actor`) instead of handing back a

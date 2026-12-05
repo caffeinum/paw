@@ -58,7 +58,13 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   `the DM to "<n>" is not confirmed … It may still arrive` when a try may have landed (`mayHaveLanded`: an ack
   timeout / dropped link), `nothing was sent` when none can have (never issued, broker guard refused it, no
   stream). Booting paw's own daemons (a local mesh, hub, a FRESH manager) is work, not a wait, and keeps its
-  caps; the wake waits (`readyId` 20s/8s, `ensureAgentSpawned`) are B4's call, not bounded yet. Overrun past
+  caps; `readyId`'s wait for a seat that isn't on the mesh yet runs to the budget, never below its 20s (fresh) / 8s
+  (reused) floors (`budgetWaits`; 2026-12-05, chaos B1 `4-budget`: `--wait-for 25` gave up at the 8s floor), and
+  ends `"<n>" did not come up on the mesh within Ns — the DM was NOT sent`; `ensureAgentSpawned` and the starting
+  seat's 120s join wait are B4's, not bounded. Any failure resolving the target (wake, spawn, unknown name) is a DM
+  NOT sent and says so once (`unresolvedMessage`): a spawn the manager didn't answer read only `failed to start
+  agent "s3" (timeout)` (B1/B4 `no-reason`); it is now `couldn't start agent "s3" — space beta's manager didn't
+  answer the spawn request in time …` + `the DM to "s3" was NOT sent`. Overrun past
   the budget: the stage in flight (≤ a 2s dial or one manager probe) + one publish ack (≤5s).
   `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
   a live pid, manager SIGSTOPped: each dm ends at its budget).

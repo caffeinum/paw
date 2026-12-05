@@ -13,6 +13,9 @@
  *   U5 an ack on a retry succeeds, every try the same msgID
  *   L1 ensure() with a deadline stops queueing on a live holder's lifecycle lock at the deadline (DeadlineError
  *      naming the holder; dm's line says nothing was sent), not after LIFECYCLE_LOCK_HOLD_MS
+ *   R1 a seat not on the mesh yet is waited for as long as the budget has left (never below the floors)
+ *   R2 one that never shows up: the DM was NOT sent (a NotJoinedError, in the refusal vocabulary)
+ *   R3 any failure resolving the target (a spawn the manager didn't answer) says the DM was NOT sent, once
  *
  *   node scripts/check-dm-deadline.ts
  */
@@ -153,6 +156,18 @@ try {
     }, 10_000),
   );
   ok("U5 an ack on a retry succeeds, the same msgID each try", !u5.error && ids.length === 3 && new Set(ids).size === 1, u5.error?.message ?? `${ids.length} tries`);
+
+  const { budgetWaits, readyId, unresolvedMessage, FRESH_SPAWN_MS, LIVE_AGENT_MS } = await import("../src/dm.ts");
+  const w25 = budgetWaits({ ms: 25_000, deadline: Date.now() + 25_000, space, server: "nats://x" });
+  ok("R1 a seat not yet on the mesh is waited for as long as the budget has left", w25.liveMs >= 24_000 && w25.freshMs >= 24_000, JSON.stringify(w25));
+  const w0 = budgetWaits({ ms: 1_000, deadline: Date.now() - 1, space, server: "nats://x" });
+  ok("R1 …never below the fixed floors", w0.liveMs === LIVE_AGENT_MS && w0.freshMs === FRESH_SPAWN_MS, JSON.stringify(w0));
+  const r2 = await timed(() => readyId({ getRoster: () => [] } as unknown as Parameters<typeof readyId>[0], "evals", { spawned: false }, { startingMs: 0, stuckMs: 0, liveMs: 300 }));
+  ok("R2 a reused seat that never shows up waits its liveMs, then says the DM was NOT sent", r2.ms >= 250 && /did not come up on the mesh within .* the DM was NOT sent/.test(r2.error?.message ?? "") && refusalReason(r2.error?.message ?? "", "evals"), `${secs(r2.ms)}: ${r2.error?.message}`);
+  const spawnTimeout = unresolvedMessage(new Error(`paw: couldn't start agent "s3" — space ${space}'s manager didn't answer the spawn request in time`), "s3");
+  ok("R3 a failure resolving the target says the DM was NOT sent, in the refusal vocabulary", /the DM to "s3" was NOT sent$/.test(spawnTimeout) && refusalReason(spawnTimeout, "s3"), spawnTimeout);
+  const said = "paw: nothing was sent to \"s3\" — x";
+  ok("R3 …once: a line that already says so is left as is", unresolvedMessage(new Error(said), "s3") === said);
 
   // ── L1: the lifecycle lock queue ends at the deadline ───────────────────────────────────────────────
   const { ensure, DeadlineError, pawHomeDir } = await import("../src/lifecycle.ts");

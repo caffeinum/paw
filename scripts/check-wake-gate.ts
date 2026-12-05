@@ -635,7 +635,7 @@ try {
           return { ok: false, error: "capacity exhausted", blocked: { blockedOp: "registration", remedy: "reconcile" } };
         };
       });
-      assert(calls.filter((c) => c === "spawn zed").length === 1 && err.includes("failed to start agent \"zed\" (capacity exhausted)"), `retirement: other lifecycle refusals fail at once, verbatim (${err.split("\n")[0]})`);
+      assert(calls.filter((c) => c === "spawn zed").length === 1 && err.includes("couldn't start agent \"zed\" — space ") && err.includes("manager refused the spawn (capacity exhausted)"), `retirement: other lifecycle refusals fail at once, verbatim (${err.split("\n")[0]})`);
     }
   }
 
