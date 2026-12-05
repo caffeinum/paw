@@ -2,7 +2,7 @@
 /**
  * paw's sandbox launcher — the process the manager runs for a `sandbox: container` seat (src/sandbox.ts).
  *
- *   node paw-sandbox-run.mjs --container <bin> --token-file <f> --name <id> --space <s> --agent <n> --log <f> -- run …
+ *   node paw-sandbox-run.mjs --container <bin> --token-file <f> [--plugin-cache <dir>] --name <id> --space <s> --agent <n> --log <f> -- run …
  *
  * 1. Reads the Claude OAuth token from its 0600 file into CLAUDE_CODE_OAUTH_TOKEN for `container run -e
  *    CLAUDE_CODE_OAUTH_TOKEN` — so the token is never on any argv, in the LaunchSpec or in a log line. A kit seat
@@ -55,7 +55,7 @@ if (forward !== "on" && forward !== "off") die(`--forward is on|off, not "${forw
 // (--kit-provider/--kit-auth-mirror/--kit-host-bin, ./paw-sandbox-kitauth.mjs) — or, with neither, kit's
 // own login in the agent's home / its offline fake provider.
 if (!container || !name || !space || !agent || !log || run[0] !== "run")
-  die("usage: --container <bin> [--token-file <f>] --name <id> --space <s> --agent <n> --log <f> -- run …");
+  die("usage: --container <bin> [--token-file <f>] [--plugin-cache <dir>] --name <id> --space <s> --agent <n> --log <f> -- run …");
 if (!!kitProvider !== !!kitMirror || !!kitProvider !== !!kitHostBin) die("--kit-provider, --kit-auth-mirror and --kit-host-bin come together");
 if (tokenFile && kitProvider) die("--token-file (claude) and --kit-provider (kit) are different seats");
 mkdirSync(dirname(log), { recursive: true });
@@ -161,6 +161,15 @@ if (mirrorSrc) {
 // A kit seat's provider login: mirrored now (refreshed first on the host if it is about to lapse), then kept
 // fresh — the host refreshes kit's own login before it expires, and every change is copied in.
 const kitAuth = kitProvider ? startKitAuthMirror({ provider: kitProvider, mirror: kitMirror, hostBin: kitHostBin, note, die }) : undefined;
+
+// A claude seat's mesh seat is the cotal plugin's server, run from the cache paw prepared in its claude dir
+// (src/sandbox.ts assertSandboxPluginReady). Checked again HERE, after any leftover VM sharing that dir is gone and
+// right before the run: a cache missing its seat would boot a claude that never reaches the mesh.
+const pluginCache = opt["plugin-cache"];
+if (pluginCache) {
+  const lacking = [".claude-plugin/plugin.json", ".mcp.json", "dist/seat.cjs", "dist/mcp.cjs", "hooks/hooks.json"].filter((f) => !existsSync(join(pluginCache, f)));
+  if (lacking.length) die(`the cotal plugin cache ${pluginCache} lacks ${lacking.join(", ")} — the VM's claude would start no mesh seat; refusing (the next launch rebuilds it)`);
+}
 
 note(`starting ${name} (${agent}#${space})`);
 const child = spawn(container, run, { stdio: ["inherit", "inherit", openSync(log, "a")], env: token ? { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token } : process.env });

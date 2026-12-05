@@ -21,6 +21,10 @@ export function fakeCotalPlugin(opts: { enabledPlugins?: Record<string, boolean>
   writeFileSync(join(clone, ".git", "HEAD"), `${sha}\n`);
   mkdirSync(join(clone, "claude-plugin", "cotal", ".claude-plugin"), { recursive: true });
   writeFileSync(join(clone, "claude-plugin", "cotal", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "cotal", version }));
+  // The seat's server and a hooks file, in the pinned clone's shape: what claude (and the sandbox's readiness check) reads.
+  writeFileSync(join(clone, "claude-plugin", "cotal", ".mcp.json"), JSON.stringify({ mcpServers: { cotal: { command: "node", args: ["--optimize-for-size", "--max-semi-space-size=1", "${CLAUDE_PLUGIN_ROOT}/dist/seat.cjs"] } } }));
+  mkdirSync(join(clone, "claude-plugin", "cotal", "hooks"), { recursive: true });
+  writeFileSync(join(clone, "claude-plugin", "cotal", "hooks", "hooks.json"), JSON.stringify({ hooks: {} }));
   writeFileSync(join(dir, "plugins", "known_marketplaces.json"), JSON.stringify({ [COTAL_MARKETPLACE]: { source, installLocation: clone } }));
   writeFileSync(join(dir, "remote-settings.json"), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins: [{ marketplace: COTAL_MARKETPLACE, plugin: "cotal" }] }));
   if (!opts.dir) process.env.CLAUDE_CONFIG_DIR = dir;

@@ -506,6 +506,40 @@ the store right after removing the agent's leftover containers (every writer of 
 none is left), one `launcher.log` line each. `check:sandbox-wedge` step 4c. (team2027's `neon` holds such a lock while
 its orphan VM runs; kit itself could also treat its own pid as a stale holder — a kit follow-up.)
 
+## The plugin seat that never started (claude 2.1.304, 2026-12-04)
+
+**Symptom.** After the cotal 0.192 plugin-channel cutover, every `sandbox: container` claude seat (team2027 `vercel`,
+`betterstack`) launched with `--channels plugin:cotal@cotal-mesh`, `--settings` enabling `cotal@cotal-mesh`, the VM's
+`settings.json` + `known_marketplaces.json` pinned at the release commit with `installLocation: /paw/cotal-mesh` — and
+never joined: no seat process in the VM, no `mcp-logs-plugin-cotal-cotal`, the manager's "seat join degraded" after
+30s. On an earlier launch the VM's cache dir held only `LICENSE`.
+
+**Cause.** claude loads an enabled marketplace plugin only through its install record (`plugins/installed_plugins.json`).
+paw seeded the marketplace and wrote the cache, but never the record. The image's claude (2.1.304) then logs
+`Plugin not available for MCP: cotal@cotal-mesh - error type: plugin-cache-miss` / `Plugin "cotal" not cached at
+/paw/cotal-mesh`, starts no `plugin:cotal:cotal` server, and only afterwards writes the record ("Creating
+installed_plugins.json from settings.json files") — which serves the NEXT launch, too late for this one. Reproduced in
+the image with `claude -p --debug-file` and a bogus key: no record → cache-miss; same dir with the record → the server
+starts. (On the host, claude's own record survives from the operator's first launch, so host seats never showed it.)
+The LICENSE-only cache is consistent with a concurrent writer/deleter of the shared `/paw/claude` (a leftover VM still
+up while paw rewrote the cache in place); not reproduced, closed by the atomic rebuild below.
+
+**Fix.** Every sandboxed claude launch:
+- `preparePluginCache` (src/cotal-plugin.ts) rebuilds a cache that lacks any of the pinned clone's files WHOLE, in a
+  `.paw-<pid>.staging` dir swapped in by rename (never patched around a half copy), then checks
+  `pluginCacheProblems` (every clone file present, every runtime bundle paw's patched one) and throws otherwise;
+- `recordSandboxPluginInstall` (src/sandbox.ts) writes claude's own v2 record: `{scope: user, installPath:
+  /paw/claude/plugins/cache/cotal-mesh/cotal/<ver>, version, gitCommitSha: <pin>}`, other plugins' entries kept, a
+  non-v2 file refused;
+- `assertSandboxPluginReady` refuses the launch, naming each gap, unless the cache, its `.mcp.json` → `dist/seat.cjs`
+  and the record are all there;
+- the launcher (`--plugin-cache`) re-checks the seat files after removing leftover containers, right before
+  `container run`, and exits 2 with a FAILED line instead of booting a mesh-less claude.
+`check:sandbox` (section "the VM's cotal plugin"), `scripts/e2e-sandbox-claude.ts` (the model-free control in the
+image, then a real sandboxed claude on an authed broker: presence, the VM's cache/record/seat process/channel
+registration, a DM answered). The runner change is in the manager graph: it reaches seats after `paw release` +
+`paw restart --full`.
+
 ## A wrong install root
 
 **Incident (the mini, 2026-11-06, ~30 h):** something ran `container system start` through the symlink
