@@ -37,7 +37,7 @@ import { dmLastSeqOn, openStreamInfo } from "./sleep-dial.ts";
 import { managerProcs, pawHomeDir, resolveSpace, withEnsuredManager } from "./lifecycle.ts";
 import { liveSessionProcs } from "./named.ts";
 import { personaTranscriptRoots, personaValue, readAgentType, readResumeId, readSandbox, transcriptMtime, transcriptPath } from "./session.ts";
-import { dmsSince } from "./sleep-host.ts";
+import { dmSeqsBetween, dmsSince } from "./sleep-host.ts";
 import { clearWaking, listSleeping, mergeBacklog, readSleepRecord, readWakingRecord, scanRecords, sleepLog, sleepState, writeSleepRecord, type SleepRecord } from "./sleep-state.ts";
 import { collectStatus, readManagerPs, type AgentStatus } from "./status.ts";
 import { COTAL_RECLAIM_WATCHER, inProcess, markerLines, scanActivity, shellDescendants, type TaskKind } from "./background-scan.ts";
@@ -404,10 +404,15 @@ export function preDespawnCheck(o: { snapshotActiveMs?: number; activeMsNow?: nu
 }
 
 /** Pure: a new sleep over a record that was never reconciled keeps the earlier cursor (its backlog is
- *  still owed) and the forwarded set; the old seat id is dropped since the new one supersedes it. */
-export function mergeSleepRecord(prior: SleepRecord | undefined, next: SleepRecord): SleepRecord {
+ *  still owed) and the forwarded set; the old seat id is dropped since the new one supersedes it. The
+ *  earlier cursor would also reach back over the seat being slept now, whose own subject it read LIVE:
+ *  `tookLive` (its seqs between the two cursors, {@link dmSeqsBetween}) joins the forwarded set, so the
+ *  next wake never hands those DMs over a second time (chaos B1/B2/B4/B10: a woken seat got its cron
+ *  one-shot and three dms again, "[sent 1m ago, while you were asleep]", 2026-12-05). */
+export function mergeSleepRecord(prior: SleepRecord | undefined, next: SleepRecord, tookLive: number[] = []): SleepRecord {
   if (!prior) return next;
-  return { ...next, cursorSeq: Math.min(prior.cursorSeq, next.cursorSeq), ...(prior.forwarded ? { forwarded: prior.forwarded } : {}) };
+  const forwarded = [...new Set([...(prior.forwarded ?? []), ...tookLive])].sort((a, b) => a - b);
+  return { ...next, cursorSeq: Math.min(prior.cursorSeq, next.cursorSeq), ...(forwarded.length ? { forwarded } : {}) };
 }
 
 /** The DM stream's last sequence — the backlog cursor. */
@@ -460,7 +465,7 @@ export async function seatLingers(ctl: ManagerControl, name: string, id: string 
  * is refused: re-delivery re-publishes each DM under its original sender, which only an open mesh or
  * paw's scoped remote-space creds allow.
  */
-export async function sleepAgent(space: string, ctl: ManagerControl, name: string, reason: string, snap: { cursorSeq: number; snapshotActiveMs?: number; force?: boolean; reap?: (space: string, name: string) => Promise<string[]> }): Promise<void> {
+export async function sleepAgent(space: string, ctl: ManagerControl, name: string, reason: string, snap: { cursorSeq: number; snapshotActiveMs?: number; force?: boolean; reap?: (space: string, name: string) => Promise<string[]>; seqsBetween?: typeof dmSeqsBetween }): Promise<void> {
   const remote = isRemoteSpace(space);
   if (process.env.PAW_AUTH === "1" && !remote)
     throw new Error("paw: `paw sleep` on a local PAW_AUTH mesh is not supported — waking re-delivers DMs under their original sender, which only paw's remote-space creds are scoped for");
@@ -510,7 +515,12 @@ export async function sleepAgent(space: string, ctl: ManagerControl, name: strin
     const waking = read(() => readWakingRecord(space, name));
     return asleep && waking ? mergeBacklog(waking, asleep) : (asleep ?? waking);
   })();
-  writeSleepRecord(space, mergeSleepRecord(prior, { name, folder: rec.folder, since: Date.now(), cursorSeq: snap.cursorSeq, lastId, reason, ...(remote ? { instanceId: row.instanceId } : {}) }));
+  const seat = lastId ? parsePrincipalKey(lastId) : undefined;
+  const tookLive =
+    prior && seat && prior.cursorSeq < snap.cursorSeq
+      ? await (snap.seqsBetween ?? dmSeqsBetween)(space, name, unicastRecvFilter(space, seat.owner, seat.actor), prior.cursorSeq, snap.cursorSeq)
+      : [];
+  writeSleepRecord(space, mergeSleepRecord(prior, { name, folder: rec.folder, since: Date.now(), cursorSeq: snap.cursorSeq, lastId, reason, ...(remote ? { instanceId: row.instanceId } : {}) }, tookLive));
   clearWaking(space, name);
   sleepLog(space, `slept ${name} — ${reason} (cursor ${Math.min(prior?.cursorSeq ?? snap.cursorSeq, snap.cursorSeq)})`);
   // A sandboxed seat's VM goes down a beat after the despawn (the launcher's detached `container stop`), exactly

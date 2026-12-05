@@ -191,6 +191,18 @@ export async function dmsSince(space: string, name: string, filters: string[], c
   }
 }
 
+/** The seqs stored on `filter` in (afterSeq, uptoSeq] — what a seat that ran between two sleeps took live. */
+export async function dmSeqsBetween(space: string, name: string, filter: string, afterSeq: number, uptoSeq: number, server = pawServer(space)): Promise<number[]> {
+  if (uptoSeq <= afterSeq) return [];
+  const held = await openWatch(space, server, name, [filter], "cli");
+  try {
+    const { msgs } = await readFiltered(held.nc, space, filter, afterSeq, watchConsumerName(space, name, "cli", 0));
+    return msgs.filter((m) => m.seq <= uptoSeq).map((m) => m.seq);
+  } finally {
+    await held.nc.close().catch(() => {});
+  }
+}
+
 /** Every DM stored on `filters` after `cursorSeq`, oldest first (one filter-pinned read per subject). */
 async function readBacklog(nc: NatsConnection, space: string, name: string, filters: string[], cursorSeq: number): Promise<Array<{ subject: string; seq: number; data: Record<string, unknown> }>> {
   const last = await dmLastSeqOn(nc, space);

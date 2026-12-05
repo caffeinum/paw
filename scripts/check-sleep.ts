@@ -195,6 +195,9 @@ ok("F1 ensureAgentSpawned's reuse path heals: record handed to the host as wakin
 clearSleep("s", "h");
 const merged = mergeSleepRecord({ name: "m", folder: "/x", since: 1, cursorSeq: 4, forwarded: [5], reason: "a" }, { name: "m", folder: "/x", since: 9, cursorSeq: 20, lastId: "local.NEW", reason: "b" });
 ok("F1 a re-sleep over an unreconciled record keeps the earlier cursor and forwarded set", merged.cursorSeq === 4 && merged.forwarded?.join() === "5" && merged.lastId === "local.NEW");
+const tookLive = mergeSleepRecord({ name: "m", folder: "/x", since: 1, cursorSeq: 4, forwarded: [5], reason: "a" }, { name: "m", folder: "/x", since: 9, cursorSeq: 20, lastId: "local.NEW", reason: "b" }, [12, 7]);
+ok("F1 what the slept seat took live between the cursors is never forwarded again", tookLive.cursorSeq === 4 && tookLive.forwarded?.join() === "5,7,12");
+ok("F1 …and the next wake forwards only the rest", toForward([5, 6, 7, 12, 21].map((seq) => ({ seq })), tookLive.forwarded).map((m) => m.seq).join() === "6,21");
 
 // follow-up 2: stopping a sleeping agent says so
 const { stopMessage } = await import("../src/commands/stop.ts");
@@ -607,9 +610,13 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
     ps: async () => ({ ok: true, data: psCalls++ === 0 ? [{ name: "vercel", id: "local.OLD", status: "running", mesh: "idle" }] : [] }),
     despawn: async () => ({ ok: true }),
   } as unknown as Parameters<typeof SL.sleepAgent>[1];
-  await SL.sleepAgent(sp, vCtl, "vercel", "idle 61m", { cursorSeq: 5990, force: true });
+  const between: string[] = [];
+  const seqsBetween = async (_s: string, _n: string, filter: string, after: number, upto: number) => (between.push(`${filter} ${after}..${upto}`), [5700, 5800]);
+  await SL.sleepAgent(sp, vCtl, "vercel", "idle 61m", { cursorSeq: 5990, force: true, seqsBetween });
   const v = SS.readSleepRecord(sp, "vercel");
-  ok("G7e a re-sleep over a never-finished wake leaves ONE record: asleep, the old backlog still owed", !SS.readWakingRecord(sp, "vercel") && v?.cursorSeq === 5601 && v?.forwarded?.join() === "5610" && SS.sleepState(sp, "vercel") === "asleep", JSON.stringify(v));
+  ok("G7e a re-sleep over a never-finished wake leaves ONE record: asleep, the old backlog still owed", !SS.readWakingRecord(sp, "vercel") && v?.cursorSeq === 5601 && SS.sleepState(sp, "vercel") === "asleep", JSON.stringify(v));
+  ok("G7e the slept seat's own subject is read between the two cursors", between.length === 1 && between[0].endsWith(".inst.local.OLD.> 5601..5990"), between.join(" | "));
+  ok("G7e what it took live joins the forwarded set (never handed over again)", v?.forwarded?.join() === "5610,5700,5800", JSON.stringify(v));
   SS.clearSleep(sp, "vercel");
 
   // (f) `paw status <name>` — the name filter is a filter, not a verdict
