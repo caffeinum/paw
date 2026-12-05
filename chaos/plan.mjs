@@ -626,8 +626,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     delete stubs["beta/w1"];
   }
   if (want("B2")) {
-    // B2 promises a reply across a mailbox death AND a freeze: a plan with no mailbox-stop can't keep the second half
-    const b2Missing = ["mailbox-kill", "mailbox-stop"].filter((c) => !placed.has(c));
+    // B2 promises a reply across a mailbox death, a freeze AND a broker outage (each carries a planned reply): a plan
+    // missing one can't hold B2 to it
+    const b2Missing = ["mailbox-kill", "mailbox-stop", "nats-down"].filter((c) => !placed.has(c));
     if (b2Missing.length) notRun("B2", `the chaos window can't fit ${b2Missing.join(" and ")} clear of the other faults (e.g. --only B2 --minutes 7)`);
     else status.B2 = "run";
   }

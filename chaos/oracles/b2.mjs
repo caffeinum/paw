@@ -110,9 +110,10 @@ export function b2(ix) {
   const during = (kinds) => replies.filter((s) => ix.faults.some((f) => kinds.includes(f.fault) && (s.calledAt ?? s.t) >= f.begin && (s.calledAt ?? s.t) <= f.end) && shownAnywhere.has(nonceOf(s.text)));
   const sentInOutage = during(["nats-down", "proxy-disable"]);
   const sentWhileMailboxStopped = during(["mailbox-stop"]);
-  const outageReplyPlanned = ix.clis.some((c) => c.outageReply);
-  const mailboxStopPlanned = ix.faults.some((f) => f.fault === "mailbox-stop");
+  // all three halves of the promise, always: the plan runs B2 only with a mailbox kill, a mailbox stop and a broker outage
+  // to carry each reply (chaos/plan.mjs). A plan without a stop used to pass B2 with that reply unasked (64 of 304 plans
+  // in round 3, seed 455188487 among the "all-PASS" ones — review of PR #171).
   const liveness = { repliesChecked: counted, repliesSentWithNoMailboxAndRead: sentWhileNoMailbox.length, repliesSentInBrokerOutageAndRead: sentInOutage.length, repliesSentWhileMailboxStoppedAndRead: sentWhileMailboxStopped.length, readsWithUnread: unreadSeen, secondHomeRan: second.length > 0 };
-  const livenessOk = sentWhileNoMailbox.length >= 1 && (!outageReplyPlanned || sentInOutage.length >= 1) && (!mailboxStopPlanned || sentWhileMailboxStopped.length >= 1) && unreadSeen >= 1 && second.length > 0 && counted > 0;
+  const livenessOk = sentWhileNoMailbox.length >= 1 && sentInOutage.length >= 1 && sentWhileMailboxStopped.length >= 1 && unreadSeen >= 1 && second.length > 0 && counted > 0;
   return verdict("B2-replies-reach-my-inbox-once", "B2", { violations: v, liveness, livenessOk });
 }
