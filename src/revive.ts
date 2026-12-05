@@ -26,6 +26,7 @@ import { withFileLockAsync } from "./lock.ts";
 import { codeRootFromCommand, describeCodeRoot } from "./manager-features.ts";
 import { daemonRoot } from "./release.ts";
 import { mailboxProcs, managerProcs, pawHomeDir, reviveListPath, type DespawnTarget } from "./lifecycle.ts";
+import { pidAlive } from "./seat-witness.ts";
 
 export const REVIVE_FRESH_MS = 24 * 60 * 60 * 1000;
 
@@ -113,6 +114,27 @@ export function revivalPlan(rows: Array<Pick<DespawnTarget, "name" | "status" | 
     else down.push({ name: r.name, why: `its process had already exited before the restart (status=${r.status ?? "?"}, mesh=${r.mesh ?? "?"})` });
   }
   return { revive: [...new Set(revive)], down };
+}
+
+/** The seats the ps-refused witness saw under a manager the restart has now stopped (src/seat-witness.ts) that still run:
+ *  spared by the stop, unmanaged, their sessions held — reviving one would be refused as a second writer and fail the whole
+ *  restart. Waits up to `waitMs` for the rest to go (a pty seat's pty closes with its manager), then takes the survivors off
+ *  the revive list and returns them for the caller to say. */
+export async function takeSparedOffList(
+  space: string,
+  witnessed: ReadonlyArray<{ name: string; pids: number[] }>,
+  d: { alive: (pid: number) => boolean; waitMs: number; sleep: (ms: number) => Promise<void>; drop: (space: string, name: string) => boolean } = {
+    alive: pidAlive,
+    waitMs: 5_000,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    drop: dropFromReviveList,
+  },
+): Promise<Array<{ name: string; pids: number[] }>> {
+  const live = () => witnessed.map((s) => ({ name: s.name, pids: s.pids.filter((p) => d.alive(p)) })).filter((s) => s.pids.length > 0);
+  for (let waited = 0; live().length && waited < d.waitMs; waited += 200) await d.sleep(200);
+  const spared = live();
+  for (const s of spared) d.drop(space, s.name);
+  return spared;
 }
 
 /** Whether `paw restart` ever read who was live: a failed read is "unknown", never "nobody". */

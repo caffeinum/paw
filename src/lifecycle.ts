@@ -1820,14 +1820,15 @@ export async function despawnManagedAgents(
  *  gone is stronger than "stopped answering ps", so a following start binds a free control subject.
  *  Best-effort, never throws. */
 /** A restart's half of the stop: who to revive is reported to `onTargets`; when the manager's ps refuses (a hung
- *  manager — exactly what a restart replaces), `seatsWhenPsRefused` reads the seats off the process table instead. */
+ *  manager — exactly what a restart replaces), `seatsWhenPsRefused` reads the seats off the process table instead
+ *  ({@link seatOwners}: only the trees the stop takes down). */
 export type StopTargets = { onTargets: (rows: DespawnTarget[]) => void; seatsWhenPsRefused: (managerPids: number[]) => string[] };
 
 async function stopOwnedManager(space: string, targets?: StopTargets): Promise<void> {
   const pids = managerProcs(space);
   if (pids.length) {
-    // cotal ≥0.49: a SIGTERM'd manager SPARES its agents — they keep running, stay on the mesh, and
-    // the next manager does NOT adopt them (its ps is empty). paw's restart/down/switch all mean
+    // cotal ≥0.49: a manager that HANDLES a SIGTERM spares its agents — they keep running, stay on the
+    // mesh, and the next manager does NOT adopt them (its ps is empty). paw's restart/down/switch all mean
     // "the fleet goes down with the manager", and a spared agent is worse than a stopped one: paw
     // can't see it in ps, and its two-writer guard then REFUSES to revive it (its session is held).
     // So despawn every managed agent explicitly first. A manager that won't answer falls through to
@@ -1836,9 +1837,13 @@ async function stopOwnedManager(space: string, targets?: StopTargets): Promise<v
     const onTargets = targets ? (rows: DespawnTarget[]) => ((reported = true), targets.onTargets(rows)) : undefined;
     await withManagerControl(space, pawServer(space), (ctl) => despawnManagedAgents(ctl, { onTargets })).catch((e: Error) => {
       if (!targets || reported) return console.error(`paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway`);
-      // The seats go down with the manager (a pty seat is its child), and a restart owes each a revive. ps
-      // refused, so the process table is the witness — a restart that revived nobody here once said "none
-      // were live" after killing 14 (chaos round 2). A table that can't be read throws: nothing is stopped.
+      // A manager whose ps refused can't handle a SIGTERM either (frozen or wedged): the SIGKILL below ends it, its pty
+      // seats (its children) go down when their ptys close, the tmux ones with the session the restart reaps — and a
+      // restart owes each a revive. The process table is the witness, read over exactly those trees ({@link seatOwners}),
+      // never every stamped process: a restart that revived nobody here once said "none were live" after killing 14
+      // (chaos round 2), and one that revived every stamped root started agents stopped on purpose. A seat still running
+      // after the stop is the caller's to say, never revived over (runtime.ts bounce). A table that can't be read throws:
+      // nothing is stopped.
       let seats: string[];
       try {
         seats = targets.seatsWhenPsRefused(pids);
@@ -2110,6 +2115,36 @@ export function mailboxArgs(space: string): string[] {
 function psCommandSync(pid: number, env: boolean): string | undefined {
   const r = spawnSync("ps", [...(env ? PS_ENV : []), "-o", "command=", "-p", String(pid)], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
+}
+
+/** The pane pids of the space's tmux session (`cotal-<space>`, the default socket {@link reapRuntimeUi} reaps). No tmux,
+ *  no server or no such session → none; any other failure throws ("couldn't look" is never "none"). */
+export function tmuxPanePids(space: string): number[] {
+  const r = spawnSync("tmux", ["list-panes", "-s", "-t", `=cotal-${space}`, "-F", "#{pane_pid}"], { encoding: "utf8", env: withToolPath(defaultTmuxEnv(process.env)) });
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
+  if (r.error) throw new Error(`couldn't list the cotal-${space} tmux panes (${r.error.message})`);
+  if (r.status !== 0) {
+    if (/no server running|can't find session|session not found|error connecting to/i.test(r.stderr ?? "")) return [];
+    throw new Error(`couldn't list the cotal-${space} tmux panes (tmux exited ${r.status}: ${(r.stderr ?? "").trim() || "no output"})`);
+  }
+  return r.stdout.split("\n").map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 1);
+}
+
+/** The process trees a restart's stop takes down, for the ps-refused witness (src/seat-witness.ts seatsUnder): THIS
+ *  home's manager processes (a pty seat is a manager's child; another home's manager of a same-named space is not ours to
+ *  count) and the panes of the space's tmux session. A manager whose home can't be read throws (never a guess). */
+export function seatOwners(
+  space: string,
+  managerPids: readonly number[],
+  d: { cmdOf: (pid: number, env: boolean) => string | undefined; panes: (space: string) => number[]; home: string } = { cmdOf: psCommandSync, panes: tmuxPanePids, home: pawHomeDir() },
+): { managers: number[]; panes: number[] } {
+  const managers: number[] = [];
+  for (const pid of managerPids) {
+    const cmd = d.cmdOf(pid, false);
+    if (cmd === undefined) continue; // exited since the listing
+    if (sameHome(managerOwnerHome(cmd, () => d.cmdOf(pid, true)), d.home)) managers.push(pid);
+  }
+  return { managers, panes: d.panes(space) };
 }
 
 /** A running mailbox of `space` that belongs to THIS PAW_HOME (its pid), else undefined — `paw office serve`

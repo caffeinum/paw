@@ -46,13 +46,14 @@ import {
   restartManager,
   resolveRuntime,
   RESTART_MESH_WAIT_MS,
+  seatOwners,
   reviveListPath,
   spawnDetachedRestart,
   writeRuntimePreference,
 } from "../lifecycle.ts";
 import { readForeground } from "../foreground.ts";
 import { judgeManager } from "../manager-verdict.ts";
-import { seatNames } from "../seat-witness.ts";
+import { seatsUnder, type WitnessedSeat } from "../seat-witness.ts";
 import { checkKitArgs, KIT_AGENT } from "../kit.ts";
 import { claudeProjectsRoot, kitSessionsRoot, personaTranscriptRoots, readResumeId, readSandbox, transcriptExists } from "../session.ts";
 import { pawServer } from "../server.ts";
@@ -74,6 +75,7 @@ import {
   revivalFailure,
   revivalPlan,
   runningMailboxRoot,
+  takeSparedOffList,
   withReviveLock,
   type Skipped,
 } from "../revive.ts";
@@ -431,6 +433,8 @@ async function bounce(space: string): Promise<{ owed: string[]; skipped: Skipped
   if ("rows" in before) ledger.record(before.rows);
   else ledger.unread(before.error);
   const managerBefore = managerProcs(space);
+  // the seats the process table showed under the stopped manager (ps refused): checked again once it is gone
+  let witnessed: WitnessedSeat[] = [];
   try {
     await restartManager({
       space,
@@ -438,11 +442,18 @@ async function bounce(space: string): Promise<{ owed: string[]; skipped: Skipped
         registerRunning(space, rows as PsRow[]);
         ledger.record(rows);
       },
-      seatsWhenPsRefused: (managerPids) => seatNames(space, managerPids).filter((n) => !readForeground(space, n)),
+      seatsWhenPsRefused: (managerPids) => {
+        witnessed = seatsUnder(space, seatOwners(space, managerPids)).filter((s) => !readForeground(space, s.name));
+        return witnessed.map((s) => s.name);
+      },
     });
   } catch (e) {
     throw new Error(describeFailedRestart((e as Error).message, readLeftState(space, pendingNames(space)), { managerBefore, liveSet: ledger.liveSet() }));
   }
+  // A witnessed seat still running now was spared by the stop: unmanaged, its session held — a revive would be refused as
+  // a second writer and fail the restart. Taken off the list and said, never revived over (review of PR #171, P0 gap 3).
+  for (const s of await takeSparedOffList(space, witnessed))
+    console.log(c.yellow(`  ⚠ ${s.name} (pid ${s.pids.join(", ")}) still runs after its manager stopped — not revived (a second copy would be a second writer on its session): \`kill ${s.pids.join(" ")}\`, then \`paw start ${s.name} --space ${space}\``));
   const owed = pendingNames(space);
   const now = actualManagerRuntime(space) ?? readRuntimePreference(space) ?? "pty";
   console.log(c.green(`✓ manager restarted (${now})`));
