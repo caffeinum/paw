@@ -41,7 +41,7 @@ import {
 } from "./addressing.ts";
 import { isAddressHandle, resolveAddress } from "./address.ts";
 import { classifyEndpointError } from "./conn-state.ts";
-import { absentVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
+import { absentVerdict, BEAT_OVERDUE_MS, BEAT_SETTLE_MS, beatVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
 import { draftDm, mayHaveLanded, publishDraft } from "./mesh-publish.ts";
 import { readLedger } from "./peer-ledger.ts";
 import { withManagerControl } from "./control.ts";
@@ -179,8 +179,12 @@ async function resolveTarget(
 ): Promise<{ id: string; name: string }> {
   if (target.startsWith("@")) target = target.slice(1); // `@name` = that agent, like everywhere else
   const me = ep.card.id;
+  // The NEWEST live-status record of the name: a seat killed a moment ago and its next incarnation can both be listed.
   const live = (name: string) =>
-    ep.getRoster().filter((p) => p.card.name.toLowerCase() === name.toLowerCase() && p.card.id !== me).find((p) => presenceIsLive(p.status));
+    ep
+      .getRoster()
+      .filter((p) => p.card.name.toLowerCase() === name.toLowerCase() && p.card.id !== me && presenceIsLive(p.status))
+      .sort((a, b) => b.ts - a.ts)[0];
   if (byName) return resolveByName(ep, space, server, target, model, restartLive, live, budget);
 
   // A URL / web: / gh: / github: handle, a repo@branch worktree, or a bare host → spawn-if-absent under
@@ -231,12 +235,23 @@ async function resolveByName(
   target: string,
   model: string | undefined,
   restartLive: RestartConsent | undefined,
-  live: (name: string) => { card: { id: string; name: string } } | undefined,
+  live: (name: string) => { card: { id: string; name: string }; status: string; ts: number } | undefined,
   budget: Budget,
 ): Promise<{ id: string; name: string }> {
   // An unread roster can't support an absence verdict (it said "not present" for a live agent).
   await ep.waitForPresenceSnapshot(Math.max(1000, Math.min(5000, left(budget))));
-  const present = live(target);
+  let present = live(target);
+  if (present && Date.now() - present.ts > BEAT_OVERDUE_MS) {
+    // Its last heartbeat is overdue. A seat SIGKILLed 2s ago still reads `idle` until cotal ages it out, and a DM
+    // sent to that id exited 0 and was never read (chaos B4 `1-exit0-lost`). Wait for it to beat or be aged out.
+    const stale = present;
+    const verdict = await settleBeat(ep, stale.card.id, stale.ts, Math.min(BEAT_SETTLE_MS, left(budget)));
+    if (verdict === "gone") {
+      console.error(errDim(`paw: "${target}" read ${stale.status} but its last heartbeat was ${Math.round((Date.now() - stale.ts) / 1000)}s ago and cotal has aged it out — not sending to that copy`));
+      present = live(target);
+    }
+    // `alive`: it beat — send. `pending`: never aged out (this endpoint's view is behind) — no evidence either way.
+  }
   const home = folderForName(space, target);
   const want = target.toLowerCase();
   const verdict = absentVerdict({
@@ -257,6 +272,16 @@ async function resolveByName(
   const back = live(target);
   if (back) return { id: back.card.id, name: back.card.name };
   throw new Error(waitExpiredMessage({ name: target, space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: ep.presenceView().state === "current" }));
+}
+
+/** Watch the record of `id` (overdue at `ts0`) until it beats, is aged out, or `ms` is up. */
+async function settleBeat(ep: Pick<CotalEndpoint, "getRoster">, id: string, ts0: number, ms: number): Promise<"alive" | "gone" | "pending"> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = beatVerdict(ep.getRoster().find((p) => p.card.id === id), ts0);
+    if (v !== "pending" || Date.now() >= deadline) return v;
+    await sleep(200);
+  }
 }
 
 /** POSIX single-quote a word for a copy-pasteable command line. Pure. */

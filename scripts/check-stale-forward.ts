@@ -95,6 +95,21 @@ ok("roster not current → hold", F.decideForward({ ...base, rosterFresh: false 
 ok("two live instances → ambiguous skip", F.decideForward({ ...base, live: [...base.live, { id: "local.OTHER", name: "evals" }] }).action === "skip");
 ok("never forwards to a different name", F.decideForward({ ...base, live: [{ id: "local.X", name: "evals-reviewer" }] }).action === "hold");
 ok("a forward (addressed to the live id) is never re-forwarded — no loop", F.decideForward({ ...base, recipient: NEW, sender: QEA }).action === "skip");
+{
+  // chaos round 2, B4 `1-exit0-lost`/`4-lost`: s4 SIGKILLed at 400.0s read `idle` until 406.3s, and a DM sent in that
+  // window was settled "recipient is live" for good — the dead id's last heartbeat PREDATES the DM.
+  const killed = { ...base, live: [{ id: OLD, name: "evals" }, { id: QEA, name: "queue-ea" }], ledger: { ...base.ledger, [OLD]: { name: "evals", first: 1000, last: 7900 } }, sentAt: 8000 };
+  const d = F.decideForward(killed);
+  ok("a recipient that reads live but hasn't heartbeated since the DM is HELD, not settled", d.action === "hold" && d.awaitingBeat === true, JSON.stringify(d));
+  const beat = F.decideForward({ ...killed, ledger: { ...killed.ledger, [OLD]: { name: "evals", first: 1000, last: 8100 } } });
+  ok("…its next heartbeat after the DM settles it as live, quietly", beat.action === "skip" && F.QUIET_SKIPS.has(beat.reason), JSON.stringify(beat));
+  const gone = F.decideForward({ ...killed, live: [{ id: NEW, name: "evals" }, { id: QEA, name: "queue-ea" }] });
+  ok("…its record went stale and the agent came back: forwarded to the new incarnation", gone.action === "forward" && gone.to === NEW, JSON.stringify(gone));
+  const none = F.decideForward({ ...killed, live: [{ id: QEA, name: "queue-ea" }] });
+  ok("…nothing live yet: held as a DM to a dead id (logged once), not awaiting a beat", none.action === "hold" && !none.awaitingBeat, JSON.stringify(none));
+  const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "stale-forward.ts"), "utf8");
+  ok("the tail logs a dead id's hold once per seq, and never an awaiting-beat hold", /!d\.awaitingBeat && !holdSaid\.has\(seq\)/.test(src));
+}
 
 const now = 100_000;
 const roster = [

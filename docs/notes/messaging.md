@@ -68,6 +68,16 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   the budget: the stage in flight (≤ a 2s dial or one manager probe) + one publish ack (≤5s).
   `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
   a live pid, manager SIGSTOPped: each dm ends at its budget).
+- **A live-looking record is not proof of life** (2026-12-05, chaos round 2 B4 `1-exit0-lost`, reproduced at 3g
+  and 6g): a seat SIGKILLed 2s before `paw dm` still read `idle` (cotal ages a silent peer out one 6s presence TTL
+  after its last beat), so the dm sent to the dead id and exited 0 in 0.35s. `resolveByName` now takes the NEWEST
+  live record of the name (a dead copy and its successor can both be listed — `waitForPeerId` too), and when its
+  last beat is OVERDUE (`BEAT_OVERDUE_MS`, one 2s beat + slack) watches it up to `BEAT_SETTLE_MS` (8s, in the
+  budget): it beats → sent; cotal ages it out → `"<n>" read idle but its last heartbeat was Ns ago and cotal has
+  aged it out — not sending to that copy`, and the usual verdict runs without it (registered → wake, known →
+  wait, else no agent); never aged out (this endpoint's view is behind) → sent as before, the forwarder holds it.
+  `check:dm` (`beatVerdict`), e2e-dm-wait step 3b (a seat in its own process, SIGKILLed: exit 0 on 8fdf8c3, an
+  honest NOT sent here).
   `pnpm check:dm` (pure), `scripts/e2e-dm-wait.ts` (own nats-server: down→up delivered once, stays down →
   loud after budget, unknown → immediate, broker restart mid-send → delivered once, broker gone → names the mesh).
 
@@ -472,8 +482,12 @@ Three layers, cheapest first:
   re-publish under the ORIGINAL sender's subject (same move as the sleep host), body/replyTo kept,
   a `[paw: forwarded — …previous instance (<id>)…]` part first, deterministic msgID. Pure rules in
   `decideForward`: unknown id → leave it; asleep/waking name or stand-in recipient → the sleep host's;
-  recipient seen alive at/after the send (catch-up after a mailbox outage) → leave it; roster not
-  current / no live instance yet → HOLD (retried up to 30 min); 2+ live instances → leave it
+  recipient HEARTBEATED at/after the send (live now, or a catch-up after a mailbox outage) → leave it; a
+  recipient that reads live but hasn't beaten since the DM → HOLD quietly and re-decide each tick (2026-12-05,
+  chaos round 2 B4 `1-exit0-lost`/`4-lost`: a seat SIGKILLed a moment ago reads `idle` until cotal ages it out
+  one 6s presence TTL later, and "recipient is live" settled its DMs for good — its next beat settles it, or its
+  record goes stale and the DM waits for the next incarnation); roster not current / no live instance yet → HOLD
+  (retried up to 30 min, said once per seq); 2+ live instances → leave it
   (ambiguous); never a different name; each stream seq decided once, each original forwarded once
   (done-set + broker msgID dedup); a forward targets a LIVE id so it is never re-forwarded. Under
   `PAW_AUTH` the broker forbids publishing as another sender, so the mailbox says the forwarder is OFF.

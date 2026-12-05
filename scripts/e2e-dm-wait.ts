@@ -108,6 +108,22 @@ try {
   await sleep(3000);
   ok("…delivered exactly once", copies("DM-1") === 1, `${copies("DM-1")} copies`);
 
+  // ── 3b. chaos round 2, B4 `1-exit0-lost`: a seat SIGKILLed a moment ago still reads `idle` ─────────
+  {
+    const child = spawn(process.execPath, [join(REPO, "scripts", "fixtures", "mesh-seat.mjs"), space, pawServer(space), "crashy"], { cwd: REPO, stdio: ["ignore", "pipe", "inherit"] });
+    let said = "";
+    child.stdout!.on("data", (d) => (said += d));
+    ok("a seat in its own process comes up", await until(() => said.startsWith("up "), 20_000), said.trim());
+    await sleep(2500); // the mailbox's ledger learns it
+    child.kill("SIGKILL");
+    await new Promise((r) => child.once("exit", r));
+    await sleep(1500); // its last heartbeat is now overdue, its record not yet aged out (6s TTL)
+    const rc = await pawDm("crashy", "DM-K to a seat that just died", "--wait-for", "12");
+    ok("a dm to a seat killed a moment ago does NOT exit 0 to the dead id", rc.code !== 0, `exit ${rc.code} in ${rc.ms}ms: ${rc.err.trim()}`);
+    ok("…it waited for the stale record to be aged out, and said so", /"crashy" read idle but its last heartbeat was \d+s ago and cotal has aged it out — not sending to that copy/.test(rc.err), rc.err.trim());
+    ok("…then waited for the agent within the budget and said nothing was sent", /"crashy" stayed offline/.test(rc.err), rc.err.trim());
+  }
+
   // ── 4. stays down → fails loud after the budget ────────────────────────────────────────────────
   await evals.stop();
   await sleep(7000);

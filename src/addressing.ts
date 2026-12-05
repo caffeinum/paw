@@ -2047,11 +2047,16 @@ export async function stopAgent(ctl: ManagerControl, name: string): Promise<bool
 /** Poll the endpoint's roster until a present peer named `name` appears, returning its mesh id, or
  *  undefined on timeout. Used to address an already-running agent (its id isn't in `ps`, only the
  *  roster). Case-insensitive, mirroring cotal's own name resolution. */
+/** The id of a live-status presence of `name` — the NEWEST one: a seat killed a moment ago still reads live until cotal
+ *  ages it out, beside its successor. */
 export async function waitForPeerId(ep: Pick<CotalEndpoint, "getRoster">, name: string, timeoutMs: number, signal?: AbortSignal): Promise<string | undefined> {
   const want = name.toLowerCase();
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const peer = ep.getRoster().find((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status));
+    const peer = ep
+      .getRoster()
+      .filter((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status))
+      .sort((a, b) => b.ts - a.ts)[0];
     if (peer) return peer.card.id;
     if (Date.now() >= deadline || signal?.aborted) return undefined;
     await sleep(200);
