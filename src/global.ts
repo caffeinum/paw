@@ -65,16 +65,18 @@ async function globalUp(argv: string[]): Promise<void> {
   // this space's own ensure() included. Every manager of this home, probed with a hard cap; a sustained
   // silence is reported once, never acted on. A failure is logged, never fails the tick.
   await import("./hangwatch.ts").then((m) => m.hangwatchSweep()).catch((e: Error) => console.error(`paw keeper: hang watch failed: ${e.message}`));
-  // `paw cron` fires on this tick too (every space), AFTER global and even when bringing global up fails:
-  // a scheduled wake-up must not depend on the wake authority being healthy. A fire is a DM, nothing else.
-  const cronAfter = () => cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`));
+  // `paw cron` fires next (every space), BEFORE global's bring-up and the other spaces' sweeps: a scheduled
+  // wake-up must not wait on the wake authority's ensure() or on another space's manager answering (B10: a fire
+  // queued behind them slid into a broker outage and missed its period). Cron keeps its own ensure() of the
+  // target space; a failed fire is logged NOT delivered. A fire is a DM, nothing else.
+  await cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`));
   // GitHub PR activity → DMs from "github" (src/github-relay.ts): one sweep per machine over every space, after
-  // cron and, like it, whether or not bringing global up worked.
+  // global and whether or not bringing global up worked.
   const githubAfter = () =>
     import("./commands/github.ts").then((m) => m.githubKeeperSweep()).catch((e: Error) => console.error(`paw keeper: github sweep failed: ${e.message}`));
   // The hibernation sweep of every OTHER space with opted-in agents (team2027, a remote mesh…): each on its own
-  // manager handle, only where this machine's manager already runs, failures isolated per space — and, like
-  // cron, regardless of whether bringing global up worked.
+  // manager handle, only where this machine's manager already runs, failures isolated per space — and
+  // regardless of whether bringing global up worked.
   const othersAfter = async () => {
     await revivePendingElsewhere(space).catch((e: Error) => console.error(`paw keeper: reviving other spaces failed: ${e.message}`));
     await sweepOtherSpaces(space).catch((e: Error) => console.error(`paw keeper: sleep sweep of other spaces failed: ${e.message}`));
@@ -83,7 +85,7 @@ async function globalUp(argv: string[]): Promise<void> {
     await recordLiveElsewhere(space).catch((e: Error) => console.error(`paw keeper: recording other spaces' live agents failed: ${e.message}`));
   };
   // The duties above run whatever becomes of global: a throw anywhere in bringing it up (its persona held on
-  // `cwd:` by an older daemon included) must not end cron, the GitHub relay or the other spaces' sweeps.
+  // `cwd:` by an older daemon included) must not end the GitHub relay or the other spaces' sweeps.
   try {
     const folder = canonicalDir(globalFolder()); // dedicated ~/.paw/global workspace (full machine access, neutral cwd)
     // Fail loud rather than CLOBBER: the dedicated folder should only ever map to `global`. If it somehow
@@ -140,7 +142,6 @@ async function globalUp(argv: string[]): Promise<void> {
     console.error(`paw keeper: global held in space ${space} — ${(e as Error).message}`);
   } finally {
     await othersAfter();
-    await cronAfter();
     await githubAfter();
   }
 }
