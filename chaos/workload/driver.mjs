@@ -33,8 +33,28 @@ function spaceOf(argv, env) {
 // ── process sampler ─────────────────────────────────────────────────────────────────────────────────────
 // + paw-host's own cgroup memory: an OOM kill inside the container is the harness starving paw, never a paw verdict
 const mem = eventWriter("mem.jsonl", "mem");
-const memEvents = () => Object.fromEntries(readFileSync("/sys/fs/cgroup/memory.events", "utf8").trim().split("\n").map((l) => l.split(" ")).map(([k, v]) => [k, Number(v)]));
+const cgKv = (file) => Object.fromEntries(readFileSync(`/sys/fs/cgroup/${file}`, "utf8").trim().split("\n").map((l) => l.split(" ")).map(([k, v]) => [k, Number(v)]));
+const memEvents = () => cgKv("memory.events");
 const memCurrent = () => Number(readFileSync("/sys/fs/cgroup/memory.current", "utf8").trim());
+/** What pressure looks like when nothing is killed (round 2: anon memory pinned at the cap, 1.2 GiB swapped, 30k major
+ *  faults, 600s of CPU throttling — and no OOM): anon vs page cache, swap, major faults, CPU throttling. */
+const pressure = () => {
+  const st = cgKv("memory.stat");
+  const out = { anon: st.anon, file: st.file, pgmajfault: st.pgmajfault, swapCurrent: undefined, cpuThrottledUsec: undefined, cpuNrThrottled: undefined };
+  try {
+    out.swapCurrent = Number(readFileSync("/sys/fs/cgroup/memory.swap.current", "utf8").trim());
+  } catch {
+    /* no swap accounting on this kernel: left undefined, never a made-up 0 */
+  }
+  try {
+    const cpu = cgKv("cpu.stat");
+    out.cpuThrottledUsec = cpu.throttled_usec;
+    out.cpuNrThrottled = cpu.nr_throttled;
+  } catch {
+    /* no cpu controller: left undefined */
+  }
+  return out;
+};
 /** When each space's mailbox was last in the process table (a planned kill that finds none asks what ended it). */
 const mailboxSeenAt = new Map();
 let sampling = true;
@@ -51,7 +71,7 @@ let sampling = true;
     }
     try {
       const ev = memEvents();
-      if (lastOom === undefined || ev.oom_kill !== lastOom || n % 5 === 0) mem("mem.sample", { events: ev, current: memCurrent() });
+      if (lastOom === undefined || ev.oom_kill !== lastOom || n % 5 === 0) mem("mem.sample", { events: ev, current: memCurrent(), ...pressure() });
       lastOom = ev.oom_kill;
     } catch (e) {
       if (n === 0) mem("mem.error", { error: e.message });

@@ -26,8 +26,14 @@ services:
       context: ..
       dockerfile: chaos/Dockerfile.paw
     cap_add: [NET_ADMIN]
-    mem_limit: ${CHAOS_PAW_MEM:-3g}
-    cpus: ${CHAOS_PAW_CPUS:-2.5}
+    # 6g, no swap: the ci fleet needs ~3.4 GiB of ANON memory at B10's outage and B6's bursts (round 2's cgroup
+    # sampling: page cache stayed at 4-80 MiB), and at 3g it swapped silently — 1.2 GiB out, 30k major faults, 6k
+    # memory.max events, no OOM — turning slow restarts into reds. With swap equal to the limit, pressure is a loud
+    # OOM (check.mjs `harness-oom`), never a thrash the verdicts absorb.
+    mem_limit: ${CHAOS_PAW_MEM:-6g}
+    memswap_limit: ${CHAOS_PAW_MEM:-6g}
+    # bursts throttled 2.5 CPUs for 395-605s of a run at either memory size
+    cpus: ${CHAOS_PAW_CPUS:-3.5}
     hostname: paw-host
     volumes:
       - ${CHAOS_OUT:-./out}:/chaos/out
