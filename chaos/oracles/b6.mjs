@@ -61,13 +61,22 @@ export function b6(ix) {
     const [ms, from] = longestRun(ix.ps, (s) => s.procs.filter((p) => stubKey(p) === who).length > 1);
     if (ms > DUP) v.push({ rule: "3-two-instances", msg: `${who} ran as two processes for ${Math.round(ms / 1000)}s`, refs: [`ps@${from}`] });
   }
-  // (4) a SIGSTOPped stub keeps its pid and is alive after SIGCONT
+  // (4) a SIGSTOPped stub keeps its pid and is alive after SIGCONT — nothing replaces an agent for not answering. An
+  // end by a verb that may end it (rule 1's authorisation: a smart restart that said it bounces the manager, a stop…)
+  // is that verb's, not a replacement: round 2's s3 was ended 3s after SIGCONT by a restart that printed
+  // "restarting the manager", and rule 4 flagged it as replaced.
   for (const f of ix.faults.filter((f) => f.fault === "stub-stop")) {
     const pids = f.params?.pids ?? [];
     const after = ix.ps.find((s) => s.t > f.end + 4_000);
     if (!after) continue;
     const stubPids = pids.filter((pid) => (sampleAt(ix, f.begin)?.procs ?? []).some((p) => p.pid === pid && p.role === "stub"));
-    for (const pid of stubPids) if (!after.procs.some((p) => p.pid === pid)) v.push({ rule: "4-stopped-stub-replaced", msg: `the SIGSTOPped stub ${f.target} pid ${pid} was gone after SIGCONT`, refs: [`ps@${after.t}`] });
+    for (const pid of stubPids) {
+      if (after.procs.some((p) => p.pid === pid)) continue;
+      const inc = stubs.find((i) => i.pid === pid && i.goneBy !== null);
+      const by = inc && why(inc);
+      if (by && by.intent !== "wake" && by.intent !== "start") continue;
+      v.push({ rule: "4-stopped-stub-replaced", msg: `the SIGSTOPped stub ${f.target} pid ${pid} was gone after SIGCONT, with no verb that may end it`, refs: [`ps@${after.t}`] });
+    }
   }
 
   // liveness
