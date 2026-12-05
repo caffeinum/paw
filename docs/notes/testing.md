@@ -280,7 +280,8 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     unacked (`endpoint-consumers.js` pump, `if (this.conn.nc !== nc) break`) and the `dm_` durable, with no
     `max_ack_pending`, lets newer lines overtake them until ack_wait (60s) redelivers — cotal-only (nak them, or
     `max_ack_pending: 1`). A 2-order now names the side ("first receipt is a cotal re-delivery"); if (b), quarantine.
-  - FIXED on `fix/chaos-known-reds` (chaos re-run pending; traced from the seed-123 plan, its out dir is gone): B8
+  - FIXED on `fix/chaos-known-reds` (B8 + B10 PASS, `--only B8,B10 --minutes 18 --seed 123 --profile local`,
+    2026-12-04: hang report at 11m, CRON-R back 0.4s after the pause; traced from the seed-123 plan): B8
     no hang report and B10 `2-not-resumed` (CRON-R not back within 150s of the keeper pause ending), one root —
     the keeper tick is serial and slow. (a) The hang watch counted TICKS: a streak was hung after 10 calm probes,
     and a hang that also slows the keeper (two 10s resolves against the frozen manager per tick, a lifecycle-lock
@@ -288,9 +289,12 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     silence with a floor of 3 calm misses, raised by a calm probe (cli.md#keeper-hang-watch-2026-12-01);
     `check:hangwatch` adds the slow-keeper shape and goes red on the 10-count rule. (b) Cron fired last, after
     global's ensure() and every other space's sweeps, so the first fire after the pause slid into the 820s broker
-    outage. It now runs right after the hang watch (`check:cron` pins the order). (c) The other-space sweeps skip a
-    space the hang watch just judged silent (`silentSpaces`), so the tick stops re-timing-out on it. Prove with
-    `--only B8,B10 --minutes 18 --seed 123`, then the B8/B10 untried mutants.
+    outage. It now runs first, beside the hang watch (`check:cron` pins the order). (c) The other-space sweeps skip
+    a space the hang watch just judged silent (`silentSpaces`), so the tick stops re-timing-out on it. Two harness
+    bugs hid the verdict: the stub took cotal 0.192's `(unverified name)` sender marker as the name (every fire
+    read as not "from cron"; stub replies went to a name nobody has — `fromVerified` now), and the driver began
+    the keeper pause only after the 30s gap (634s, 146s long → B10 vacuous); it now starts on time or right
+    after a tick running across it, and lasts its planned length. The B8/B10 mutants are still untried.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
