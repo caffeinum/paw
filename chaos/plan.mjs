@@ -599,7 +599,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       step({ at: f.at, kind: "signal", sig: "SIGSTOP", target: { proc: "mailbox", space: "beta" }, behaviour: "B2", fault: { fid: `mbs-${f.at}`, fault: "mailbox-stop", target: "beta mailbox", until: f.at + f.len } });
       step({ at: f.at + f.len, kind: "signal", sig: "SIGCONT", target: { proc: "mailbox", space: "beta" }, behaviour: "B2", fault: { fid: `mbs-${f.at}`, end: true } });
     } else if (f.fault === "stub-stop") {
-      const victim = R.pick(["s2", "s3"]);
+      // never an agent a B4 trial holds down then (s3 is in B4's pool, s2 never): round 4's first run SIGSTOPped s3 while
+      // B4's slow trial had it stopped, matched no process and failed as a harness error
+      const drawn = R.pick(["s2", "s3"]);
+      const holdOfVariant = (variant) => (variant === "normal" ? 100 * S : variant === "never-join" ? 250 * S : 170 * S);
+      const heldByB4 = (a) => (setup.wakeRounds ?? []).some((rd) => rd.agent === a && f.at - 5 * S < rd.at + holdOfVariant(rd.variant) + 10 * S && f.at + f.len + 20 * S > rd.at - 10 * S);
+      const victim = heldByB4(drawn) ? "s2" : drawn;
       step({ at: f.at, kind: "signal", sig: "SIGSTOP", target: { proc: "stub", space: "beta", name: victim }, behaviour: "B6", fault: { fid: `ss-${f.at}`, fault: "stub-stop", target: `beta/${victim}`, until: f.at + f.len } });
       step({ at: f.at + f.len, kind: "signal", sig: "SIGCONT", target: { proc: "stub", space: "beta", name: victim }, behaviour: "B6", fault: { fid: `ss-${f.at}`, end: true } });
       for (const poke of f.pokes ?? [20 * S, 40 * S, 60 * S]) {
