@@ -40,6 +40,8 @@ export { forwardId, forwardNote };
 
 /** How long a DM to a dead id waits for its agent's next incarnation before it is given up on. */
 export const PENDING_MS = 30 * 60_000;
+/** cotal's presence heartbeat (EndpointOptions.heartbeatMs default): a live agent's record gets a new `ts` this often. */
+export const HEARTBEAT_MS = 2000;
 /** How often pending DMs are re-decided and the ledger flushed. */
 const TICK_MS = 2000;
 /** Original message ids remembered as forwarded (beyond this the broker's msgID dedup still holds). */
@@ -69,6 +71,10 @@ export function decideForward(a: {
   /** The DM's own `ts`. Only a heartbeat at or after it proves the recipient had its chance to read it: live now,
    *  or (a catch-up after the mailbox was down) alive when it was sent — the old instance may have read it. */
   sentAt: number;
+  /** The recipient's last heartbeat `ts` when this DM was first held awaiting one. Its own clock, like every later beat:
+   *  two beats past it prove the recipient kept running after the DM even when the SENDER's clock is ahead of the
+   *  recipient's, which would otherwise stretch the hold by the skew. */
+  beatAtHold?: number;
   /** The recipient is a sleep stand-in seen on the roster: whose name it held, and its last presence write. */
   standIn?: { name: string; last: number };
   /** Does the sleep host read this recipient's subject for `name` (its stand-in, or the incarnation it slept)? Absent:
@@ -79,6 +85,7 @@ export function decideForward(a: {
   const seen = a.ledger[a.recipient];
   const isLive = a.live.some((p) => p.id === a.recipient);
   if (seen && seen.last >= a.sentAt) return { action: "skip", reason: isLive ? "recipient is live" : "recipient was alive when it was sent" };
+  if (seen && a.beatAtHold !== undefined && seen.last >= a.beatAtHold + 2 * HEARTBEAT_MS) return { action: "skip", reason: isLive ? "recipient is live" : "recipient was alive when it was sent" };
   // Reads live, but no heartbeat since the DM: a seat SIGKILLed a moment ago reads `idle` for seconds (cotal
   // can't publish its offline), and settling "live" on that record lost the DM for good (chaos B4 `1-exit0-lost`,
   // `4-lost`). Held and re-decided each tick: its next heartbeat settles it, or its record goes stale and the
@@ -165,6 +172,10 @@ export async function startStaleForwarder(space: string, server: string): Promis
   ep.on("error", (e: Error) => fwdLog(`observer: ${e.message}`));
   /** Stand-ins seen on the roster (kept out of the ledger: a stand-in is not an incarnation of its agent). */
   const standIns = new Map<string, { name: string; last: number }>();
+  // Fed by the `roster` event AND re-read before every decision: cotal refreshes a record on a heartbeat QUIETLY (no
+  // `roster` event, endpoint-presence applyPresence), so the event alone left a live recipient's `last` at its last
+  // status change — a DM to it held until some other peer changed status, up to PENDING_MS in a quiet space, and a
+  // stand-in's DM decided just after a wake was forwarded on top of the sleep host's re-delivery (review of PR #171).
   const learnRoster = (roster: Presence[]) => {
     for (const p of roster) {
       if (!isStandIn(space, p.card.name, p.card.id)) note(p.card.id, p.card.name, p.ts);
@@ -201,6 +212,8 @@ export async function startStaleForwarder(space: string, server: string): Promis
   };
   /** Held seqs whose hold was logged (a dead id's hold is said once, never on every tick). */
   const holdSaid = new Set<number>();
+  /** Held seqs awaiting a beat → the recipient's last heartbeat `ts` when the hold began (decideForward `beatAtHold`). */
+  const beatAtHold = new Map<number, number>();
 
   /** Decide one stored DM. Returns true when it is settled (forwarded or skipped), false to keep holding. */
   const handle = async (seq: number, subject: string, data: Record<string, unknown>): Promise<boolean> => {
@@ -213,18 +226,23 @@ export async function startStaleForwarder(space: string, server: string): Promis
     if (!from || from.id !== sender || typeof data.id !== "string") return true; // forged/malformed — never relay
     if (typeof from.name === "string") note(sender, from.name, typeof data.ts === "number" ? data.ts : Date.now());
     const origId = data.id;
+    const roster = ep.getRoster();
+    learnRoster(roster);
     const d = decideForward({
       recipient,
       sender,
       ledger,
-      live: livePeers(space, ep.getRoster(), Date.now()),
+      live: livePeers(space, roster, Date.now()),
       rosterFresh: ep.presenceView().fresh,
       asleep,
       sleepReads,
       alreadyForwarded: state.done.includes(origId),
       sentAt: typeof data.ts === "number" ? data.ts : Date.now(),
       standIn: standIns.get(recipient),
+      ...(beatAtHold.has(seq) ? { beatAtHold: beatAtHold.get(seq)! } : {}),
     });
+    if (d.action === "hold" && d.awaitingBeat && !beatAtHold.has(seq) && ledger[recipient]) beatAtHold.set(seq, ledger[recipient].last);
+    if (d.action !== "hold" || !d.awaitingBeat) beatAtHold.delete(seq);
     if (d.action === "hold") {
       // Said once per seq, and only once it is about a dead id: a held DM to a live agent is settled by its next heartbeat.
       if (!d.awaitingBeat && !holdSaid.has(seq)) {
@@ -321,6 +339,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
           retryBackoff.delete(seq);
           fetched.delete(seq);
           holdSaid.delete(seq);
+          beatAtHold.delete(seq);
         }
         state.pending = state.pending.filter((p) => !settled.has(p.seq));
         writeState(space, state);

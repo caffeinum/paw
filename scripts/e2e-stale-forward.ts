@@ -17,9 +17,9 @@
  *
  *   PAW_HOME=$(mktemp -d) PAW_SPACE=stale-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) node scripts/e2e-stale-forward.ts
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,21 @@ const port = await new Promise<number>((r) => {
   });
 });
 process.env.PAW_SERVER = `nats://127.0.0.1:${port}`;
-const nats = spawn("nats-server", ["-js", "-p", String(port), "-a", "127.0.0.1", "-sd", mkdtempSync(join(tmpdir(), "pawstalejs-"))], { stdio: "ignore" });
+/** NATS_SERVER, else nats-server on PATH, else the one in node_modules (@eplightning/nats-server-*). */
+function natsBinary(): string {
+  if (process.env.NATS_SERVER) return process.env.NATS_SERVER;
+  const onPath = spawnSync("sh", ["-c", "command -v nats-server"], { encoding: "utf8" }).stdout.trim();
+  if (onPath) return onPath;
+  const pnpm = join(REPO, "node_modules", ".pnpm");
+  for (const d of readdirSync(pnpm).filter((x) => x.startsWith("@eplightning+nats-server-"))) {
+    const pkg = d.replace(/^@eplightning\+/, "").replace(/@[^@]+$/, "");
+    const bin = join(pnpm, d, "node_modules", "@eplightning", pkg, "bin", "nats-server");
+    if (existsSync(bin)) return bin;
+  }
+  throw new Error("no nats-server binary — set NATS_SERVER=<path>");
+}
+if (port === 4222) throw new Error("refusing the live broker's port");
+const nats = spawn(natsBinary(), ["-js", "-p", String(port), "-a", "127.0.0.1", "-sd", mkdtempSync(join(tmpdir(), "pawstalejs-"))], { stdio: "ignore" });
 
 const { ensure, stop, mailboxProcs } = await import("../src/lifecycle.ts");
 const { stableHumanId } = await import("../src/addressing.ts");
@@ -85,6 +99,11 @@ try {
   await qea.ep.unicast(oldId, "LIVE-1 hello while you're up");
   ok("a DM to a live seat is delivered normally", await until(() => evals1.got.some((m) => text(m).includes("LIVE-1")), 10_000));
   ok("ledger learned evals #1", await until(() => readLedger(space)[oldId]?.name === "evals", 15_000));
+  // review of PR #171: the DM to the live seat is held until a heartbeat after it — and cotal refreshes a record on a
+  // heartbeat QUIETLY, so a forwarder that learned heartbeats only from roster events held it until some other peer
+  // changed status (here: until evals stopped below; in a quiet space up to 30 min). Nothing joins or leaves now.
+  const pending = () => (JSON.parse(readFileSync(join(process.env.PAW_HOME!, "spaces", space, "stale-forward.json"), "utf8")) as { pending: unknown[] }).pending;
+  ok("a DM to a live seat settles within a few heartbeats in a quiet space (no roster event)", await until(() => pending().length === 0, 8_000), JSON.stringify(pending()));
 
   // ── restart: #1 dies without a goodbye (SIGKILL-like: no offline publish), #2 has a new id ──────
   await evals1.ep.stop();

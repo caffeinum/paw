@@ -129,6 +129,20 @@ ok("a forward (addressed to the live id) is never re-forwarded — no loop", F.d
   ok("…nothing live yet: held as a DM to a dead id (logged once), not awaiting a beat", none.action === "hold" && !none.awaitingBeat, JSON.stringify(none));
   const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "stale-forward.ts"), "utf8");
   ok("the tail logs a dead id's hold once per seq, and never an awaiting-beat hold", /!d\.awaitingBeat && !holdSaid\.has\(seq\)/.test(src));
+  // review of PR #171: cotal refreshes a record on a heartbeat QUIETLY (no `roster` event), and the ledger learned
+  // heartbeats only from that event — a DM to a live agent whose last status CHANGE predated it was held until some
+  // other peer changed status (up to 30 min in a quiet space), and a stand-in's `last` went stale the same way
+  ok("every decision re-reads the live roster into the ledger and the stand-ins first (heartbeats are quiet)", /const roster = ep\.getRoster\(\);\s*learnRoster\(roster\);\s*const d = decideForward\(/.test(src));
+  // cross-machine skew: the sender's clock 90s ahead of a live recipient's — its beats stay "before" the DM for 90s
+  const skewed = { ...killed, sentAt: 8000 + 90_000 };
+  ok("a sender clock ahead of the recipient's keeps a live recipient's DM held on `ts` alone", F.decideForward(skewed).action === "hold");
+  const twoBeats = F.decideForward({ ...skewed, beatAtHold: 7900, ledger: { ...killed.ledger, [OLD]: { name: "evals", first: 1000, last: 7900 + 2 * F.HEARTBEAT_MS } } });
+  ok("…two beats past the one it had when the hold began (its own clock) settle it as live, quietly", twoBeats.action === "skip" && F.QUIET_SKIPS.has(twoBeats.reason), JSON.stringify(twoBeats));
+  const oneBeat = F.decideForward({ ...skewed, beatAtHold: 7900, ledger: { ...killed.ledger, [OLD]: { name: "evals", first: 1000, last: 7900 + F.HEARTBEAT_MS } } });
+  ok("…one beat is not enough (a beat published before the DM may reach the forwarder after it)", oneBeat.action === "hold", JSON.stringify(oneBeat));
+  const deadSkew = F.decideForward({ ...skewed, beatAtHold: 7900, live: [{ id: NEW, name: "evals" }, { id: QEA, name: "queue-ea" }] });
+  ok("…a recipient that never beats again is still forwarded to its next incarnation", deadSkew.action === "forward" && deadSkew.to === NEW, JSON.stringify(deadSkew));
+  ok("the hold's first beat is remembered per seq and dropped when it settles", /beatAtHold\.set\(seq, ledger\[recipient\]\.last\)/.test(src) && /beatAtHold\.delete\(seq\)/.test(src));
 }
 
 const now = 100_000;
