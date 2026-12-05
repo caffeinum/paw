@@ -13,19 +13,22 @@
  *
  *   `$PAW_HOME/spaces/<s>/hangwatch.json` = the current streak of unanswered probes; absent = none.
  *
- * WHEN A STREAK IS "HUNG" ({@link sustained}):
- *  - {@link HANG_PROBES} (10) unanswered probes at CALM load, spanning at least {@link HANG_MIN_MS} (10 min).
- *    A probe gives the manager 10s to resolve + 10s to answer `ps` — ensure()'s own readiness window is
- *    20s — so ten misses in a row is minutes of a manager every paw command would fail against. Ten ticks
- *    clear the transient causes: a booting manager answers within MANAGER_BOOT_CAP_MS (60s) and a restart
- *    gives it a new pid (a new streak); a broker reconnect bumps the epoch and costs one probe. Ten minutes
- *    against an 11-day incident costs nothing.
- *  - a miss while load1 ≥ 2×cores (src/pacing.ts' headroom gate) does NOT count toward the ten: on a
- *    starved host a live manager answers late (load 141 on 2026-08-21, ~550 for ~10 min after the
- *    2026-10-30 login) — that is starvation, and a restart would deepen it. It doesn't end the streak
- *    either.
- *  - the starvation exemption is bounded: {@link HANG_STARVED_MS} (2h) of misses at ANY load is hung too,
- *    so a manager that hung during a long starvation still surfaces the same day, with the load named.
+ * WHEN A STREAK IS "HUNG" ({@link sustained}) — judged on elapsed TIME, never on how many ticks ran:
+ *  - the streak spans at least {@link HANG_MIN_MS} (10 min) with no answer, holds at least
+ *    {@link HANG_MIN_PROBES} (3) misses at CALM load, and the probe that raises it is itself calm. A probe gives
+ *    the manager 10s to resolve + 10s to answer `ps` — ensure()'s own readiness window is 20s. The span clears
+ *    the transient causes: a booting manager answers within MANAGER_BOOT_CAP_MS (60s) and a restart gives it a
+ *    new pid (a new streak); a broker reconnect bumps the epoch and costs one probe, and any answer ends the
+ *    streak. Ten minutes against an 11-day incident costs nothing. The rule used to be TEN calm probes: a hang
+ *    that also slowed the keeper (each tick paying the hung manager's timeouts, then a lock queue) postponed its
+ *    own report without bound — chaos B8, 2026-12-04: ~8 probes in a 14-minute freeze, no report.
+ *  - a miss while load1 ≥ 2×cores (src/pacing.ts' headroom gate) does NOT count toward the floor and never
+ *    raises the report: on a starved host a live manager answers late (load 141 on 2026-08-21, ~550 for
+ *    ~10 min after the 2026-10-30 login) — that is starvation, and a restart would deepen it. It doesn't end
+ *    the streak either.
+ *  - the starvation exemption is bounded: {@link HANG_STARVED_MS} (2h) and {@link HANG_STARVED_PROBES} (10)
+ *    misses at ANY load is hung too, so a manager that hung during a long starvation still surfaces the same
+ *    day, with the load named.
  * A broker that can't be reached (wifi down, a fly redeploy) says nothing about the manager: that probe
  * neither counts nor ends the streak. Any answer ends it; a different pid set starts a new one.
  *
@@ -45,9 +48,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const HANG_PROBES = 10;
+/** Calm misses a streak needs besides its span — a floor, so one or two unlucky probes are never a hang. */
+export const HANG_MIN_PROBES = 3;
 export const HANG_MIN_MS = 10 * 60_000;
 export const HANG_STARVED_MS = 2 * 3_600_000;
+export const HANG_STARVED_PROBES = 10;
 /** pacing.ts' headroom factor: load1 at or above ncpu × this is a starved host. */
 export const STARVED_FACTOR = 2;
 /** A record the keeper hasn't touched for this long is not evidence (the keeper stopped ticking). */
@@ -158,10 +163,10 @@ export function clearHangState(space: string, home = pawHome()): void {
 
 export const starved = (load: number, cores: number): boolean => load >= cores * STARVED_FACTOR;
 
-/** Is this streak a hung manager (see the module comment)? Pure. */
-export function sustained(s: Pick<HangState, "since" | "misses" | "calmMisses">, now: number): boolean {
+/** Is this streak a hung manager, judged at a probe whose load was `calm` (see the module comment)? Pure. */
+export function sustained(s: Pick<HangState, "since" | "misses" | "calmMisses">, now: number, calm: boolean): boolean {
   const span = now - s.since;
-  return (s.calmMisses >= HANG_PROBES && span >= HANG_MIN_MS) || (s.misses >= HANG_PROBES && span >= HANG_STARVED_MS);
+  return (calm && s.calmMisses >= HANG_MIN_PROBES && span >= HANG_MIN_MS) || (s.misses >= HANG_STARVED_PROBES && span >= HANG_STARVED_MS);
 }
 
 /** A reported streak the keeper is still keeping — what the problems view and doctor show. Pure. */
@@ -207,7 +212,7 @@ export function hangStep(
   next.misses += 1;
   if (calm) next.calmMisses += 1;
   if (!cur) events.push({ kind: "started", state: next });
-  if (next.alertedAt === undefined && sustained(next, o.now)) {
+  if (next.alertedAt === undefined && sustained(next, o.now, calm)) {
     next.alertedAt = o.now;
     events.push({ kind: "alert", state: next });
   }
@@ -265,7 +270,7 @@ export function hangSay(e: HangEvent, now: number): HangSay {
   const who = `${s.space}'s manager (${pidText(s.pids)})`;
   switch (e.kind) {
     case "started":
-      return { log: `paw keeper: ${who} didn't answer its control rail (${s.why}) — watching; reported after ${HANG_PROBES} misses over ≥${spanText(HANG_MIN_MS)}, nothing is restarted` };
+      return { log: `paw keeper: ${who} didn't answer its control rail (${s.why}) — watching; reported once it stays silent for ${spanText(HANG_MIN_MS)} (${HANG_MIN_PROBES}+ probes), nothing is restarted` };
     case "alert": {
       const load = starved(s.load, s.cores) ? ` Host load is ${s.load.toFixed(0)}/${s.cores} — a restart won't fix starvation.` : "";
       return {

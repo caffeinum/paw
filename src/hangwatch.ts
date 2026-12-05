@@ -5,7 +5,7 @@
  * from the peer `keeper` to every human peer on the space's roster (a headless machine's screen reaches
  * nobody), each channel retried until it lands; from then on a row in `paw status --problems`, `paw doctor`
  * and ensure()'s "isn't answering" error — naming the exact restart command. One line again when the streak
- * ends. The rules (why 10 probes over 10 min, why a starved host's misses don't count, why an unreachable
+ * ends. The rules (why 10 minutes of silence, not a probe count, why a starved host's misses don't count, why an unreachable
  * broker says nothing, when a blind watch is said) are in src/hang-state.ts.
  *
  * It NEVER restarts, stops, interrupts or signals anything: probing is one read-only `ps`.
