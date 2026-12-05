@@ -98,6 +98,12 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   / 13.3s "isn't answering"): a dm to a live agent is sent in ~0.3s while another command holds the lock and while the
   manager is SIGSTOPped; one that needs ensure() still ends at its budget. Measured (scripts/measure-dm-link.ts, a
   fixed downstream delay): a never-seen name 0.25s + 8.06 link delays, a live agent 0.27s + 10.1.
+  A wake whose spawn the manager answered `timeout` is waited for as one still starting (504408a: round 4's manager
+  booted s3 14s after that reply) — but the same reply also ends a spawn it refused outright (round 5, seed 123: the
+  manager logged `spawn request … for persona "s3" refused (error): timeout` while the broker guard held its connection
+  after a timeout toxic; nothing launched, the dm waited 120s and said NOT sent). A seat the manager did start has a
+  stamped process here at once, so no join and no process within `SPAWN_REASK_MS` (20s) → the wake gate asks once more
+  (it reads the manager's ps first: a late launch is reused, never doubled). check:dm.
 - **A live-looking record is not proof of life** (2026-12-05, chaos round 2 B4 `1-exit0-lost`, reproduced at 3g
   and 6g): a seat SIGKILLed 2s before `paw dm` still read `idle` (cotal ages a silent peer out one 6s presence TTL
   after its last beat), so the dm sent to the dead id and exited 0 in 0.35s. `resolveByName` now takes the NEWEST

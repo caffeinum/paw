@@ -128,6 +128,11 @@ const READ_FLOOR_MS = 1_000;
 /** How long a send waits for a seat that runs here but is off the mesh to rejoin before it wakes it: the broker guard's
  *  longest redial wait (src/broker-guard.ts, 60s) — a seat redialling after an outage is back within it. */
 export const REJOIN_WAIT_MS = 60_000;
+/** How long a spawn the manager answered with a timeout gets to show a seat process here before the wake gate asks
+ *  again (round 4's late launch came 14s after the reply). */
+export const SPAWN_REASK_MS = 20_000;
+/** After a spawn answered with a timeout: ask again only when no process of the seat runs here. Pure; check:dm. */
+export const spawnReask = (pids: number[]): boolean => pids.length === 0;
 
 /** `fn` run at most once; later calls share its promise. */
 function once(fn: () => Promise<void>): () => Promise<void> {
@@ -411,15 +416,30 @@ async function resolveByName(
         throw new NotJoinedError(`paw: "${target}" runs (pid ${pids.join(", ")}) but didn't rejoin the mesh within ${Math.round(ms / 1000)}s — the DM was NOT sent (a seat redials on the broker guard's backoff, up to ${Math.round(REJOIN_WAIT_MS / 1000)}s)`, target);
     }
     await ensure?.();
-    const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive })).catch((e: unknown) => {
-      // The manager ANSWERED the spawn with its own timeout — a step of its spawn (creds, durables) ran out, and it may
-      // still start the seat (it says so). Round 4's first run: B4's slow trial in the B10 aftermath gave up at 5.4s
-      // with 14.6s of budget left, and the manager booted s3 14s later. The seat is waited for as one still starting;
-      // it joins → sent, it doesn't → NOT sent, said by readyId.
-      if (!(e instanceof Error) || !isSpawnTimeout(e)) throw e;
-      console.error(errDim(`paw: ${space}'s manager may still start "${target}" (its spawn answered a timeout) — waiting for it to join…`));
-      return { spawned: true, starting: true as const };
-    });
+    const spawn = () =>
+      withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive })).catch((e: unknown) => {
+        // The manager ANSWERED the spawn with its own timeout — a step of its spawn (creds, durables) ran out, and it may
+        // still start the seat (it says so). Round 4's first run: B4's slow trial in the B10 aftermath gave up at 5.4s
+        // with 14.6s of budget left, and the manager booted s3 14s later. The seat is waited for as one still starting;
+        // it joins → sent, it doesn't → NOT sent, said by readyId.
+        if (!(e instanceof Error) || !isSpawnTimeout(e)) throw e;
+        console.error(errDim(`paw: ${space}'s manager may still start "${target}" (its spawn answered a timeout) — waiting for it to join…`));
+        return { spawned: true, starting: true as const, timedOut: true as const };
+      });
+    let r: Awaited<ReturnType<typeof spawn>> = await spawn();
+    if ("timedOut" in r) {
+      // ... but "may" is all that reply says: the same manager log line also ends a spawn it refused outright (round 5,
+      // seed 123: `spawn request … for persona "s3" refused (error): timeout` while the broker guard held its connection
+      // after a timeout toxic; nothing launched, and the dm waited 120s for a seat that never existed). A seat it did
+      // start has a process here at once (paw stamps it): none within SPAWN_REASK_MS → the wake gate asks again, once —
+      // it reads the manager's ps first, so a launch that landed late is reused, never doubled.
+      const id = await waitForPeerId(ep, target, SPAWN_REASK_MS);
+      if (id) return { id, name: target };
+      if (spawnReask(seatRunsHere(space, target))) {
+        console.error(errDim(`paw: no "${target}" process ${Math.round(SPAWN_REASK_MS / 1000)}s after that spawn — asking ${space}'s manager again…`));
+        r = await spawn();
+      }
+    }
     return { id: await readyId(ep, target, r, budgetWaits(budget)), name: target };
   }
   if (verdict === "unknown") throw new Error(unknownAgentMessage(target));
