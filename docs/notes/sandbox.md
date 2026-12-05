@@ -444,6 +444,10 @@ never exited: chaos B5, `paw restart --full` printed `brought back 14/14` at ~64
 instant B10's outage stopped nats. In a daemon each such reconnect attempt leaked a socket. Both copies now
 destroy whatever the unfinished transport opened (the dialing socket included).
 `pnpm check:nats-reconnect` asserts a never-greeting server sees the client close right after its timeout.
+Round 4 (review of PR #171, finding 8): every OTHER seat-side bundle of nats.js carries the same two edits — the claude
+connector's `dist/structured-host.cjs`, connector-codex's `host.js` + `personal.js`, connector-hermes' `launch.js`,
+connector-opencode's `plugin/index.js` (each a 200KB nats.js line, regenerated with `pnpm patch`); check:nats-reconnect
+asserts each. Those three connectors still lack the bounded goodbye flush (first patch above) — open.
 
 ## A wedged VM
 

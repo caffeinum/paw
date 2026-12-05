@@ -80,6 +80,24 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   + `the DM to "x" was NOT sent`; on the roster in any status → today's path; a roster that can't be read in time
   gives no verdict (the gate's mesh wait owns a down mesh). check:dm (`bareDmName`, the gate order), e2e-dm-wait 5b
   (lifecycle lock held by a live pid: 0.2s and "no agent"; 21.6s and "busy" on 8fdf8c3; a known name still waits).
+- **A live agent needs no lifecycle lock and no manager** (round 4, review of PR #171 — the still-open weakness of chaos
+  round 3): every dm ran ensure() first — the lifecycle lock, then a manager probe — and after a broker outage restarts,
+  cold starts and keeper ticks took that lock in turn, each waiting up to 20s for a manager still redialling, so dms to
+  agents that were up said `space beta is busy … nothing was sent` (B1/B2 vacuous; the plan then kept faults away).
+  `dmGate` (src/dm.ts, bin/paw.ts' gate; `refuseUnknownName` folded in) reads the roster with no lock first, re-reading a
+  read a reset cut within the budget (the default local mesh, `pawStartsMesh`, goes to ensure() at once — it boots it;
+  any other that never reads is said as the mesh, never a lock wait at the deadline): a never-seen name → `no agent`;
+  a bare name with a live record, or a registered one whose seat process runs here (off the mesh while it redials) →
+  NO ensure(): it is handed to the send (`sendAsYou`'s `ensure`), run only before a spawn or a wake, or once if the mesh
+  won't connect, and the send rides the gate's started endpoint (one connect + snapshot per dm: a live agent costs 10
+  link delays end to end, was 18). The "you" beacon is started at once only if the lock is free (`ensureMailboxIfFree`;
+  a holder's ensure() ends by starting it). A seat that runs here but is off the mesh is waited for before it is woken,
+  bounded and named: `REJOIN_WAIT_MS` = the broker guard's 60s redial cap (not when a tty or `--restart` may consent to
+  restarting a stuck seat). Folders, handles, `--name` extras, a down agent and an unreadable local mesh ensure() as
+  before. Cron fires defer ensure() to the send the same way. e2e-dm-wait 8 (red on c73ac34: exit 1 after 13.1s "busy"
+  / 13.3s "isn't answering"): a dm to a live agent is sent in ~0.3s while another command holds the lock and while the
+  manager is SIGSTOPped; one that needs ensure() still ends at its budget. Measured (scripts/measure-dm-link.ts, a
+  fixed downstream delay): a never-seen name 0.25s + 8.06 link delays, a live agent 0.27s + 10.1.
 - **A live-looking record is not proof of life** (2026-12-05, chaos round 2 B4 `1-exit0-lost`, reproduced at 3g
   and 6g): a seat SIGKILLed 2s before `paw dm` still read `idle` (cotal ages a silent peer out one 6s presence TTL
   after its last beat), so the dm sent to the dead id and exited 0 in 0.35s. `resolveByName` now takes the NEWEST
@@ -506,7 +524,13 @@ Three layers, cheapest first:
   recipient that reads live but hasn't beaten since the DM → HOLD quietly and re-decide each tick (2026-12-05,
   chaos round 2 B4 `1-exit0-lost`/`4-lost`: a seat SIGKILLed a moment ago reads `idle` until cotal ages it out
   one 6s presence TTL later, and "recipient is live" settled its DMs for good — its next beat settles it, or its
-  record goes stale and the DM waits for the next incarnation); roster not current / no live instance yet → HOLD
+  record goes stale and the DM waits for the next incarnation — every decision re-reads `ep.getRoster()` into the
+  ledger and the stand-ins first: cotal refreshes a record on a heartbeat QUIETLY, with no `roster` event, so a ledger fed
+  by the event alone held a DM to a live agent until some other peer changed status, up to 30 min in a quiet space, and
+  a stand-in's last write went stale the same way (round 4, review of PR #171; e2e-stale-forward, red on c73ac34: seq 1
+  still pending after 8s). Cross-machine skew can't stretch the hold either: two beats past the one the recipient had
+  when the hold began (its own clock, `beatAtHold`) also settle it — one is not enough, a beat published before the DM
+  may arrive after it); roster not current / no live instance yet → HOLD
   (retried up to 30 min, said once per seq); 2+ live instances → leave it
   (ambiguous); never a different name; each stream seq decided once, each original forwarded once
   (done-set + broker msgID dedup); a forward targets a LIVE id so it is never re-forwarded. Under

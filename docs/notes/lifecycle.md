@@ -16,6 +16,14 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   answering": a bare "didn't answer" failed chaos B1 `3-no-reason`). A working link keeps the fast probe.
   `scripts/e2e-slow-link.ts` (own nats-server behind an in-process 1.5s proxy): `paw status --json` answers in ~60s;
   on 8fdf8c3 `mesh unreachable` in 1.3s. check:smart-restart pins it.
+  **Review of PR #171 (round 4):** slow is relative to the link's own distance — `LinkCheck` carries the TCP connect as
+  its round trip and `slowLinkMs` = max(500ms, 6 round trips): a remote broker 150ms away greets in ~600ms (TCP + INFO
+  + TLS), which the fixed 500ms called slow, so a smart restart never judged a remote manager; a latency toxic delays
+  data, not the handshake, so it still reads slow. The check runs only after ensure()'s first probe failed, its steps
+  take at most a third of the readiness window (`linkStepMs`: a link that accepts and never greets cost 3 × 5s of a
+  dm's 20s), the window counts it, and the probes always fit the measured greeting. Under a ≥1s link a dm that needs
+  ensure() can still fail its mesh step with `no answer` and say `mesh unreachable` for a mesh that is only slow
+  (scripts/measure-dm-link.ts) — open.
 - `src/lifecycle.ts` — paw owns the cotal daemon lifecycle: `ensure({needMesh,needManager,space})`
   auto-starts (or adopts) a **detached** mesh + manager under a per-space lock, with readiness gates;
   `stop()` tears down only daemons paw started.
@@ -269,24 +277,39 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
     it prints `the manager was replaced while this restart waited its turn (pid A → B) … nothing left to do`;
   - "is it hung" is `judgeManager` (src/manager-verdict.ts): the broker first (raw TCP + INFO, no creds) — a mesh
     that doesn't answer is waited out up to `RESTART_MESH_WAIT_MS` (90s), still down ⇒ `mesh unreachable … nothing
-    was restarted` (exit 1); a greeting ≥ `SLOW_LINK_MS` (500ms) ⇒ `unknown`; then `ps` (resolve narrowed to
-    `ps`, 10s + 10s) for the readiness window (20s), stretched to 80s while the manager isn't serving its endpoint
+    was restarted` (exit 1); a greeting slow for the link's distance (`slowLinkMs`) ⇒ `unknown`; then `ps` (resolve
+    narrowed to `ps`, 10s + 10s, more on a link whose round trip needs it — `judgeTimeouts`) for the readiness window
+    (20s), stretched to 80s while the manager isn't serving its endpoint
     at all — no responder on its rails, or no answer to the DESCRIBE — and from the start when the mesh had to be
     waited out (it took the manager's connection with it; the broker guard holds a redial up to 60s: round 2's 840s
     burst read a redialling manager as "silent" after 21s and bounced 14 agents it then despawned seconds later); a
     link that drops or slows mid-ask, or a refused credential ⇒ `unknown`. Only silence on a fast, steady link for the whole window is `silent` → full;
+    **silence is cotal's EP_UNANSWERED marker on the `ps` itself** (control.ts `ManagerReply.unanswered`, round 4):
+    a reply the manager sent (`{ok:false}`), a contract mismatch, `not-found`, a local resolve error, an empty error, or
+    `deadline-exceeded` WITHOUT the marker is `unknown` at once — they used to read as silence and, after 20s on a fast
+    link, bounce a manager that was answering. One control handle serves the judgement and misses back off 0.5s → 5s
+    (a fresh handle + a raw link check every 500ms was ~300 connections in the 80s rejoin window);
     `unknown` KEEPS the manager and says so (`⚠ the manager was kept without a verdict: … \`paw restart --full\` if
     it's hung`) — `--full` stays the hang remedy (the keeper's hang watch names it);
   - a pending revive list no longer forces a full bounce: a kept manager revives it (`keepManager`, ensure()'s own
     move — in the 3g replay the 1020s and 1200s bursts both double-bounced for this alone);
   - a bounce whose despawn `ps` refuses (a hung manager — exactly what a restart replaces) reads the seats of the space
-    off the PROCESS TABLE (`seatNames`, src/seat-witness.ts: stamped roots, the manager's pids excluded, foreground
-    agents dropped) and owes each a revive — a pty seat dies with its manager, and s123's restart that couldn't read
-    `ps` killed 14 and said "none were live". A table that can't be read refuses before any signal. A failed restart's
+    off the PROCESS TABLE and owes each a revive — a pty seat dies with its manager, and s123's restart that couldn't
+    read `ps` killed 14 and said "none were live". Only the trees the stop takes down count (`seatsUnder`, src/seat-witness.ts,
+    round 4): stamped roots under THIS home's manager pids (`seatOwners`: managerOwnerHome filters another home's
+    manager of a same-named space) or in the panes of the space's `cotal-<space>` tmux session — a dev server an agent
+    left running, reparented to launchd after `paw stop` with the agent's stamps, used to read as a seat and the restart
+    STARTED an agent stopped on purpose. Foreground agents dropped. A seat still running after the stop was spared
+    (unmanaged, its session held): `takeSparedOffList` takes it off the revive list and the restart names its pid and
+    the remedy instead of failing on the two-writer guard. A table (or a manager home) that can't be read refuses
+    before any signal. A failed restart's
     message says `agents: unknown — the restart couldn't read who was live` or `untouched — the restart stopped
     nothing` instead of a "none were live" made up from a failed read.
   The in-agent hand-off happens after the lock is released (the keep path kills nobody, so it runs in place); the
-  detached child is spawned with `--full` so it does what the parent decided. The night roll (`paw release && paw
+  detached child is spawned with `--full` so it does what the parent decided — and with the manager pids it decided on
+  (`PAW_RESTART_DECIDED_PIDS`, round 4): a hand-off checks `replacedWhileQueued` before `--full`, so an operator restart
+  that took the lock in the 1-2s before the child started (and bounced + revived the fleet) is not bounced over again;
+  a child without the list fails loud. `replacedWhileQueued` also needs the preferred runtime. The night roll (`paw release && paw
   restart`) gets all this for free. `scripts/e2e-restart-race.ts` (own nats-server, temp home, real releases): two
   restarts across an 8s broker outage keep the manager (same pid); two against a SIGSTOPped manager bounce it ONCE
   (process-table witness), the queued one finds it replaced — red on 8fdf8c3 (6 ✕), green here.

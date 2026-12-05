@@ -479,6 +479,72 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     - 15/300 seeded plans can't schedule B1 at 30 min.
     - On 8fdf8c3 too, unrelated: check:space-routing (`plugin` unclassified), check:chat's draft re-head assertion,
       check:broker-backoff part B.
+  - **Round 4 (`fix/chaos-round2`, review of PR #171, 2026-12-05)** — two independent reviews found the paw fixes mostly
+    real but the restart P0 with gaps, a forwarder hold that never cleared, and part of round 3's green BOUGHT: plan
+    changes moved faults off the one weakness left open (a dm meeting "space beta is busy" behind the lifecycle lock while
+    the manager redials after an outage), and four oracle bounds were widened right after a red by more than the miss.
+    The "3 seeds all-PASS" was mixed heads, re-judged with an oracle tuned on the same output, on the tuning seeds — not
+    the bar. Round 4 fixes paw, puts the faults back, and re-derives the bounds (one commit each, each with a check that
+    fails on the code before it):
+    - restart (lifecycle.md#smart-restart): the in-agent hand-off child decides against the manager pids its parent
+      decided on (an operator restart in the 1-2s gap bounced the fleet, the child bounced it again); only cotal's
+      EP_UNANSWERED marker on the `ps` is silence (a manager that answered with an error was bounced after 20s); the
+      ps-refused witness reads only this home's manager tree and the space's tmux panes (a dev server left by a stopped
+      agent was revived as a seat), and a seat the stop spared is said, not revived over; slow links are slow for their
+      own distance (a remote manager was never judged), ensure()'s link check is bounded, the judge rides one control
+      handle on a backoff (~300 connections per rejoin window → ~40);
+    - the forwarder re-reads the live roster before each decision (a heartbeat refresh emits no `roster` event: a DM to
+      a live agent was held up to 30 min in a quiet space), and two of the recipient's own beats settle a skewed hold;
+    - **the open weakness, fixed in paw**: a dm to a live agent (or a registered one whose seat runs here, redialling)
+      takes no lifecycle lock and no manager (messaging.md#paw-dm, `dmGate`) — ensure() is deferred to a wake; cron fires
+      likewise; e2e-dm-wait 8 sends to a live agent in 0.3s behind a held lock and a frozen manager (13s "busy" before);
+    - every seat-side nats bundle destroys an abandoned dial (finding 8, pre-existing);
+    - cron fires name their occurrence (`due <UTC minute>`), which B10 groups by.
+    Plan (chaos/plan.mjs; seeds 1-300 + 123/4242/1010885373/455188487, ci, 30m — the review's own counts reproduced
+    first): B10's aftermath takes lane faults again (0 → 1.95 per plan; main 2.25), the lane starts at ~904s (was
+    ~1350s); proxy-disable may meet a burst again; B2's outage-reply dm runs on the default 20s and its lead keeps only
+    stimulus validity (no other hard outage in it); B3's chat faults slide in a seeded order, as many as fit (one 20s
+    timeout at 905s in every seed → 2 per plan: reset-bursts 148, latency 156, timeout 304 of 304; chat1 sits in B7's
+    network-quiet window, fault-free as on main); B4's sabotaged trials keep off B9's `paw start` (304/304 overlaps →
+    0); B2 runs only with a mailbox kill, a stop AND a nats-down (64 plans had no stop). Every behaviour planned in
+    301/304 (B1 289 → 304, B2 298 → 301; the 3 left can't fit a mailbox-stop and fail as not-planned).
+    Oracles: B1 4-budget back to 25-40s and 4-unknown-slow = 5s + 8 × the toxic's mean delay + 3σ of its jitter — both
+    from scripts/measure-dm-link.ts (a fixed downstream delay of 0/0.5/1/1.5s: a never-seen name answers in 0.25s +
+    8.06 link delays; a --wait-for 25 dm ends 0.4/0.8/9.0/2.6s past its budget, inside the 15s at every delay); the
+    unknown-name excuse only for an outage no read gets through (nats-down, proxy-disable, timeout toxic) in progress
+    when the dm began, a reset-burst gets one period of slack, and a never-seen name that waited on the lifecycle lock is
+    `4-unknown-busy` whatever it met; B10 groups recurring fires by their due stamp (no outage or latency windows); B9's
+    `paw start` allowance is the longest sabotaged boot, not their sum (and the plan keeps them apart); B2 needs all
+    three replies. Kept as the review marked them legit: 9e22114 (B5), f6a0ea3 (B4), ce7fae1 (B6), 2d79507's B3 split,
+    1f53da9, 8e44098, f14f6ea, 71b6c15/336bc23, 59c9ef8/f3d3843, df748aa, d262343, the b1f/b2 lanes, f9466c2/672f43a, the
+    120s proxy-disable dm. Re-judging round 3's saved runs with these oracles: 123/4242's old-gate lock waits show as
+    `4-unknown-busy`, 123's 40.3s as `4-budget`, 455188487 B2 vacuous (its plan had no stop), and every B10 as
+    `2-no-due` (made before the stamp).
+    **Round 4 run** (head 457ed3f, image r4, seed 20261205 — never used in tuning; its aftermath carries a
+    proxy-disable and a reset-burst; live verdicts, exit 0): B1 PASS (every class delivered — proxy-disable inside the
+    aftermath — link-cut crossed, 295/335 delivered, 0 redeliveries, no violation), B2 PASS (all three replies), B3 PASS
+    (delivered in a chat fault), B5, B6, B7, B9 PASS, B10 PASS (fires grouped by their due stamp); B4 vacuous
+    (slowBootDelivered=false), B8 vacuous (alphaDmHitFreeze=false), and a harness error (B6's stub-stop drew s3 while B4's
+    slow trial had it stopped). Six dms right after B10's outage still printed "space beta is busy": not the old queue —
+    a seat that ran but hadn't rejoined the mesh was waited for the whole budget, and the deferred ensure() then answered
+    at the deadline. Fixed after the run, one commit each: such a wait says the seat didn't rejoin (NOT sent); B4's slow
+    trial met the manager's own spawn timeout in the aftermath (it booted s3 14s later) — such a spawn is now waited out
+    as starting; B8's freeze bit is a verb that needs alpha's manager (a dm to a live alpha agent no longer touches it —
+    paw got better, the proxy went stale); the stub-stop never draws an agent B4 holds down. Re-judged with that B8 bit:
+    B8 PASS (live verdict: vacuous); B4 and the harness error need a re-run.
+    STILL OPEN after round 4:
+    - the honest bar (one head, one oracle, live verdicts, ≥3 seeds never used in tuning, repeats of one seed for flake)
+      is not met: one live run, on 457ed3f (before the four post-run fixes); no run of the old paw on the new plan
+      (the weakness's red is shown by e2e-dm-wait 8 on c73ac34 and by re-judging round 3's runs: 4-unknown-busy);
+    - under a ≥1s link a dm that needs ensure() can fail ensure()'s mesh step with `no answer` and say `mesh unreachable`
+      for a mesh that is only slow (scripts/measure-dm-link.ts, L=1000ms); `paw chat`'s startup still runs ensure()
+      before anything, so a chat started behind a held lock waits on it;
+    - codex/hermes/opencode bundles lack the bounded goodbye flush (sandbox.md#mesh-reconnect);
+    - hangwatch's `classifyMiss` still reads an unrecognised `ps` failure as a silent miss (it only reports, after
+      10 min);
+    - B3 `2-order` receiving side (cotal at-least-once redelivery), as in round 3;
+    - red here, not round 4's: check:broker-backoff part B (listed red on 8fdf8c3 above) and check:hermes' "no AG-UI
+      event plane" (it reads connector-hermes' dist/index.js, which no patch touches).
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
