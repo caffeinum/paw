@@ -216,8 +216,8 @@ export async function dmGate(argv: string[], space: string, server: string, dead
   let read: { ep: CotalEndpoint; roster: Presence[] } | undefined;
   for (let first = true; ; first = false) {
     read = await readRoster(space, server, Math.max(first ? READ_FLOOR_MS : 0, deadline - Date.now()));
-    if (read || pawStartsMesh(space) || Date.now() + READ_RETRY_MS >= deadline) break;
-    await sleep(READ_RETRY_MS);
+    if (read || pawStartsMesh(space) || Date.now() >= deadline) break;
+    await sleep(Math.min(READ_RETRY_MS, deadline - Date.now()));
   }
   if (!read) {
     if (pawStartsMesh(space)) return ensureNow();
