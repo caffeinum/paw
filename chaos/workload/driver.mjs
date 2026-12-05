@@ -71,6 +71,8 @@ async function acquire(lane) {
 }
 
 const running = new Map(); // step id → child
+/** Every `paw restart`/`stop`/`down` run: one may end a SIGSTOPped mailbox, which is the verb's to do. */
+const fleetRuns = []; // { cid, space, start, end? }
 // every plan field of a step rides on its cli.start event (the oracles key on them), minus the mechanics
 const MECHANICS = new Set(["id", "at", "kind", "argv", "env", "stdin", "timeoutMs", "action", "cid", "lane", "behaviour", "intent", "target", "nonce", "nonceFromArgv"]);
 const meta = (step) => Object.fromEntries(Object.entries(step).filter(([k, v]) => !MECHANICS.has(k) && v !== undefined));
@@ -89,6 +91,9 @@ function cli(step) {
     if (step.action) wl("action.begin", { aid: cid, ...step.action, step: step.id });
     const p = spawn("paw", step.argv, { env, cwd: "/", stdio: ["pipe", "pipe", "pipe"] });
     running.set(cid, p);
+    const fleetRun = ["restart", "stop", "down"].includes(step.argv[0]) ? { cid, space: spaceOf(step.argv, env), start: t } : undefined;
+    if (fleetRun) fleetRuns.push(fleetRun);
+    p.on("exit", () => fleetRun && (fleetRun.end = Date.now()));
     let out = "";
     let err = "";
     p.stdout.on("data", (d) => (out += d));
@@ -122,10 +127,11 @@ function cli(step) {
 
 // ── signals / network ───────────────────────────────────────────────────────────────────────────────────
 const stoppedBy = new Map(); // fault id → the pids its SIGSTOP froze: SIGCONT resumes exactly those
+const stoppedAtOf = new Map(); // fault id → when its SIGSTOP landed
 function signal(step) {
   const { pids, all } = findTarget(step.target);
   let targets = step.target.proc === "stub" && (step.sig === "SIGSTOP" || step.sig === "SIGCONT") ? pids.flatMap((p) => [p, ...descendants(all, p)]) : pids;
-  if (step.sig === "SIGSTOP" && step.fault?.fid) stoppedBy.set(step.fault.fid, targets);
+  if (step.sig === "SIGSTOP" && step.fault?.fid) stoppedBy.set(step.fault.fid, targets), stoppedAtOf.set(step.fault.fid, Date.now());
   if (step.sig === "SIGCONT" && step.fault?.fid && stoppedBy.has(step.fault.fid)) targets = stoppedBy.get(step.fault.fid);
   if (step.action) wl("action.begin", { aid: step.id, ...step.action, step: step.id });
   const done = [];
@@ -138,6 +144,19 @@ function signal(step) {
     }
   }
   wl("signal", { step: step.id, sig: step.sig, target: step.target, pids: done });
+  // A SIGSTOPped MAILBOX that a `paw restart`/`stop` of its space ended while it was stopped: the verb may end it
+  // (B6), so the resume found nothing to resume — the fault ended early, not a harness break. (A restart that waits
+  // out a broker blip now runs into a lane's mailbox-stop window, seeds 123/1010885373, 2026-12-05.)
+  if (!done.length && step.sig === "SIGCONT" && step.target.proc === "mailbox" && step.fault?.fid && stoppedBy.has(step.fault.fid)) {
+    const stoppedAt = stoppedAtOf.get(step.fault.fid);
+    const by = fleetRuns.find((r) => r.space === step.target.space && r.start <= Date.now() && (r.end === undefined || r.end >= stoppedAt));
+    if (by) {
+      wl("fault.target-ended", { fid: step.fault.fid, target: step.target, pids: stoppedBy.get(step.fault.fid), by: by.cid });
+      fl("fault.end", { fid: step.fault.fid, fault: step.fault.fault, target: step.fault.target, params: { sig: step.sig, pids: [], endedBy: by.cid }, behaviour: step.behaviour });
+      if (step.action) wl("action.end", { aid: step.id, ...step.action, step: step.id });
+      return;
+    }
+  }
   // a planned signal that hit nothing is a fault that never happened: the run's premise broke (proc.mjs role() no
   // longer recognises the process, or it wasn't there) — a harness error, never a silently "applied" fault
   if (!done.length) fl("fault.error", { fid: step.fault?.fid ?? step.id, error: `${step.sig} to ${JSON.stringify(step.target)} matched no process (proc.mjs role() blind, or the target wasn't running)` });
