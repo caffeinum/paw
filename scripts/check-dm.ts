@@ -76,6 +76,10 @@ assert(beatVerdict(undefined, 1000) === "gone", "dropped from the roster → gon
   assert(/const pids = restartLive === undefined \? seatRunsHere\(space, target\) : \[\];[\s\S]{0,700}waitForPeerId\(ep, target, ms\);[\s\S]{0,600}await ensure\?\.\(\);\s*const r = await withManagerControl/.test(src), "resolveByName: a seat running here is waited for (no lock, no manager) before the deferred ensure() and the wake");
   assert(/if \(left\(budget\) <= 0\)\s*throw new NotJoinedError\(`paw: "\$\{target\}" runs \(pid \$\{pids\.join\(", "\)\}\) but didn't rejoin the mesh/.test(src), "…a wait that spent the budget says the seat didn't rejoin, NOT SENT — never the lock queue at the deadline (\"busy\")");
   assert(/await ensure\?\.\(\);\s*const r = await withManagerControl\(space, server, \(ctl\) => ensureAgentSpawned\(ctl, \{ space, name, cwd: folder/.test(src), "a folder target still ensures before its spawn");
+  // round 4's first run: B4's slow trial gave up at 5.4s on the manager's own spawn timeout; the manager booted the seat 14s later
+  const { isSpawnTimeout } = await import("../src/dm.ts");
+  assert(isSpawnTimeout(new Error(`paw: couldn't start agent "s3" — space beta's manager didn't answer the spawn request in time (it may still start it — \`paw status\`)`)) && !isSpawnTimeout(new Error(`paw: couldn't start agent "s3" — space beta's manager refused the spawn (no folder)`)), "isSpawnTimeout: the manager's spawn timeout, never its refusal");
+  assert(/if \(!\(e instanceof Error\) \|\| !isSpawnTimeout\(e\)\) throw e;[\s\S]{0,250}return \{ spawned: true, starting: true as const \};/.test(src), "a wake whose spawn answered a timeout waits for the seat as one still starting (readyId says NOT sent if it never joins)");
   const cron = (await import("node:fs")).readFileSync(new URL("../src/commands/cron.ts", import.meta.url), "utf8");
   assert(/sendAsYou\(\{[^}]*ensure: ensureSpace \}\)/.test(cron) && !/await ensure\(\{ needMesh: true, needManager: true, space \}\);\s*meshUp/.test(cron), "a cron fire defers ensure() to the send the same way");
 }

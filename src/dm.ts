@@ -411,7 +411,15 @@ async function resolveByName(
         throw new NotJoinedError(`paw: "${target}" runs (pid ${pids.join(", ")}) but didn't rejoin the mesh within ${Math.round(ms / 1000)}s — the DM was NOT sent (a seat redials on the broker guard's backoff, up to ${Math.round(REJOIN_WAIT_MS / 1000)}s)`, target);
     }
     await ensure?.();
-    const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive }));
+    const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive })).catch((e: unknown) => {
+      // The manager ANSWERED the spawn with its own timeout — a step of its spawn (creds, durables) ran out, and it may
+      // still start the seat (it says so). Round 4's first run: B4's slow trial in the B10 aftermath gave up at 5.4s
+      // with 14.6s of budget left, and the manager booted s3 14s later. The seat is waited for as one still starting;
+      // it joins → sent, it doesn't → NOT sent, said by readyId.
+      if (!(e instanceof Error) || !isSpawnTimeout(e)) throw e;
+      console.error(errDim(`paw: ${space}'s manager may still start "${target}" (its spawn answered a timeout) — waiting for it to join…`));
+      return { spawned: true, starting: true as const };
+    });
     return { id: await readyId(ep, target, r, budgetWaits(budget)), name: target };
   }
   if (verdict === "unknown") throw new Error(unknownAgentMessage(target));
@@ -459,6 +467,12 @@ export function isManagerLinkDrop(e: Error): boolean {
   // the control rail's own connection closing under it (cotal: "the describe retry … could not publish: closed
   // connection") is the same drop: 4242 round 3 final gave up at 10.9s on it, the retry's second try
   return classifyEndpointError(e) === "transient" || /\bclosed connection\b|\bconnection closed\b/i.test(e.message);
+}
+
+/** The manager answered a spawn with its own timeout (src/addressing.ts ensureAgentSpawned: "didn't answer the spawn
+ *  request in time (it may still start it …)"). Pure; check:dm. */
+export function isSpawnTimeout(e: Error): boolean {
+  return /^paw: couldn't start agent "[^"]+" — space \S+'s manager didn't answer the spawn request in time/.test(e.message);
 }
 
 /** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */
