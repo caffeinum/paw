@@ -280,8 +280,17 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     unacked (`endpoint-consumers.js` pump, `if (this.conn.nc !== nc) break`) and the `dm_` durable, with no
     `max_ack_pending`, lets newer lines overtake them until ack_wait (60s) redelivers — cotal-only (nak them, or
     `max_ack_pending: 1`). A 2-order now names the side ("first receipt is a cotal re-delivery"); if (b), quarantine.
-  - from the 25m seed-123 run (before this review's oracle changes): B8 no hang report, B10 `2-not-resumed` — each
-    to be traced before the schedule goes on.
+  - FIXED on `fix/chaos-known-reds` (chaos re-run pending; traced from the seed-123 plan, its out dir is gone): B8
+    no hang report and B10 `2-not-resumed` (CRON-R not back within 150s of the keeper pause ending), one root —
+    the keeper tick is serial and slow. (a) The hang watch counted TICKS: a streak was hung after 10 calm probes,
+    and a hang that also slows the keeper (two 10s resolves against the frozen manager per tick, a lifecycle-lock
+    queue, the 3-min keeper pause and the broker outage inside the freeze) got ~8 probes in 14 min. Now ≥10 min of
+    silence with a floor of 3 calm misses, raised by a calm probe (cli.md#keeper-hang-watch-2026-12-01);
+    `check:hangwatch` adds the slow-keeper shape and goes red on the 10-count rule. (b) Cron fired last, after
+    global's ensure() and every other space's sweeps, so the first fire after the pause slid into the 820s broker
+    outage. It now runs right after the hang watch (`check:cron` pins the order). (c) The other-space sweeps skip a
+    space the hang watch just judged silent (`silentSpaces`), so the tick stops re-timing-out on it. Prove with
+    `--only B8,B10 --minutes 18 --seed 123`, then the B8/B10 untried mutants.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
