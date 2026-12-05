@@ -244,6 +244,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   const chaosTo = D;
 
   // B5: two full restarts (one transient fault, one held past its retries then recovered)
+  const B5_TAIL = 90 * S;
   let restarts = [];
   if (want("B5")) {
     const want2 = [
@@ -255,7 +256,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const anchors = full ? [Math.max(chaosFrom, b9End) + 45 * S + R.int(0, 10) * S, D - 40 * S + R.int(0, 10) * S] : [chaosFrom + 20 * S, chaosFrom + 20 * S + 4 * M + 30 * S];
     want2.forEach((r, i) => {
       let at = anchors[i];
-      while (full && at + r.len <= D + settleBase && !(tl.clear(at - 40 * S, at + r.len, "restart") && tl.clear(at - 40 * S, at + r.len, "net"))) at += 5 * S;
+      // a 90s tail past the judging window stays clear of network faults too: under memory pressure r1 took 195s, not
+      // 49s, and its judging ran into B10's broker outage (round 2) — the restart is judged, not the outage after it
+      while (full && at + r.len <= D + settleBase && !(tl.clear(at - 40 * S, at + r.len, "restart") && tl.clear(at - 40 * S, at + r.len + B5_TAIL, "net"))) at += 5 * S;
       if (at + r.len > (full ? D + settleBase : chaosTo + settleBase) || !tl.clear(at - 40 * S, at + r.len, "restart")) return;
       restarts.push({ ...r, at });
       tl.add(r.name, at - 40 * S, at + r.len, ["chat", "restart", "net", "fault"]);
@@ -340,6 +343,15 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   // B1/B2/B6 fault lane: one of every class, then seeded repeats, placed (first fit) after B4's rounds,
   // skipping exclusive windows
   const lane = [];
+  const B2_REPLY_FAULTS = new Set(["nats-down", "mailbox-kill", "mailbox-stop"]);
+  // B6's bursts every 3 min run two smart restarts and a cold start each: a mailbox fault while they run is their
+  // restarts (and every ensure()) racing B2's dead mailbox — round 2's first kill at 905s, inside the 840s burst's
+  // restarts that had waited out B10's outage, every seed. A mailbox fault starts 90s+ after a burst and ends 10s+
+  // before the next (smart restarts on a working link take seconds; ones that met a fault are kept away by the "net"
+  // tag around B10's outage).
+  const burstTimes = want("B6") ? Array.from({ length: Math.max(0, Math.ceil((chaosTo - 30 * S - (chaosFrom + 90 * S)) / (3 * M))) }, (_, k) => chaosFrom + 90 * S + k * 3 * M) : [];
+  const MAILBOX_FAULTS = new Set(["mailbox-kill", "mailbox-stop"]);
+  const clearOfBursts = (c, at, len) => !MAILBOX_FAULTS.has(c.fault) || !burstTimes.some((b) => b > at - 90 * S && b < at + len + 10 * S);
   const laneFrom = chaosFrom + 15 * S;
   // first fit: each fault takes the earliest slot clear of exclusive windows and of the other lane faults
   // (a gap between them), so one long fault can't push every later class off the end of the window
@@ -352,7 +364,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       // toxiproxy 2.12 blocks its API (adding/removing a toxic, disabling the proxy) until every link of the
       // proxy drains, and a SIGSTOPped client never drains: a toxiproxy fault and a SIGSTOP never overlap
       const apart = () => (c.net && c.fault !== "nats-down" ? tl.clear(at - 2 * S, at + len + 5 * S, "sigstop") : c.sigstop ? tl.clear(at - 2 * S, at + len + 20 * S, "toxi") : true);
-      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart())) at += 5 * S;
+      // a fault B2 hangs a reply on (the reply dm goes out up to 40s ahead): the replying stub must live through it
+      const replyClear = () => !B2_REPLY_FAULTS.has(c.fault) || tl.clear(at - 45 * S, at + len, "restart");
+      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && clearOfBursts(c, at, len))) at += 5 * S;
       if (at + len >= chaosTo) continue;
       lane.push({ ...c, at, len });
       tl.add(`lane-${c.fault}-${at}`, at, at + len, c.net ? ["lane", "fault"] : ["lane"]);
@@ -575,9 +589,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     // B2: a reply in flight while NO mailbox runs — a dm whose answer comes 8s after it lands (it lands 0.5-4s after
     // it starts), so the reply goes out 2.5-6s after the kill; nothing else may run a paw verb (whose ensure()
     // revives the mailbox, ~1.5s after it starts) until the forced dm at +9s
+    // lane "b2", its own: in the b1 lane it queued behind 4 dms slowed by the faults around it and started 25-60s late
     for (const f of steps.filter((s) => s.fault?.fault === "mailbox-kill")) {
       const n = nonce();
-      step({ at: f.at - 6 * S, kind: "cli", lane: "b1", behaviour: "B2", argv: ["dm", "s1", `${n} echo after 8`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true });
+      step({ at: f.at - 6 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo after 8`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true });
       quiet.push({ from: f.at - 1 * S, until: f.at + 9 * S });
       keeper.pauses.push({ from: f.at - 5 * S, until: f.at + 10 * S });
     }
@@ -588,7 +603,13 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   if (status.B2 === "run") {
     for (const f of host.filter((h) => h.fault === "nats-down" && h.behaviour === "B1")) {
       const n = nonce();
-      step({ at: f.at - 40 * S, kind: "cli", lane: "b1", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
+      step({ at: f.at - 40 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
+    }
+    // a reply sent while the mailbox is SIGSTOPped (8s into the stop): the liveness had no stimulus of its own and rode
+    // on whatever dm happened to answer then — none did in a 30s window behind 54-60s dms (round 2's srand)
+    for (const f of steps.filter((s) => s.fault?.fault === "mailbox-stop" && !s.fault.end)) {
+      const n = nonce();
+      step({ at: f.at - 40 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + 8 * S}`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, stopReply: true });
     }
     for (let t = chaosFrom + 10 * S; t < chaosTo + 60 * S; t += 20 * S) {
       step({ at: t, kind: "cli", lane: "probe", behaviour: "B2", argv: ["inbox", "--space", "beta", "--json"], intent: "read", pair: `p${t}`, pairIdx: 0 });
@@ -616,7 +637,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     status.B6 = "run";
     const burstSize = small ? 6 : R.int(8, 12);
     for (let t = chaosFrom + 90 * S, b = 0; t < chaosTo - 30 * S; t += 3 * M, b++) {
-      if (restarts.some((r) => t > r.at - 40 * S && t < r.at + r.len)) continue;
+      if (restarts.some((r) => t > r.at - 40 * S && t < r.at + r.len + B5_TAIL)) continue;
       const cmds = [
         { argv: ["dm", "s7", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "s7"], action: { intent: "wake", space: "beta", agent: "s7" } },
         { argv: ["start", "--space", "beta"], intent: "start", action: { intent: "start", space: "beta", agent: "*" }, killAfterMs: 2 * S },
@@ -636,14 +657,28 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       for (const c of cmds) step({ at: t, kind: "cli", lane: "burst", behaviour: "B6", burst: b, timeoutMs: 4 * M, ...c });
       step({ at: t + 4 * M - 10 * S, kind: "cli", lane: "b6", behaviour: "B6", argv: ["stop", "s7", "--space", "beta"], intent: "stop", target: ["beta", "s7"], action: { intent: "stop", space: "beta", agent: "s7" }, burst: b, cleanup: true });
     }
-    // one explicit single-agent restart, so the oracle proves it can see an operator restart at all
+    // one explicit single-agent restart, so the oracle proves it can see an operator restart at all — of twin: s2 is
+    // B10's recurring cron agent (round 2's `restart s2` at 815s killed the first post-pause fire it held) and B5
+    // probes s1-s6; twin is B1's dm target and B9's, done by then
     {
       let t = chaosFrom + R.int(60, 120) * S;
-      while (t < chaosTo && (restarts.some((r) => t > r.at - 60 * S && t < r.at + r.len) || !tl.clear(t, t + 60 * S, "restart"))) t += 15 * S;
-      if (t < chaosTo) step({ at: t, kind: "cli", lane: "b6", behaviour: "B6", argv: ["restart", "s2", "--space", "beta"], intent: "restart", target: ["beta", "s2"], action: { intent: "restart", space: "beta", agent: "s2" }, timeoutMs: 4 * M });
+      while (t < chaosTo && (restarts.some((r) => t > r.at - 60 * S && t < r.at + r.len + B5_TAIL) || !tl.clear(t, t + 60 * S, "restart"))) t += 15 * S;
+      if (t < chaosTo) step({ at: t, kind: "cli", lane: "b6", behaviour: "B6", argv: ["restart", "twin", "--space", "beta"], intent: "restart", target: ["beta", "twin"], action: { intent: "restart", space: "beta", agent: "twin" }, timeoutMs: 4 * M });
     }
-    // long turns: some stubs stay busy 2-5 min while DMs arrive
-    for (const a of ["s2", "s6"]) step({ at: chaosFrom + R.int(30, 200) * S, kind: "cli", lane: "b1", behaviour: "B6", argv: ["dm", a, `busy ${R.int(120, 300)}`, "--space", "beta"], intent: "dm-busy", target: ["beta", a] });
+    // long turns: some stubs stay busy 2-5 min while DMs arrive. Never B10's cron agents (s2 recurring, s3 one-shot: a
+    // busy stub holds the fires until its turn ends), never across a B5 restart's probes (a busy stub holds the RECALL:
+    // round 2's srand s2, busy 686-955s, sat on r1's probe), never across one of its own B4 wake rounds
+    {
+      const probeWindows = restarts.map((r) => [r.at - 45 * S, r.at + (r.variant === "transient" ? 150 : 290) * S + 15 * S]);
+      const roundsOf = (a) => (setup.wakeRounds ?? []).filter((rd) => rd.agent === a).map((rd) => [rd.at - 10 * S, rd.at + 180 * S]);
+      for (const a of ["s6", "s5"]) {
+        const len = R.int(120, 300) * S;
+        const busyAt = (t) => [...probeWindows, ...roundsOf(a)].every(([from, to]) => t + len + 5 * S < from || t > to);
+        let t = chaosFrom + R.int(30, 200) * S;
+        while (t + len < chaosTo && !busyAt(t)) t += 15 * S;
+        if (t + len < chaosTo) step({ at: t, kind: "cli", lane: "b1", behaviour: "B6", argv: ["dm", a, `busy ${Math.round(len / S)}`, "--space", "beta"], intent: "dm-busy", target: ["beta", a] });
+      }
+    }
   } else if (!want("B6")) notRun("B6", "filtered out");
 
   for (const b of Object.keys(BEHAVIOURS)) status[b] ??= want(b) ? "run" : "not run: filtered out";

@@ -35,13 +35,17 @@ function spaceOf(argv, env) {
 const mem = eventWriter("mem.jsonl", "mem");
 const memEvents = () => Object.fromEntries(readFileSync("/sys/fs/cgroup/memory.events", "utf8").trim().split("\n").map((l) => l.split(" ")).map(([k, v]) => [k, Number(v)]));
 const memCurrent = () => Number(readFileSync("/sys/fs/cgroup/memory.current", "utf8").trim());
+/** When each space's mailbox was last in the process table (a planned kill that finds none asks what ended it). */
+const mailboxSeenAt = new Map();
 let sampling = true;
 (async () => {
   let n = 0;
   let lastOom;
   while (sampling) {
     try {
-      ps("ps.sample", { procs: sample().procs });
+      const procs = sample().procs;
+      ps("ps.sample", { procs });
+      for (const p of procs) if (p.role === "mailbox" && p.space) mailboxSeenAt.set(p.space, Date.now());
     } catch (e) {
       ps("ps.error", { error: e.message });
     }
@@ -127,6 +131,7 @@ function cli(step) {
 
 // ── signals / network ───────────────────────────────────────────────────────────────────────────────────
 const stoppedBy = new Map(); // fault id → the pids its SIGSTOP froze: SIGCONT resumes exactly those
+const lastMailboxKill = new Map(); // space → the last planned mailbox SIGKILL that hit one: { fid, at }
 const stoppedAtOf = new Map(); // fault id → when its SIGSTOP landed
 function signal(step) {
   const { pids, all } = findTarget(step.target);
@@ -157,6 +162,23 @@ function signal(step) {
       return;
     }
   }
+  // A planned mailbox KILL that finds no mailbox: something already ended it and nothing has revived it since — the
+  // lane's previous kill (no paw verb ran to restart it: round 2's s123, killed at 905s and still gone at 975s while the
+  // burst restarts held the lock), or a restart/stop of its space. The space is in the state the fault wanted; said as
+  // such, with what ended it, instead of failing the run. An end nothing explains stays a harness error.
+  if (!done.length && step.sig === "SIGKILL" && step.target.proc === "mailbox" && step.fault?.fid) {
+    const seen = mailboxSeenAt.get(step.target.space) ?? 0;
+    const prior = lastMailboxKill.get(step.target.space);
+    const run = fleetRuns.find((r) => r.space === step.target.space && (r.end === undefined || r.end >= seen));
+    const endedBy = prior && prior.at >= seen - 3000 ? prior.fid : run?.cid;
+    if (endedBy) {
+      wl("fault.target-gone", { fid: step.fault.fid, target: step.target, endedBy, mailboxSeenAt: seen });
+      fl("fault.begin", { fid: step.fault.fid, fault: step.fault.fault, target: step.fault.target, params: { sig: step.sig, pids: [], gone: true, endedBy }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
+      if (step.action) wl("action.end", { aid: step.id, ...step.action, step: step.id });
+      return;
+    }
+  }
+  if (done.length && step.sig === "SIGKILL" && step.target.proc === "mailbox" && step.fault?.fid) lastMailboxKill.set(step.target.space, { fid: step.fault.fid, at: Date.now() });
   // a planned signal that hit nothing is a fault that never happened: the run's premise broke (proc.mjs role() no
   // longer recognises the process, or it wasn't there) — a harness error, never a silently "applied" fault
   if (!done.length) fl("fault.error", { fid: step.fault?.fid ?? step.id, error: `${step.sig} to ${JSON.stringify(step.target)} matched no process (proc.mjs role() blind, or the target wasn't running)` });

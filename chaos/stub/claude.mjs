@@ -485,13 +485,29 @@ async function handleBlock(text, via) {
   return items.length;
 }
 
-async function reply(to, text, nonce) {
+/** A reply. `retryMs`: keep trying a refused send for that long, as an agent does with a "Couldn't DM" (B2's replies
+ *  timed to land while the broker is down: cotal_dm gives up on "timeout publishing" after one try, and the stub used
+ *  to stop there, so no reply ever crossed an outage). One stub.send, after the last try: `calledAt` is the FIRST
+ *  attempt's time (when the reply was sent), `attempts` how many it took. */
+async function reply(to, text, nonce, { retryMs = 0 } = {}) {
   if (knobs.deaf) return;
   const calledAt = Date.now();
-  const r = await callTool("cotal_dm", { to, text });
-  emit("stub.send", { space: SPACE, name: NAME, pid: process.pid, session, boot, to, text, nonce, ok: !r.error, calledAt, result: r.text.slice(0, 300) });
-  assistantSay(text);
+  let attempts = 0;
+  for (;;) {
+    attempts++;
+    const r = await callTool("cotal_dm", { to, text });
+    const left = calledAt + retryMs - Date.now();
+    if (!r.error || left <= 0 || shuttingDown) {
+      emit("stub.send", { space: SPACE, name: NAME, pid: process.pid, session, boot, to, text, nonce, ok: !r.error, calledAt, attempts, result: r.text.slice(0, 300) });
+      assistantSay(text);
+      return;
+    }
+    log(`reply to ${to} refused (try ${attempts}): ${r.text.slice(0, 200)} — trying again`);
+    await new Promise((res) => setTimeout(res, Math.min(left, 2000 * attempts)));
+  }
 }
+/** How long a planned late/timed reply keeps trying (an outage in the plan is at most 75s). */
+const REPLY_RETRY_MS = 120_000;
 
 async function act(it, nonce, before) {
   const t = it.text.trim();
@@ -505,13 +521,13 @@ async function act(it, nonce, before) {
   if ((m = /\becho after (\d+)\b/.exec(t)) && nonce) {
     // a reply that lands later, outside this turn (B2: a reply in flight while the mailbox is dead)
     const to = it.from;
-    setTimeout(() => void reply(to, to === "you" || to === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce).catch((e) => log(`late reply: ${e.message}`)), Number(m[1]) * 1000);
+    setTimeout(() => void reply(to, to === "you" || to === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce, { retryMs: REPLY_RETRY_MS }).catch((e) => log(`late reply: ${e.message}`)), Number(m[1]) * 1000);
     return;
   }
   if ((m = /\becho at \+(\d+)\b/.exec(t)) && nonce && t0() !== undefined) {
     // a reply sent at a planned moment of the run (ms from T0): B2's reply that goes out while the broker is down
     const to = it.from;
-    setTimeout(() => void reply(to, to === "you" || to === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce).catch((e) => log(`timed reply: ${e.message}`)), Math.max(0, t0() + Number(m[1]) - Date.now()));
+    setTimeout(() => void reply(to, to === "you" || to === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce, { retryMs: REPLY_RETRY_MS }).catch((e) => log(`timed reply: ${e.message}`)), Math.max(0, t0() + Number(m[1]) - Date.now()));
     return;
   }
   if (/\becho\b/.test(t) && nonce) return reply(it.from, it.from === "you" || it.from === "human" ? `re:${nonce}` : `ACK ${nonce}`, nonce);
