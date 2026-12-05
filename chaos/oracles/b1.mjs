@@ -6,7 +6,7 @@ import { refusalReason, unknownNameRefusal } from "./vocab.mjs";
 
 // B1's own stimulus: the dm stream (+ forced dms in each fault window) and the B6 bursts' dms. The B5 bounce
 // dms and B7's dms to c1 are judged by B5 / B7, against their own guarantees.
-const LANES = new Set(["b1", "b1cut", "burst"]);
+const LANES = new Set(["b1", "b1f", "b1cut", "burst"]);
 const CLASSES = ["nats-down", "reset-bursts", "proxy-disable", "toxic-latency", "mailbox-kill"];
 
 export function b1(ix) {

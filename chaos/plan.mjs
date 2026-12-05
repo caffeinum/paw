@@ -372,9 +372,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   const MAILBOX_FAULTS = new Set(["mailbox-kill", "mailbox-stop"]);
   // A proxy-disable's forced dm waits the outage out (120s): a burst there queues two restarts, a cold start and a chat on
   // the lifecycle lock while the manager still redials, and the dm spends its budget behind them ("space beta is busy",
-  // 123/4242 round 3b). It starts 30s+ after a burst and the next comes 90s+ after it ends (the redial cap + a margin).
+  // 123/4242 round 3b). It starts 50s+ after a burst (a burst 30s before met a nats-down and held the lock 100s, 123
+  // round 3 final) and the next comes 80s+ after it ends (the redial cap + a margin; bursts come every 180s).
   const clearOfBursts = (c, at, len) =>
-    MAILBOX_FAULTS.has(c.fault) ? !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S) : c.fault !== "proxy-disable" || !burstTimes.some((b) => b > at - 30 * S && b < at + len + 90 * S);
+    MAILBOX_FAULTS.has(c.fault) ? !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S) : c.fault !== "proxy-disable" || !burstTimes.some((b) => b > at - 50 * S && b < at + len + 80 * S);
   const laneFrom = chaosFrom + 15 * S;
   // first fit: each fault takes the earliest slot clear of exclusive windows and of the other lane faults
   // (a gap between them), so one long fault can't push every later class off the end of the window
@@ -629,7 +630,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const waitFor = extra.waitFor ?? (r >= 0.15 && r < 0.25 ? 25 : undefined);
       const body = `${seq++}:${n} echo`;
       const addr = R.f() < 0.5 ? [a, "--space", "beta"] : [`${a}#beta`];
-      step({ at, kind: "cli", lane: "b1", behaviour: "B1", argv: ["dm", ...addr, viaStdin ? "-" : body, ...(waitFor ? ["--wait-for", String(waitFor)] : [])], stdin: viaStdin ? body : undefined, nonce: n, intent: "dm", target: ["beta", a], waitFor, timeoutMs: 5 * M, ...extra.tag });
+      // a forced dm has a lane of its own: in "b1" (4 at a time) it queued 51-61s behind dms the outage was failing and
+      // started after the fault it was forced into had ended (123 round 3 final)
+      step({ at, kind: "cli", lane: extra.tag?.forced ? "b1f" : "b1", behaviour: "B1", argv: ["dm", ...addr, viaStdin ? "-" : body, ...(waitFor ? ["--wait-for", String(waitFor)] : [])], stdin: viaStdin ? body : undefined, nonce: n, intent: "dm", target: ["beta", a], waitFor, timeoutMs: 5 * M, ...extra.tag });
     };
     for (let t = chaosFrom + R.exp(3 * S); t < chaosTo; t += R.exp(3 * S)) if (!restarts.some((r) => t > r.at - 40 * S && t < r.at + r.len)) dm(Math.round(t));
     for (let t = chaosFrom + 30 * S; t < chaosTo; t += 2 * M) {
