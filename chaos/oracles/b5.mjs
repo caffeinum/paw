@@ -26,7 +26,10 @@ export function b5(ix) {
     const after = c.end;
     const mgrBefore = managerTrees(sampleAt(ix, c.start - 1)?.procs ?? [], "beta").map((p) => `${p.pid}:${p.start}`);
     const mgrAfter = managerTrees(sampleAt(ix, Math.min(after + BOUND, ix.endAt))?.procs ?? [], "beta").map((p) => `${p.pid}:${p.start}`);
-    if (mgrBefore.length && mgrAfter.length && !mgrAfter.some((m) => mgrBefore.includes(m))) lv.managerPidChanged = true;
+    // A recovery after a failed restart that left NO manager (its stderr says `manager: DOWN`) replaces nothing: ∅ → a
+    // new manager is the revival. A primary restart always had one to replace.
+    const fromNone = !!restartName && c.recoverOf !== undefined && c.recoverOf !== null && !mgrBefore.length;
+    if ((mgrBefore.length || fromNone) && mgrAfter.length && !mgrAfter.some((m) => mgrBefore.includes(m))) lv.managerPidChanged = true;
     else v.push({ rule: "1-manager-same", msg: `${label}: beta's manager ${mgrBefore.join(",") || "∅"} → ${mgrAfter.join(",") || "∅"} — the restart did not replace it`, refs: [ref(c)] });
     // live set from `paw status --json` (the after-probe for this restart) and the observer's roster
     const st = ix.clis.find((s) => s.argv[0] === "status" && s.restart === restartName && s.phase === "after" && s.exit === 0 && s.start >= after - 5_000);
