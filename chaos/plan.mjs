@@ -393,7 +393,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       // ran inside the proxy-disable before, "space beta is busy", and B2 was vacuous)
       // nor over a B4 failing variant's cleanup stop + recovery dm (4242 round 3b: a proxy-disable at 1115s failed
       // never-join's cleanup stop, the recovery waited out its budget behind the lock, and s3 stayed down)
-      const recClear = () => !c.net || (tl.clear(at - 5 * S, at + len + 30 * S, "b4rec") && tl.clear(at, at + len, "settle"));
+      // and every lane fault keeps off B10's aftermath: a mailbox kill at 905s met the same held lock — B2's dead-mailbox
+      // reply and B1's mailbox-kill dms all said "busy" (123/4242 round 3c)
+      const recClear = () => tl.clear(at - 10 * S, at + len, "settle") && (!c.net || tl.clear(at - 5 * S, at + len + 30 * S, "b4rec"));
       const leadClear = () => c.fault !== "nats-down" || (tl.clear(at - 45 * S, at, "net") && tl.clear(at - 45 * S, at, "lane"));
       while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && leadClear() && recClear() && clearOfBursts(c, at, len))) at += 5 * S;
       if (at + len >= chaosTo) continue;
