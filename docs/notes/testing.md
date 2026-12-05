@@ -298,6 +298,51 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     read as not "from cron"; stub replies went to a name nobody has — `fromVerified` now), and the driver began
     the keeper pause only after the 30s gap (634s, 146s long → B10 vacuous); it now starts on time or right
     after a tick running across it, and lasts its planned length. The B8/B10 mutants are still untried.
+  - **First full ci runs, 2026-12-05** (`--profile ci --minutes 30`, seeds 123, 4242 and 1010885373, the three run
+    side by side on one OrbStack VM, 16 GB / 18 CPUs; paw-host sat AT its 3 GiB ci limit in every run
+    (`pawHostMemPeakMiB` 2971-3072, page cache included; 3196-5340 cgroup `memory.max` reclaim events, no OOM kill) —
+    reclaim pressure is a candidate cause for the untriaged reds below). NOT an all-PASS: the schedule
+    stays off. Round 1 (head 129ea43, the fixes above on main ed2e5f6): B6/B7/B9 PASS everywhere, everything else
+    red somewhere. Round 3 (head 8aa5293, re-judged with the B5 oracle fix 59dbebc): B4/B6/B7/B8/B9/B10 PASS on
+    123 and 4242, B5 PASS on 123/4242 after the re-judge; B1, B2, B3 still red; 1010885373 red on B1/B2/B4/B5/B6/B10.
+    Paw defects found and FIXED on this branch (one commit each):
+    - the re-sleep re-forwarded what the slept seat had read live (`sleepAgent` + `dmSeqsBetween`, sleep.md) —
+      every duplicate in round 1: B1 `2-not-once`, B2 `1-twice`, B4 `1-twice`, B10 `1-one-shot`;
+    - a `--wait-for` dm gave up at readyId's fixed 8s/20s, and a failed resolve (a spawn the manager didn't answer)
+      printed `failed to start agent "s7" (timeout)` with no "not sent" (messaging.md) — B1 `4-budget`, B1/B4 `no-reason`;
+    - `paw restart --full` died on a raw `timeout` from an 8s broker restart right after stopping the manager,
+      leaving no manager (`restartThroughMeshBlip`, lifecycle.md) — B5 `2-no-recovery` on every seed;
+    - the hang watch re-sent its mesh report under new ids after a try that had landed (`told.mesh.ids`, cli.md) —
+      B8 two reports;
+    - `restartMailbox` ran outside the lifecycle lock: two smart restarts left two mailboxes (lifecycle.md) — B2
+      `5-two-mailboxes`.
+    Harness fixes: the screen with `✕ not sent` is logged before the /retry it caused (B3 rule 2); B5 judges
+    revival on the last roster reading that saw the space (the B10 outage now falls inside r1's bound) and counts a
+    recovery from no manager as a replacement; a SIGSTOPped mailbox ended by a restart/stop of its space ends the
+    fault (`endedBy`) instead of failing the run.
+    STILL RED, not fixed (evidence in the PR):
+    - B1 `4-unknown-slow` (every seed, PAW DESIGN): a dm to a never-seen name queues on the lifecycle lock and the
+      mesh wait (`ensure()` with needManager) before it resolves the name, 17-25s. The fix is a gate that skips
+      ensure() for a bare name registered nowhere here (the roster decides) — not done, it changes `paw dm`'s gate.
+    - B1 `4-budget` residue (4242 round 2: 45s and 5s): the wake path (`ensureAgentSpawned`, the manager control
+      calls) is still outside dm's deadline — the open item above, B4's.
+    - B2 vacuous, QUARANTINED: liveness `repliesSentInBrokerOutageAndRead` is 0 on every seed. The stub's reply 4s
+      into the outage is refused by cotal 0.192's `cotal_dm` ("timeout publishing to …", ok:false, 10s) and the
+      stub never retries, so no reply is ever sent across the outage. Needs the stub to retry as an agent would
+      (and the rule to count the first attempt's time), or cotal's tool to wait out a broker restart.
+    - B3 `2-order` (123, 4242 round 3, sending side): a line chat had just marked `✕ not sent … (paw)` (0.5s after
+      a /retry, no retry of its own) arrived 14s later, after newer lines — chat's outbox resent a line it said
+      was not sent, out of order. Not traced further.
+    - B4 `1-exit0-lost` / `4-lost`, B1 `1-lost` (1010885373): a dm to a seat SIGKILLed 2s earlier exits 0 —
+      its presence still read live — and the message sits on the dead seat's subject; the stale-id forwarder
+      skips DMs whose recipient "was alive when it was sent". Not fixed.
+    - B8 `1-inbox-reports` 0 (1010885373 round 1 only): the report went out while "you"'s presence was still
+      re-establishing after the B10 outage; the keeper tells only humans on the roster.
+    - 1010885373 round 3: B6 `4-stopped-stub-replaced`, B10 `2-not-resumed`, B5 `1-no-answer` (one RECALL) —
+      untriaged. 4242 round 2: one r1 restart took 203s (all 14 live at 52s, the CLI exited only when the B10
+      outage cut its connection) — untriaged, not seen again in round 3.
+    - Harness: s123 round 3 failed as a harness error on a planned mailbox SIGKILL that found no mailbox (a
+      restart had it down); the same `endedBy` treatment for a kill is not built.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
