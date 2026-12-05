@@ -64,6 +64,7 @@ import { STAMP_ENV } from "./log-stamp.ts";
 import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
 import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
 import { reasonOf } from "./ux.ts";
+import { retryUntil } from "./dm-wait.ts";
 import { logOffset } from "./manager-log.ts";
 import { HANG_STALE_MS, hangFact, hangRestartCommand, readHangState, type HangState } from "./hang-state.ts";
 
@@ -2404,14 +2405,37 @@ async function migrateBeforeFreshStart(space: string): Promise<void> {
  * mailbox beacon. Fails loud if paw doesn't OWN the running manager — paw can only restart a daemon
  * it started (`paw down` won't help either; the operator must stop a foreign manager themselves).
  */
+/** How long `paw restart` waits out a mesh that drops under it (a broker restart, a flapping link). */
+export const RESTART_MESH_WAIT_MS = 90_000;
+
+/**
+ * Run one step of a restart, waiting out a TRANSIENT mesh failure (a broker restart, a link that drops or
+ * stalls) for up to {@link RESTART_MESH_WAIT_MS}, then a MeshUnreachableError naming the space and the step.
+ * Auth, a refusal or anything unrecognised throws at once. Before this, a `paw restart --full` that met an
+ * 8s broker restart right after stopping the manager died on the issued-store read's raw `timeout` and left
+ * the space with no manager (chaos B5, every seed, 2026-12-05).
+ */
+export async function restartThroughMeshBlip<T>(space: string, server: string, what: string, fn: () => Promise<T>, waitMs = RESTART_MESH_WAIT_MS): Promise<T> {
+  return retryUntil(fn, {
+    deadline: Date.now() + waitMs,
+    retryable: (e) => e instanceof MeshUnreachableError || classifyEndpointError(e) === "transient",
+    onWait: () => console.error(`paw: the mesh of space ${space} (${server}) dropped ${what} — waiting up to ${Math.round(waitMs / 1000)}s for it to come back…`),
+    expired: (e) =>
+      new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) did not come back within ${Math.round(waitMs / 1000)}s ${what} (${reasonOf(e.message)})`, { reason: reasonOf(e.message), cause: e }),
+  });
+}
+
 export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void }): Promise<void> {
   const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
   assertPluginLaunchable(`restarting ${space}'s manager`, claudeSeatPersonas([pawDir(space)])); // every claude it revives would refuse — the old manager keeps serving
+  const throughBlip = <T>(what: string, fn: () => Promise<T>) => restartThroughMeshBlip(space, server, what, fn);
   await withLock(space, async () => {
-    await ensureMeshFor(space, server);
-    if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first
+    await throughBlip("before stopping anything", async () => {
+      await ensureMeshFor(space, server);
+      if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first
+    });
     // OWNERSHIP BY SIGNATURE: paw owns the manager iff a `cotald supervise` for this space is running
     // (only paw starts one). No running manager isn't an error — `paw restart` with nothing up should
     // just START one (ensureManagerUp below does), not fail loud. This replaces the old dead-pid-marker
@@ -2426,7 +2450,7 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     if (wasRunning) {
       // A new manager would die on issued stores from before bounded retention: refuse while the old one still serves.
       // With none running, the personas move first and ensureManagerUp's fresh start refuses after them.
-      await assertIssuedStoresRetained(space, server);
+      await throughBlip("before stopping anything", () => assertIssuedStoresRetained(space, server));
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
       await stopOwnedManager(space, opts.onDespawnTargets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
@@ -2444,8 +2468,10 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     let managerError: unknown;
     try {
       await stopHub(space);
-      await ensureHub(space);
-      await ensureManagerUp(space, server);
+      await throughBlip("with the old manager already stopped", async () => {
+        await ensureHub(space);
+        await ensureManagerUp(space, server);
+      });
     } catch (e) {
       managerError = e;
     }

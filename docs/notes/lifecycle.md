@@ -87,7 +87,12 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   ensureMesh → (if `managerProcs(space)` non-empty) stop the manager by signature + **`reapRuntimeUi` the
   OLD runtime's leftover windows/tabs** → ensureManagerUp → **kill + re-spawn the beacon** (`stopMailbox`
   by signature → ensureMailbox, even when the manager start failed — see
-  [explainManagerFailure](#explainmanagerfailure) for the retry + revive list). No running manager is NOT an error — it just starts one. The beacon
+  [explainManagerFailure](#explainmanagerfailure) for the retry + revive list). The mesh steps before the stop
+  (ensureMesh, the space's streams, the issued-store read) and the bring-up after it (hub + ensureManagerUp) each wait
+  out a TRANSIENT mesh failure for up to 90s (`restartThroughMeshBlip`: one `the mesh of space s dropped … waiting`
+  line, then `mesh unreachable — space s (server) did not come back within 90s <step> (<reason>)`); a refusal throws at
+  once. Chaos B5 (2026-12-05, every seed): `restart --full` met an 8s broker restart right after stopping the manager,
+  the second issued-store read threw a raw `timeout`, and the restart exited 1 with no manager. No running manager is NOT an error — it just starts one. The beacon
   refresh is load-bearing:
   the mailbox is a LONG-LIVED daemon ensure() only ADOPTS, so a STALE beacon (old paw code / old
   @cotal-ai in its memory) keeps holding "you" under a mismatched id — e.g. a server-minted nkey rather
