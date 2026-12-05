@@ -108,6 +108,22 @@ try {
   await sleep(3000);
   ok("…delivered exactly once", copies("DM-1") === 1, `${copies("DM-1")} copies`);
 
+  // ── 3b. chaos round 2, B4 `1-exit0-lost`: a seat SIGKILLed a moment ago still reads `idle` ─────────
+  {
+    const child = spawn(process.execPath, [join(REPO, "scripts", "fixtures", "mesh-seat.mjs"), space, pawServer(space), "crashy"], { cwd: REPO, stdio: ["ignore", "pipe", "inherit"] });
+    let said = "";
+    child.stdout!.on("data", (d) => (said += d));
+    ok("a seat in its own process comes up", await until(() => said.startsWith("up "), 20_000), said.trim());
+    await sleep(2500); // the mailbox's ledger learns it
+    child.kill("SIGKILL");
+    await new Promise((r) => child.once("exit", r));
+    await sleep(1500); // its last heartbeat is now overdue, its record not yet aged out (6s TTL)
+    const rc = await pawDm("crashy", "DM-K to a seat that just died", "--wait-for", "12");
+    ok("a dm to a seat killed a moment ago does NOT exit 0 to the dead id", rc.code !== 0, `exit ${rc.code} in ${rc.ms}ms: ${rc.err.trim()}`);
+    ok("…it waited for the stale record to be aged out, and said so", /"crashy" read idle but its last heartbeat was \d+s ago and cotal has aged it out — not sending to that copy/.test(rc.err), rc.err.trim());
+    ok("…then waited for the agent within the budget and said nothing was sent", /"crashy" stayed offline/.test(rc.err), rc.err.trim());
+  }
+
   // ── 4. stays down → fails loud after the budget ────────────────────────────────────────────────
   await evals.stop();
   await sleep(7000);
@@ -121,6 +137,23 @@ try {
   const r3 = await pawDm("nobody-ever-xyz", "hello?");
   ok("dm to an unknown name fails", r3.code !== 0 && /no agent "nobody-ever-xyz" present or known/.test(r3.err), r3.err.trim());
   ok("…without waiting", !/waiting for/.test(r3.err) && r3.ms < 8000, `${r3.ms}ms`);
+  {
+    // 5b. chaos round 2, B1 `4-unknown-slow`: the gate queued every dm on the lifecycle lock before looking the name
+    // up — 18-25s behind a burst of restarts holding it. A never-seen name is answered from the roster first.
+    const holder = spawn("sleep", ["120"], { stdio: "ignore" });
+    const lock = join(pawHomeDir(), "spaces", space, "lifecycle.lock");
+    try {
+      writeFileSync(lock, String(holder.pid));
+      const r = await pawDm("ghost-never-seen", "hello?", "--wait-for", "20");
+      ok("5b. a dm to a never-seen name answers at once even while another command holds the lifecycle lock", r.code !== 0 && r.ms < 5000, `exit ${r.code} in ${r.ms}ms`);
+      ok("5b. …saying no agent and that nothing was sent, never \"busy\"", /no agent "ghost-never-seen" present or known/.test(r.err) && /the DM to "ghost-never-seen" was NOT sent/.test(r.err) && !/busy/.test(r.err), r.err.trim());
+      const k = await pawDm("evals", "DM-5b to a KNOWN name behind the lock", "--wait-for", "3");
+      ok("5b. …a KNOWN name still takes today's path (it waits on the lock)", k.code !== 0 && /busy/.test(k.err), `exit ${k.code}: ${k.err.trim()}`);
+    } finally {
+      rmSync(lock, { force: true });
+      holder.kill("SIGKILL");
+    }
+  }
 
   // ── 8. one deadline owns the dm: the lock queue and the manager wait end at the budget ─────────
   evals = await seat("evals");

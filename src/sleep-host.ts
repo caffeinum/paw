@@ -24,7 +24,7 @@
  * own persisted nkey. It stands in ONLY for an agent this machine hosts: a record whose manager instance
  * is not this machine's, or whose persona is not here, is dropped loudly and never stood in for.
  */
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { CotalEndpoint, DEV_OWNER, parsePrincipalKey, unicastRecvFilter, unicastSubject } from "@cotal-ai/core";
 import { jetstream } from "@nats-io/jetstream";
@@ -36,6 +36,7 @@ import { RENEW_BEFORE_SEC, watchConsumerName } from "./remote-creds.ts";
 import { dmLastSeqOn, openForward, openWatch, readFiltered, standInEndpointAuth, standInPrincipal, type Held } from "./sleep-dial.ts";
 import {
   MAX_WAKE_FAILURES,
+  addForwarded,
   clearSleep,
   clearWaking,
   failWake,
@@ -48,7 +49,6 @@ import {
   scanRecords,
   sleepLog,
   standInActor,
-  writeWakingRecord,
   type SleepRecord,
 } from "./sleep-state.ts";
 import { isRemoteSpace, pawServer } from "./server.ts";
@@ -156,6 +156,56 @@ export function effectiveCursor(cursorSeq: number, lastSeq: number): number {
 export function toForward<T extends { seq: number }>(backlog: T[], forwarded: number[] | undefined): T[] {
   const done = new Set(forwarded ?? []);
   return backlog.filter((m) => !done.has(m.seq));
+}
+
+/** The note a re-published DM leads with. */
+export function sleepNote(sentAt: number, now: number): string {
+  return `[sent ${Math.max(1, Math.round((now - sentAt) / 60_000))}m ago, while you were asleep]`;
+}
+const SLEEP_NOTE = /^\[sent \d+m ago, while you were asleep\]$/;
+
+/** A re-publish's id: the same original handed to the same seat is the same message, so a retried or doubled forward
+ *  is one copy (the broker dedups on msgID). Shaped like a UUID, as every other paw-owned id. */
+export function sleepForwardId(origId: string, to: string): string {
+  const h = createHash("sha256").update(`paw-sleep-forward\0${origId}\0${to}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+type BacklogDm = { subject: string; seq: number; data: Record<string, unknown> };
+
+/**
+ * Pure: what one forward hands the woken seat — ONE copy per original message. A backlog can hold a DM and the copy an
+ * earlier wake re-published to a seat that never got to read it (it sits on that dead seat's subject, which the next
+ * sleep's backlog reads): both are the same message. A re-publish is unwrapped — its own note dropped, so notes never
+ * stack — and goes only when its original isn't going too. `all` is the whole backlog (forwarded seqs included, to
+ * recognise a re-publish's original); `pending` the part not yet handed over.
+ */
+export function planSleepForward(all: BacklogDm[], pending: BacklogDm[]): { send: Array<BacklogDm & { origId: string; parts: unknown[] }>; skip: number[] } {
+  const ids = new Map<string, BacklogDm>();
+  for (const m of all) if (typeof m.data.id === "string") ids.set(m.data.id, m);
+  const partsOf = (m: BacklogDm): unknown[] => (Array.isArray(m.data.parts) ? m.data.parts : []);
+  const isRepublish = (m: BacklogDm) => SLEEP_NOTE.test(String((partsOf(m)[0] as { text?: unknown } | undefined)?.text ?? ""));
+  /** The original a re-publish was made from, when it is in this backlog (its id is derived from the original's). */
+  const originalOf = (m: BacklogDm): BacklogDm | undefined => {
+    if (!isRepublish(m) || typeof m.data.id !== "string" || typeof m.data.to !== "string") return undefined;
+    for (const o of all) if (typeof o.data.id === "string" && sleepForwardId(o.data.id, m.data.to) === m.data.id) return o;
+    return undefined;
+  };
+  const going = new Set(pending.filter((m) => !isRepublish(m)).map((m) => m.data.id).filter((id): id is string => typeof id === "string"));
+  const sent = new Set<string>();
+  const send: Array<BacklogDm & { origId: string; parts: unknown[] }> = [];
+  const skip: number[] = [];
+  for (const m of pending) {
+    const orig = originalOf(m);
+    const origId = orig && typeof orig.data.id === "string" ? orig.data.id : typeof m.data.id === "string" ? m.data.id : `seq-${m.seq}`;
+    if ((isRepublish(m) && orig && going.has(origId)) || sent.has(origId)) {
+      skip.push(m.seq); // its original goes in this pass
+      continue;
+    }
+    sent.add(origId);
+    send.push({ ...m, origId, parts: isRepublish(m) ? partsOf(m).slice(1) : partsOf(m) });
+  }
+  return { send, skip };
 }
 
 /** Pure: the DM subjects a forward publishes on — the woken seat, from each backlog sender. */
@@ -329,33 +379,41 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     markYielded(space, name, true); // the spawner (`paw start`/`chat`/`dm`) waits for exactly this
   };
 
-  /** Re-publish the not-yet-forwarded backlog to the woken agent, each DM under its original sender. */
+  /** Re-publish the not-yet-forwarded backlog to the woken agent, each DM under its original sender, ONE copy per
+   *  original (planSleepForward). Every handed-over seq — and the re-publish's own — is recorded right after its
+   *  publish, on whichever record holds the backlog by then (addForwarded): a re-sleep may fold the `.waking` away
+   *  mid-forward, and a re-publish on this seat's subject must never come back as backlog of its own. */
   const forward = async (name: string, newId: string): Promise<number> => {
     const target = parsePrincipalKey(newId);
     if (!target) throw new Error(`woken "${name}" has no valid principal (${newId})`);
-    let rec = readWakingRecord(space, name)!;
+    const rec = readWakingRecord(space, name);
+    if (!rec) throw new Error(`"${name}" has no .waking record to forward from — it was slept again (or its records were removed) while it woke; its backlog stays on the sleep record, nothing was forwarded`);
     // The watch may be gone (lowered); a forward then reads through a fresh one of its own.
     const own = watches.get(name) ? undefined : await openWatch(space, server, name, filtersOf(rec), "host");
     try {
       const nc = own?.nc ?? watches.get(name)!.nc;
-      const backlog = toForward(await serial(name, () => readBacklog(nc, space, name, filtersOf(rec), rec.cursorSeq)), rec.forwarded);
-      if (!backlog.length) return 0;
-      const pub = await openForward(space, server, forwardSubjects(space, target, backlog.map((m) => m.subject)));
+      const all = await serial(name, () => readBacklog(nc, space, name, filtersOf(rec), rec.cursorSeq));
+      const { send, skip } = planSleepForward(all, toForward(all, rec.forwarded));
+      if (skip.length) addForwarded(space, name, skip);
+      if (!send.length) return 0;
+      const pub = await openForward(space, server, forwardSubjects(space, target, send.map((m) => m.subject)));
       try {
         const js = jetstream(pub);
         let n = 0;
-        for (const { subject, seq, data } of backlog) {
+        for (const { subject, seq, data, origId, parts } of send) {
           const snd = dmSender(subject);
+          const handed = [seq];
           if (snd) {
             const ts = typeof data.ts === "number" ? data.ts : Date.now();
-            const parts = Array.isArray(data.parts) ? data.parts : [];
-            const note = { kind: "text", text: `[sent ${Math.max(1, Math.round((Date.now() - ts) / 60_000))}m ago, while you were asleep]` };
-            const msg = { ...data, id: randomUUID(), to: newId, parts: [note, ...parts] };
-            await js.publish(unicastSubject(space, target.owner, target.actor, snd.owner, snd.actor), JSON.stringify(msg), { msgID: msg.id });
+            const msg = { ...data, id: sleepForwardId(origId, newId), to: newId, parts: [{ kind: "text", text: sleepNote(ts, Date.now()) }, ...parts] };
+            const ack = await js.publish(unicastSubject(space, target.owner, target.actor, snd.owner, snd.actor), JSON.stringify(msg), { msgID: msg.id });
+            handed.push(ack.seq);
             n++;
           }
-          rec = { ...rec, forwarded: [...(rec.forwarded ?? []), seq] };
-          writeWakingRecord(space, rec); // after EACH publish: a crash mid-forward never re-sends what went out
+          // After EACH publish: a crash mid-forward never re-sends what went out, and a re-sleep keeps the record.
+          const held = addForwarded(space, name, handed);
+          if (held !== "waking")
+            throw new Error(`the wake of "${name}" was overtaken mid-forward — ${held === "asleep" ? "it was slept again; what was handed over is recorded on its sleep record, the rest stays owed there" : "its sleep records are gone"} (${n} DM(s) went to ${newId})`);
         }
         return n;
       } finally {

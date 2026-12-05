@@ -13,6 +13,11 @@
  * peer can't ask another machine's mailbox to spawn anything), so chat never starts it — it only waits.
  * A held line is in memory: a quit prints it in full, like every other unsent line.
  *
+ * The same hold covers a THIS-machine target whose current incarnation went offline mid-chat (a restart's
+ * bounce, a stop) — {@link targetDown}. Lines drafted to its dead id landed on a subject nobody reads, the
+ * stale-id forwarder re-sent them in batches once the new incarnation joined, and lines typed after it joined
+ * went straight to the new id and overtook them (chaos round 2, B3 `2-order` on seeds 123 and 4242).
+ *
  * Pure (no mesh, no tty) — check:chat drives it.
  */
 import { LOADER, OFF, problemLine } from "./ux.ts";
@@ -31,8 +36,21 @@ export function awayOfflineNote(t: AwayTarget): string {
   return problemLine(OFF, "offline", "what you type sends when it's back", t.start ? `start it: ${t.start}` : `start it on ${t.where}`);
 }
 
-/** The line under the FIRST held message of an absence (later ones are counted in the footer). */
-export const heldLine = (name: string): string => `${LOADER} queued — sends when ${name} is back`;
+/** The line under the FIRST held message of an absence (later ones are counted in the footer). `start`: how to start
+ *  it when nothing else will (a stopped agent; a restart's revive brings it back by itself). */
+export const heldLine = (name: string, start?: string): string => `${LOADER} queued — sends when ${name} is back${start ? ` · start it: ${start}` : ""}`;
+
+/** cotal's presence TTL: a record that hasn't beaten for this long is past its liveness window. */
+export const PRESENCE_TTL_MS = 6_000;
+
+/** Is the sticky target's current incarnation unreachable right now? Its record went `offline` (a despawn — a
+ *  restart's bounce, a stop), or it stopped beating for a whole presence TTL on a view that is current (killed:
+ *  cotal ages it out on its next sweep). No record, or `asleep` (a DM is what wakes it), is not down. Pure. */
+export function targetDown(rec: { status: string; ts: number } | undefined, viewFresh: boolean, now: number): boolean {
+  if (!rec) return false;
+  if (rec.status === "offline") return true;
+  return rec.status !== "asleep" && viewFresh && now - rec.ts > PRESENCE_TTL_MS;
+}
 
 /** The footer cell while lines wait for it. */
 export const heldCell = (n: number, name: string): string => `${LOADER} ${n} waiting for ${name}`;

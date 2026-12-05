@@ -44,16 +44,20 @@ import {
   restartMailbox,
   restartManager,
   resolveRuntime,
+  RESTART_MESH_WAIT_MS,
   reviveListPath,
   spawnDetachedRestart,
   writeRuntimePreference,
 } from "../lifecycle.ts";
+import { readForeground } from "../foreground.ts";
+import { judgeManager } from "../manager-verdict.ts";
+import { seatNames } from "../seat-witness.ts";
 import { checkKitArgs, KIT_AGENT } from "../kit.ts";
 import { claudeProjectsRoot, kitSessionsRoot, personaTranscriptRoots, readResumeId, readSandbox, transcriptExists } from "../session.ts";
 import { pawServer } from "../server.ts";
 import { applySwap, readSwapPersona, SWAP_AGENTS, type SwapRequest } from "../swap.ts";
 import { assertManagerFeature, KIT_ARGS_FEATURE, KIT_DEFAULTS_FEATURE, runningManagerRoot } from "../manager-features.ts";
-import { planRestart, releaseManagerFingerprint, type RestartFacts } from "../manager-fingerprint.ts";
+import { planRestart, releaseManagerFingerprint, type RestartFacts, type RestartPlan } from "../manager-fingerprint.ts";
 import { heldMessage, restartHolders } from "../persona-cwd-gate.ts";
 import { daemonRoot, releaseIdOfRoot } from "../release.ts";
 import { resolveStopName } from "./stop.ts";
@@ -68,6 +72,7 @@ import {
   reviveAgents,
   revivalFailure,
   revivalPlan,
+  runningMailboxRoot,
   withReviveLock,
   type Skipped,
 } from "../revive.ts";
@@ -135,20 +140,20 @@ export function parseArgs(argv: string[], verb: string): RestartArgs {
 }
 
 /** The manager's seats RIGHT NOW — captured before a bounce so we can bring back exactly the ones that
- *  were running, not the whole registry. Empty if the manager's down: with no manager the ps control
- *  request gets "no responders", which just means "nobody to revive" — so `paw restart` from a cold
- *  state STARTS a manager rather than aborting here. */
-async function managedRows(space: string): Promise<PsRow[]> {
+ *  were running, not the whole registry. A ps that fails says WHY instead of an empty list: with no manager
+ *  the answer is "no manager answered" (nobody to revive, and `paw restart` from a cold state STARTS one),
+ *  but a manager that didn't answer is not "nobody was live" — the failed-restart message says unknown. */
+async function managedRows(space: string): Promise<{ rows: PsRow[] } | { error: string }> {
   try {
     return await withManagerControl(space, pawServer(space), async (ctl) => {
       const ps = await ctl.ps();
-      if (!ps.ok) return [];
+      if (!ps.ok) return { error: ps.error ?? "no reason given" };
       const rows = ((ps.data as PsRow[]) ?? []).filter((r) => typeof r?.name === "string" && r.name.length > 0);
       registerRunning(space, rows);
-      return rows;
+      return { rows };
     });
-  } catch {
-    return [];
+  } catch (e) {
+    return { error: (e as Error).message };
   }
 }
 
@@ -159,9 +164,9 @@ function registerRunning(space: string, rows: PsRow[]): void {
   for (const row of rows) if (psRowRunning(row)) registerLivePeer(space, row);
 }
 
-/** What {@link planRestart} needs, read off the live processes and the releases on disk. A fact that
- *  can't be read becomes its error, which the plan turns into a full restart naming it. */
-async function restartFacts(space: string, full: boolean, runtime: Runtime | undefined): Promise<RestartFacts> {
+/** What {@link planRestart} needs, read off the live processes and the releases on disk — inside the revive
+ *  lock. A fact that can't be read becomes its error, which the plan turns into a full restart naming it. */
+async function restartFacts(space: string, full: boolean, runtime: Runtime | undefined, managerPidsBefore: number[]): Promise<RestartFacts> {
   const managerPids = managerProcs(space);
   const attempt = (fn: () => string | undefined, none: string): string | { error: string } => {
     try {
@@ -175,7 +180,9 @@ async function restartFacts(space: string, full: boolean, runtime: Runtime | und
     runtime,
     pendingRevive: existsSync(reviveListPath(space)),
     managerPids,
+    managerPidsBefore,
     managerRoot: attempt(() => runningManagerRoot(space, managerPids), "no supervise process"),
+    mailboxRoot: attempt(() => runningMailboxRoot(space), "no mailbox running, or its code root can't be read"),
     runningRuntime: managerPids.length ? actualManagerRuntime(space, managerPids) : undefined,
     preferredRuntime: resolveRuntime(space),
     runningSeatCap: managerPids.length ? actualManagerSeatCap(space, managerPids) : undefined,
@@ -183,13 +190,7 @@ async function restartFacts(space: string, full: boolean, runtime: Runtime | und
     targetRoot: attempt(daemonRoot, "none"),
     releaseOf: (root) => releaseIdOfRoot(root),
     fingerprintOf: (root) => releaseManagerFingerprint(root).fingerprint,
-    managerAnswers: async () => {
-      try {
-        return await withManagerControl(space, pawServer(space), async (ctl) => (await ctl.ps()).ok);
-      } catch {
-        return false;
-      }
-    },
+    judgeManager: () => judgeManager(space, pawServer(space), { meshWaitMs: RESTART_MESH_WAIT_MS, say: (l) => console.error(l) }),
   };
 }
 
@@ -218,7 +219,11 @@ async function runtime(argv: string[]): Promise<void> {
   }
   assertRuntimeUsable(r); // refuse cmux-without-a-surface BEFORE writing the preference or bouncing the manager
   const before = actualManagerRuntime(space); // live-process truth — a stale marker must not fake "already running"
-  const plan = revivalPlan(await managedRows(space)); // capture who's running so a switch brings them back
+  const read = await managedRows(space); // capture who's running so a switch brings them back
+  // No manager process = nobody to bring back. A running one that didn't answer is said, never read as "nobody".
+  if ("error" in read && managerProcs(space).length)
+    console.error(c.yellow(`paw: ⚠ couldn't read which agents run (${read.error}) — a switch brings none of them back; \`paw start <name>\` after`));
+  const plan = revivalPlan("rows" in read ? read.rows : []);
   const liveBefore = plan.revive;
   writeRuntimePreference(space, r);
   // ensure() resolves the NEW preference; ensureManagerUp restarts on a mismatch (with the rollback net).
@@ -331,34 +336,51 @@ async function restart(argv: string[]): Promise<void> {
   }
   // A release that doesn't change what the manager loads (src/manager-fingerprint.ts) moves only the
   // mailbox: the manager and every agent keep running — no turn cut, no background job killed. Decided
-  // before the self-restart hand-off: this path never touches the agent that may be running it.
-  const plan = await planRestart(await restartFacts(space, full === true, r));
-  if (plan.kind === "keep-manager") {
-    const was = await restartKeepingManager(space);
-    const since = plan.from === plan.to ? `already on release ${plan.to}` : `unchanged since release ${plan.from} (same cotal + connector)`;
-    console.log(`${c.green("✓")} manager ${since} — agents keep running; mailbox now on release ${plan.to}`);
-    console.log(c.dim(`  manager fingerprint ${plan.fingerprint}; mailbox ${was.length ? `was pid ${was.join(", ")}` : "wasn't running"}. \`paw restart --full --space ${space}\` bounces the manager anyway`));
-    return;
-  }
-  if (!full) console.log(c.dim(`  restarting the manager — ${plan.why}`));
-  // The bounce moves this space's personas to `pawCwd:` once its own old manager + mailbox are down; a
-  // machine-wide daemon from an older paw (`paw web`) would still read them, so refuse before stopping anything.
-  const held = restartHolders(pawHomeDir(), space);
-  if (held) throw new Error(heldMessage([held]));
-
+  // INSIDE the revive lock, so a restart that queued behind another decides on what that one left: two
+  // concurrent restarts used to both decide "the manager isn't answering" during a broker outage, and the
+  // second bounced the fleet the first had just revived (chaos round 2, every seed). The keep path never
+  // touches the agent that may be running it; a bounce from inside an agent hands off to a detached child.
+  const managerPidsBefore = managerProcs(space);
   const detachedChild = process.env.PAW_WAKE_AGENT !== undefined; // set only on the detached child we spawn
   const selfAgent = detachedChild ? undefined : agentSelfName(space);
+  let handOff = false;
+  const outcome = await withReviveLock(
+    space,
+    async (): Promise<{ owed: string[]; skipped: Skipped[] } | undefined> => {
+      const plan = await planRestart(await restartFacts(space, full === true, r, managerPidsBefore));
+      if (plan.kind === "replaced") {
+        console.log(`${c.green("✓")} the manager was replaced while this restart waited its turn ${c.dim(`(pid ${plan.was.join(", ") || "none"} → ${plan.pid})`)} — it and the mailbox run release ${plan.release}; nothing left to do`);
+        return { owed: [], skipped: [] };
+      }
+      if (plan.kind === "keep-manager") return keepManager(space, plan);
+      if (!full) console.log(c.dim(`  restarting the manager — ${plan.why}`));
+      // The bounce moves this space's personas to `pawCwd:` once its own old manager + mailbox are down; a
+      // machine-wide daemon from an older paw (`paw web`) would still read them, so refuse before stopping anything.
+      const held = restartHolders(pawHomeDir(), space);
+      if (held) throw new Error(heldMessage([held]));
+      // Run from INSIDE the agent this bounce will kill (COTAL_NAME set) → the synchronous path can't finish
+      // (revive kills its own caller mid-command → half-restart / stacked managers, 2026-07-13). Hand off to a
+      // detached child — after this lock is released — that outlives us, completes the bounce+revive, and
+      // wakes us back into a turn. The child has COTAL_* stripped, so it falls through to the synchronous path.
+      if (selfAgent) {
+        handOff = true;
+        return undefined;
+      }
+      if (r !== undefined) {
+        assertRuntimeUsable(r); // refuse cmux-without-a-surface before writing the preference / bouncing
+        writeRuntimePreference(space, r);
+      }
+      return bounce(space);
+    },
+    true,
+  );
 
-  // Run from INSIDE the agent this bounce will kill (COTAL_NAME set) → the synchronous path can't finish
-  // (revive kills its own caller mid-command → half-restart / stacked managers, 2026-07-13). Hand off to
-  // a detached child that outlives us, completes the bounce+revive, and wakes us back into a turn. The
-  // child has COTAL_* stripped, so it isn't seen as an agent and falls through to the synchronous path.
-  if (selfAgent) {
+  if (handOff) {
     if (r !== undefined) {
       assertRuntimeUsable(r); // fail loud NOW (synchronously) if the runtime is unusable — before detaching
       writeRuntimePreference(space, r);
     }
-    const launched = spawnDetachedRestart(space, r, selfAgent);
+    const launched = spawnDetachedRestart(space, r, selfAgent!);
     console.log(
       launched
         ? c.green("⟳ restarting detached") +
@@ -367,51 +389,64 @@ async function restart(argv: string[]): Promise<void> {
     );
     return;
   }
-
-  if (r !== undefined) {
-    assertRuntimeUsable(r); // refuse cmux-without-a-surface before writing the preference / bouncing
-    writeRuntimePreference(space, r);
-  }
-  // The revive list goes to DISK before the bounce despawns anyone (src/revive.ts): a restart that
-  // fails half-way (2026-10-26: a broker stall after the despawn) used to lose who was live with it.
-  // A list a previous failed restart left is merged in — those agents are down and still owed a revive.
-  // The lock spans write → bounce → revive, so an ensure() elsewhere can't consume the list mid-bounce.
-  const outcome = await withReviveLock(
-    space,
-    async () => {
-      // Two looks, one ledger: the seats running now (the list is on disk even if the despawn never
-      // gets to ps), then the exact rows the despawn takes down — so the revive set IS the despawned set
-      // (minus seats whose process had already exited, named), presence or not.
-      const ledger = new RevivalLedger(space);
-      ledger.record(await managedRows(space));
-      try {
-        await restartManager({
-          space,
-          onDespawnTargets: (rows) => {
-            registerRunning(space, rows as PsRow[]);
-            ledger.record(rows);
-          },
-        });
-      } catch (e) {
-        throw new Error(describeFailedRestart((e as Error).message, readLeftState(space, pendingNames(space))));
-      }
-      const owed = pendingNames(space);
-      const now = actualManagerRuntime(space) ?? readRuntimePreference(space) ?? "pty";
-      console.log(c.green(`✓ manager restarted (${now})`));
-      // The bounce dropped every agent — re-spawn the ones that were running (each resumes its session),
-      // so `paw restart` brings everyone back without a manual `dm`/`chat` probe.
-      const { revived, skipped } = await reviveAgents(space, owed);
-      reportRevival(owed, revived, skipped, ledger.leftDown());
-      clearReviveList(space);
-      return { owed, skipped };
-    },
-    true,
-  );
-
   // If WE are the detached child, the bounce + revive are done — wake the agent that launched us so it
   // resumes its task (a respawned session is idle until it gets a turn), then clear the in-flight pidfile.
   if (detachedChild) finishDetachedRestart(space, process.env.PAW_WAKE_AGENT!);
   if (outcome?.skipped.length) throw new Error(revivalFailure(space, outcome.owed.length, outcome.skipped));
+}
+
+/** The keep-manager path: the manager and every agent stay; only the mailbox moves to the new release. A
+ *  failed restart's revive list is revived through the kept manager (ensure()'s own move — it used to force a
+ *  full bounce of everyone else too). A manager that couldn't be judged is said, never guessed. */
+async function keepManager(space: string, plan: Extract<RestartPlan, { kind: "keep-manager" }>): Promise<{ owed: string[]; skipped: Skipped[] }> {
+  const was = await restartKeepingManager(space);
+  const since = plan.from === plan.to ? `already on release ${plan.to}` : `unchanged since release ${plan.from} (same cotal + connector)`;
+  console.log(`${c.green("✓")} manager ${since} — agents keep running; mailbox now on release ${plan.to}`);
+  console.log(c.dim(`  manager fingerprint ${plan.fingerprint}; mailbox ${was.length ? `was pid ${was.join(", ")}` : "wasn't running"}. \`paw restart --full --space ${space}\` bounces the manager anyway`));
+  if (plan.unknown) console.log(c.yellow(`  ⚠ the manager was kept without a verdict: ${plan.unknown} — \`paw status --space ${space}\` once the link settles; \`paw restart --full --space ${space}\` if it's hung`));
+  const owed = pendingNames(space);
+  if (!owed.length) return { owed, skipped: [] };
+  console.log(c.dim(`  a failed restart left ${owed.join(", ")} to revive — bringing them back through the kept manager`));
+  const { revived, skipped } = await reviveAgents(space, owed);
+  reportRevival(owed, revived, skipped);
+  clearReviveList(space);
+  return { owed, skipped };
+}
+
+/** The full bounce: the revive list goes to DISK before the bounce despawns anyone (src/revive.ts) — a restart
+ *  that fails half-way (2026-10-26: a broker stall after the despawn) used to lose who was live with it. A list
+ *  a previous failed restart left is merged in. Runs under the revive lock, so an ensure() elsewhere can't
+ *  consume the list mid-bounce. */
+async function bounce(space: string): Promise<{ owed: string[]; skipped: Skipped[] }> {
+  // Two looks, one ledger: the seats running now (the list is on disk even if the despawn never gets to ps),
+  // then the exact rows the despawn takes down — or, when the manager's ps refused, the seats the process
+  // table shows — so the revive set IS the despawned set (minus seats whose process had already exited, named).
+  const ledger = new RevivalLedger(space);
+  const before = await managedRows(space);
+  if ("rows" in before) ledger.record(before.rows);
+  else ledger.unread(before.error);
+  const managerBefore = managerProcs(space);
+  try {
+    await restartManager({
+      space,
+      onDespawnTargets: (rows) => {
+        registerRunning(space, rows as PsRow[]);
+        ledger.record(rows);
+      },
+      seatsWhenPsRefused: (managerPids) => seatNames(space, managerPids).filter((n) => !readForeground(space, n)),
+    });
+  } catch (e) {
+    throw new Error(describeFailedRestart((e as Error).message, readLeftState(space, pendingNames(space)), { managerBefore, liveSet: ledger.liveSet() }));
+  }
+  const owed = pendingNames(space);
+  const now = actualManagerRuntime(space) ?? readRuntimePreference(space) ?? "pty";
+  console.log(c.green(`✓ manager restarted (${now})`));
+  // The bounce dropped every agent — re-spawn the ones that were running (each resumes its session),
+  // so `paw restart` brings everyone back without a manual `dm`/`chat` probe.
+  const { revived, skipped } = await reviveAgents(space, owed);
+  reportRevival(owed, revived, skipped, ledger.leftDown());
+  clearReviveList(space);
+  return { owed, skipped };
 }
 
 const runtimeCommand: Command = {

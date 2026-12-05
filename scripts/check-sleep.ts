@@ -199,6 +199,36 @@ const tookLive = mergeSleepRecord({ name: "m", folder: "/x", since: 1, cursorSeq
 ok("F1 what the slept seat took live between the cursors is never forwarded again", tookLive.cursorSeq === 4 && tookLive.forwarded?.join() === "5,7,12");
 ok("F1 …and the next wake forwards only the rest", toForward([5, 6, 7, 12, 21].map((seq) => ({ seq })), tookLive.forwarded).map((m) => m.seq).join() === "6,21");
 
+// chaos round 2, B4 `4-twice` (srand round 2): after an exit-1 wake and a re-sleep that kept the old cursor, s3 got the
+// observer's DM twice — once with one "[sent …, while you were asleep]" note, once with that note TWICE: the copy re-published
+// to the seat that died sat on its subject, came back as backlog, and was re-forwarded beside its original.
+{
+  const { planSleepForward, sleepForwardId, sleepNote } = await import("../src/sleep-host.ts");
+  const { addForwarded, writeWakingRecord, readSleepRecord } = await import("../src/sleep-state.ts");
+  const INC2 = "local.INC2";
+  const orig = { subject: "cotal.s.inst.local.STANDIN.local.OBS", seq: 10, data: { id: "o-1", to: "local.STANDIN", ts: 1, parts: [{ kind: "text", text: "hello" }] } };
+  const repub = { subject: "cotal.s.inst.local.INC2.local.OBS", seq: 11, data: { id: sleepForwardId("o-1", INC2), to: INC2, ts: 1, parts: [{ kind: "text", text: sleepNote(1, 120_001) }, { kind: "text", text: "hello" }] } };
+  ok("R1 a re-publish's id is the original's, per seat (a doubled forward is one copy)", sleepForwardId("o-1", INC2) === sleepForwardId("o-1", INC2) && sleepForwardId("o-1", INC2) !== sleepForwardId("o-1", "local.INC3") && /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(sleepForwardId("o-1", INC2)));
+  const both = planSleepForward([orig, repub], [orig, repub]);
+  ok("R2 an original and its re-publish in one backlog → ONE copy (the original), the re-publish recorded as handed over", both.send.map((m) => m.seq).join() === "10" && both.skip.join() === "11", JSON.stringify(both));
+  const onlyRepub = planSleepForward([orig, repub], [repub]);
+  ok("R3 the original already handed to a seat that died, its re-publish unread → that copy goes, its own note dropped (notes never stack)", onlyRepub.send.length === 1 && onlyRepub.send[0].origId === "o-1" && JSON.stringify(onlyRepub.send[0].parts) === JSON.stringify([{ kind: "text", text: "hello" }]), JSON.stringify(onlyRepub));
+  const legacy = { ...repub, seq: 12, data: { ...repub.data, id: "random-uuid" } };
+  ok("R4 an old re-publish (random id, original unknown) is still unwrapped, never stacked", planSleepForward([legacy], [legacy]).send[0]?.parts.length === 1);
+  ok("R5 two pending copies of one original → one", planSleepForward([orig, { ...orig, seq: 13 }], [orig, { ...orig, seq: 13 }]).send.length === 1);
+  // the bookkeeping follows the backlog when a re-sleep folds the .waking away mid-forward
+  writeWakingRecord("s", { name: "rw", folder: "/x", since: 1, cursorSeq: 9, reason: "t" });
+  ok("R6 handed-over seqs land on the .waking of a wake in progress", addForwarded("s", "rw", [10, 11]) === "waking" && readWakingRecord("s", "rw")?.forwarded?.join() === "10,11");
+  clearSleep("s", "rw");
+  writeSleepRecord("s", { name: "rw", folder: "/x", since: 2, cursorSeq: 9, forwarded: [4], reason: "re-slept" });
+  ok("R7 …and on the sleep record once a re-sleep folded it away (the next wake skips them)", addForwarded("s", "rw", [12]) === "asleep" && readSleepRecord("s", "rw")?.forwarded?.join() === "4,12");
+  clearSleep("s", "rw");
+  ok("R8 neither record → nothing recorded, said by the caller", addForwarded("s", "rw", [13]) === undefined);
+  const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "sleep-host.ts"), "utf8");
+  ok("R9 forward() refuses a missing .waking with a sentence, never a `!` dereference", !/readWakingRecord\(space, name\)!/.test(src) && /has no \.waking record to forward from/.test(src));
+  ok("R10 each re-publish's own seq is recorded with its original's (it never comes back as backlog)", /handed\.push\(ack\.seq\)/.test(src));
+}
+
 // follow-up 2: stopping a sleeping agent says so
 const { stopMessage } = await import("../src/commands/stop.ts");
 ok("F2 stop of a sleeper says it was asleep and is now stopped", /was asleep; a DM no longer wakes it/.test(stopMessage("q", false, true) ?? ""));

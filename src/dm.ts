@@ -18,7 +18,7 @@
  * combined with a bare agent NAME (a name already IS one agent; an extra is minted against a directory).
  * Mirrors `paw chat`/`paw open` so the same handle form addresses the extra you created there.
  */
-import { CotalEndpoint, registry, type Command } from "@cotal-ai/core";
+import { CotalEndpoint, registry, type Command, type Presence } from "@cotal-ai/core";
 import {
   assertUnambiguousTarget,
   canonicalDir,
@@ -41,7 +41,7 @@ import {
 } from "./addressing.ts";
 import { isAddressHandle, resolveAddress } from "./address.ts";
 import { classifyEndpointError } from "./conn-state.ts";
-import { absentVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
+import { absentVerdict, BEAT_OVERDUE_MS, BEAT_SETTLE_MS, beatVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
 import { draftDm, mayHaveLanded, publishDraft } from "./mesh-publish.ts";
 import { readLedger } from "./peer-ledger.ts";
 import { withManagerControl } from "./control.ts";
@@ -102,6 +102,64 @@ function parseArgs(argv: string[]): Args {
   out.target = words.shift();
   out.words = words;
   return out;
+}
+
+/** The bare agent name a `paw dm` argv addresses, or undefined when it addresses anything else (a folder, a handle,
+ *  an extra instance via `--name`). Pure but for the filesystem probe of a folder. */
+export function bareDmName(argv: string[]): string | undefined {
+  const a = parseArgs(argv);
+  const target = a.target?.startsWith("@") ? a.target.slice(1) : a.target;
+  if (!target || a.name !== undefined || !/^[A-Za-z0-9_.-]+$/.test(target) || isAddressHandle(target)) return undefined;
+  try {
+    canonicalDir(target);
+    return undefined; // a folder here: the folder's agent, spawned if absent
+  } catch {
+    return target;
+  }
+}
+
+/** How long the unknown-name roster read may take before it gives up without a verdict (within dm's deadline). A
+ *  working link answers in well under a second; the read is ~5 round trips (connect, INFO, the presence watch, its
+ *  snapshot), so through a link jittering to 2.5s it needs ~12.5s — at 4s, then 12s, it gave up and the dm queued
+ *  behind the lifecycle lock instead (round 2's two validation rounds, s123). Within the default 20s budget this
+ *  still leaves the gate its mesh wait and its "mesh unreachable". */
+export const UNKNOWN_READ_MS = 16_000;
+
+/**
+ * A dm to a name never seen anywhere answers at once (chaos round 2, B1 `4-unknown-slow`, every seed): bin/paw.ts' gate
+ * queued EVERY dm on the space's lifecycle lock and the manager wait before the name was looked up — 18-25s behind a
+ * burst of restarts holding the lock, then "space beta is busy … nothing was sent", never "no agent". A BARE name
+ * registered nowhere in this space and absent from the peer ledger is looked up on the presence roster FIRST, inside
+ * dm's deadline and with no lock: not there (a complete snapshot) → `no agent … NOT sent` now; there (a peer paw never
+ * registered) → today's path. A roster that can't be read in time gives no verdict — the gate's mesh wait owns that.
+ */
+export async function refuseUnknownName(argv: string[], space: string, server: string, deadline: number): Promise<void> {
+  const name = bareDmName(argv);
+  if (!name || folderForName(space, name) || seenInLedger(readLedger(space), name, Date.now())) return;
+  const ms = Math.min(UNKNOWN_READ_MS, Math.max(0, deadline - Date.now()));
+  if (ms <= 0) return;
+  const auth = await humanEndpointAuth(space, "operator");
+  const card = auth.creds ? { name: humanPeer(space), kind: "endpoint" as const } : { name: humanPeer(space), kind: "endpoint" as const, id: stableHumanId(space) };
+  const ep = new CotalEndpoint({ space, servers: server, ...auth, card, registerPresence: false, consume: false, watchPresence: true });
+  ep.on("error", () => {});
+  ep.on("warning", () => {});
+  let timer: NodeJS.Timeout | undefined;
+  const read = (async () => {
+    await ep.start();
+    return (await ep.waitForPresenceSnapshot(ms)) === "snapshot" ? ep.getRoster() : undefined;
+  })();
+  read.catch(() => {}); // a rejection after the timer won must not become an unhandled one
+  let roster: Presence[] | undefined;
+  try {
+    roster = await Promise.race([read, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)))]).catch(() => undefined);
+  } finally {
+    clearTimeout(timer);
+    void ep.stop().catch(() => {});
+  }
+  if (!roster) return;
+  const want = name.toLowerCase();
+  if (roster.some((p) => p.card.name.toLowerCase() === want)) return;
+  throw new Error(`${unknownAgentMessage(name)}\npaw: the DM to "${name}" was NOT sent`);
 }
 
 /** Resolve the target to a present agent id, spawning/waking it if it's a known folder or an
@@ -179,8 +237,12 @@ async function resolveTarget(
 ): Promise<{ id: string; name: string }> {
   if (target.startsWith("@")) target = target.slice(1); // `@name` = that agent, like everywhere else
   const me = ep.card.id;
+  // The NEWEST live-status record of the name: a seat killed a moment ago and its next incarnation can both be listed.
   const live = (name: string) =>
-    ep.getRoster().filter((p) => p.card.name.toLowerCase() === name.toLowerCase() && p.card.id !== me).find((p) => presenceIsLive(p.status));
+    ep
+      .getRoster()
+      .filter((p) => p.card.name.toLowerCase() === name.toLowerCase() && p.card.id !== me && presenceIsLive(p.status))
+      .sort((a, b) => b.ts - a.ts)[0];
   if (byName) return resolveByName(ep, space, server, target, model, restartLive, live, budget);
 
   // A URL / web: / gh: / github: handle, a repo@branch worktree, or a bare host → spawn-if-absent under
@@ -231,12 +293,23 @@ async function resolveByName(
   target: string,
   model: string | undefined,
   restartLive: RestartConsent | undefined,
-  live: (name: string) => { card: { id: string; name: string } } | undefined,
+  live: (name: string) => { card: { id: string; name: string }; status: string; ts: number } | undefined,
   budget: Budget,
 ): Promise<{ id: string; name: string }> {
   // An unread roster can't support an absence verdict (it said "not present" for a live agent).
   await ep.waitForPresenceSnapshot(Math.max(1000, Math.min(5000, left(budget))));
-  const present = live(target);
+  let present = live(target);
+  if (present && Date.now() - present.ts > BEAT_OVERDUE_MS) {
+    // Its last heartbeat is overdue. A seat SIGKILLed 2s ago still reads `idle` until cotal ages it out, and a DM
+    // sent to that id exited 0 and was never read (chaos B4 `1-exit0-lost`). Wait for it to beat or be aged out.
+    const stale = present;
+    const verdict = await settleBeat(ep, stale.card.id, stale.ts, Math.min(BEAT_SETTLE_MS, left(budget)));
+    if (verdict === "gone") {
+      console.error(errDim(`paw: "${target}" read ${stale.status} but its last heartbeat was ${Math.round((Date.now() - stale.ts) / 1000)}s ago and cotal has aged it out — not sending to that copy`));
+      present = live(target);
+    }
+    // `alive`: it beat — send. `pending`: never aged out (this endpoint's view is behind) — no evidence either way.
+  }
   const home = folderForName(space, target);
   const want = target.toLowerCase();
   const verdict = absentVerdict({
@@ -259,6 +332,16 @@ async function resolveByName(
   throw new Error(waitExpiredMessage({ name: target, space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: ep.presenceView().state === "current" }));
 }
 
+/** Watch the record of `id` (overdue at `ts0`) until it beats, is aged out, or `ms` is up. */
+async function settleBeat(ep: Pick<CotalEndpoint, "getRoster">, id: string, ts0: number, ms: number): Promise<"alive" | "gone" | "pending"> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = beatVerdict(ep.getRoster().find((p) => p.card.id === id), ts0);
+    if (v !== "pending" || Date.now() >= deadline) return v;
+    await sleep(200);
+  }
+}
+
 /** POSIX single-quote a word for a copy-pasteable command line. Pure. */
 export function shellQuote(word: string): string {
   return /^[A-Za-z0-9_@%+=:,./#-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
@@ -275,6 +358,16 @@ export function notSentMessage(e: SeatAliveError, text: string): string {
  *  B1/B4 `no-reason`). Pure. */
 export function unresolvedMessage(e: Error, target: string): string {
   return /\b(?:not sent|nothing was sent)\b/i.test(e.message) ? e.message : `${e.message}\npaw: the DM to "${target}" was NOT sent`;
+}
+
+/** The wake's first manager call (ps) failed on a dropped or timed-out link — nothing was spawned yet, so the resolve
+ *  can run again. Matched on paw's own wording plus the endpoint classifier (or a closed control connection); "no manager answered" (none on the mesh)
+ *  stays the gate's to judge. Pure; exported for check:dm-deadline. */
+export function isManagerLinkDrop(e: Error): boolean {
+  if (!/^paw: manager isn't answering \(/.test(e.message)) return false;
+  // the control rail's own connection closing under it (cotal: "the describe retry … could not publish: closed
+  // connection") is the same drop: 4242 round 3 final gave up at 10.9s on it, the retry's second try
+  return classifyEndpointError(e) === "transient" || /\bclosed connection\b|\bconnection closed\b/i.test(e.message);
 }
 
 /** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */
@@ -373,7 +466,15 @@ export async function sendAsYou(opts: {
   ep.on("error", (e: Error) => console.error(c.red("! " + e.message)));
   try {
     await startWithin(ep, budget);
-    const tgt = await resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget).catch((e: unknown) => {
+    // A link that drops under the wake's first manager call (its ps, before anything was spawned) is the budget's to wait
+    // out: a --wait-for 25 dm inside B1's reset-bursts gave up at 7.8s on `manager isn't answering (read ECONNRESET)`
+    // (chaos 1010885373 round 3 final, B1 4-budget).
+    const tgt = await retryUntil(() => resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget), {
+      deadline: budget.deadline,
+      retryable: isManagerLinkDrop,
+      onWait: () => console.error(errDim(`paw: ${space}'s manager link dropped before the wake — retrying within the dm's ${Math.round(budget.ms / 1000)}s…`)),
+      expired: (e) => e,
+    }).catch((e: unknown) => {
       if (e instanceof SeatAliveError) throw new Error(notSentMessage(e, text));
       if (e instanceof NotJoinedError) throw new Error(notJoinedMessage(e, space, text), { cause: e });
       if (!(e instanceof Error)) throw e;

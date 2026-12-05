@@ -61,7 +61,7 @@ import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
-import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
+import { checkLink, connectVerdict, diagnoseConnect, explainConnectFailure, LINK_STEP_MS, serverHostPort, SLOW_LINK_MS } from "./connect-diag.ts";
 import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
 import { reasonOf } from "./ux.ts";
 import { retryUntil } from "./dm-wait.ts";
@@ -879,16 +879,29 @@ async function ensureSpaceAuth(space: string): Promise<void> {
  * adopt an already-running manager (the operator's or a prior paw) instead of starting a second
  * one that would split queue-grouped control requests.
  */
-async function managerAnswers(space: string, server: string): Promise<boolean> {
+async function managerAnswers(space: string, server: string, t: ProbeTimeouts = probeTimeouts(0)): Promise<boolean> {
   // `creds` used to be a parameter (probeCreds' output). ManagerControl mints its own per-tier
   // instrument from the same space auth material, so passing one in would be a second answer to
   // "which credential does a control call use" — and the tier now follows the command, which a
   // caller-supplied cred cannot express.
   try {
-    return await withManagerControl(space, server, async (ctl) => (await ctl.ps(2000)).ok, { resolveMs: READY_PROBE_MS });
+    // The resolve narrowed to `ps`, the one command a readiness probe sends (src/control.ts resolveCommands): through a
+    // 1.5s link a full resolve took 21s, this one 15s — and both are the same tamper-checked walk.
+    return await withManagerControl(space, server, async (ctl) => (await ctl.ps(t.psMs)).ok, { resolveMs: t.resolveMs, only: ["ps"] });
   } catch {
     return false; // a probe failure is just "no manager" — never a thrown startup
   }
+}
+
+export type ProbeTimeouts = { resolveMs: number; psMs: number };
+/** The readiness probe's timeouts for a link whose broker greeting took `linkMs`. On a working link the short
+ *  {@link READY_PROBE_MS} (a probe made before the manager registers must fail fast and retry); on a slow one a
+ *  resolve is several round trips, so that cap failed every attempt and a healthy manager read as hung — the keeper
+ *  tick held a space's lifecycle lock 107s with "isn't answering — it had 20s" under a 1.5s latency toxic (chaos
+ *  round 2). Pure. */
+export function probeTimeouts(linkMs: number): ProbeTimeouts {
+  // Measured through a 1.5s downstream link: the narrowed resolve + ps took 15s (~10 link delays), a ps on it 3s.
+  return { resolveMs: Math.max(READY_PROBE_MS, 12 * linkMs), psMs: Math.max(2000, 4 * linkMs) };
 }
 
 /**
@@ -957,7 +970,10 @@ async function ensureMesh(space: string, server: string): Promise<void> {
   if (!open) await ensureSpaceAuth(space);
   const creds = open ? undefined : await probeCreds(space);
 
-  if (await isReachable(server, creds ? { creds } : undefined)) {
+  // 5s, not cotal's 1s default: a greeting 1.5s late on a slow link is a broker that answers — read at 1s it printed
+  // "mesh unreachable … start that broker yourself" for a PAW_SERVER that was merely slow (chaos round 2, `paw stop`).
+  // A refused port still answers at once; only a silent one is waited for.
+  if (await isReachable(server, { ...(creds ? { creds } : {}), timeoutMs: LINK_STEP_MS })) {
     // isReachable() returns true even when the server AUTH-REJECTS us, so it can't distinguish our
     // mesh from a foreign / auth-mismatched one squatting the port. Confirm we can actually open a
     // connection in our mode before adopting; otherwise fail loud rather than adopt an unusable mesh.
@@ -1711,10 +1727,10 @@ export function logSince(path: string, from: number, tailN = 25): string {
 }
 
 /** Probe until the manager answers or `ms` is up — at least one probe, even with no time left. */
-async function managerReady(space: string, server: string, ms = MANAGER_READY_MS): Promise<boolean> {
+async function managerReady(space: string, server: string, ms = MANAGER_READY_MS, t?: ProbeTimeouts): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
-    if (await managerAnswers(space, server)) return true;
+    if (await managerAnswers(space, server, t)) return true;
     if (Date.now() >= deadline) return false;
     await sleep(Math.min(150, deadline - Date.now()));
   }
@@ -1781,7 +1797,11 @@ export async function despawnManagedAgents(
  *  (bounded ~4s), SIGKILL any straggler, then drop the now-secondary pid + runtime markers. A process
  *  gone is stronger than "stopped answering ps", so a following start binds a free control subject.
  *  Best-effort, never throws. */
-async function stopOwnedManager(space: string, onTargets?: (rows: DespawnTarget[]) => void): Promise<void> {
+/** A restart's half of the stop: who to revive is reported to `onTargets`; when the manager's ps refuses (a hung
+ *  manager — exactly what a restart replaces), `seatsWhenPsRefused` reads the seats off the process table instead. */
+export type StopTargets = { onTargets: (rows: DespawnTarget[]) => void; seatsWhenPsRefused: (managerPids: number[]) => string[] };
+
+async function stopOwnedManager(space: string, targets?: StopTargets): Promise<void> {
   const pids = managerProcs(space);
   if (pids.length) {
     // cotal ≥0.49: a SIGTERM'd manager SPARES its agents — they keep running, stay on the mesh, and
@@ -1790,9 +1810,25 @@ async function stopOwnedManager(space: string, onTargets?: (rows: DespawnTarget[
     // can't see it in ps, and its two-writer guard then REFUSES to revive it (its session is held).
     // So despawn every managed agent explicitly first. A manager that won't answer falls through to
     // the signal (and the runtime UI reap) — the old behaviour.
-    await withManagerControl(space, pawServer(space), (ctl) => despawnManagedAgents(ctl, { onTargets })).catch((e: Error) =>
-      console.error(`paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway`),
-    );
+    let reported = false;
+    const onTargets = targets ? (rows: DespawnTarget[]) => ((reported = true), targets.onTargets(rows)) : undefined;
+    await withManagerControl(space, pawServer(space), (ctl) => despawnManagedAgents(ctl, { onTargets })).catch((e: Error) => {
+      if (!targets || reported) return console.error(`paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway`);
+      // The seats go down with the manager (a pty seat is its child), and a restart owes each a revive. ps
+      // refused, so the process table is the witness — a restart that revived nobody here once said "none
+      // were live" after killing 14 (chaos round 2). A table that can't be read throws: nothing is stopped.
+      let seats: string[];
+      try {
+        seats = targets.seatsWhenPsRefused(pids);
+      } catch (te) {
+        throw new Error(`paw: the manager's ps refused (${e.message}) and the process table couldn't be read (${(te as Error).message}) — can't tell which agents run, so nothing was stopped`);
+      }
+      console.error(
+        `paw: couldn't despawn agents before stopping the manager (${e.message}) — signalling it anyway; ` +
+          (seats.length ? `the process table shows ${seats.length} seat(s) of space ${space}: ${seats.join(", ")} — they are revived after` : `the process table shows no seat of space ${space}`),
+      );
+      targets.onTargets(seats.map((name) => ({ name, status: "running" })));
+    });
     signalProcs(pids, "SIGTERM");
     console.error(`paw: stopped manager (pid ${pids.join(", ")})`);
   }
@@ -1847,10 +1883,13 @@ export async function restartMailbox(space: string): Promise<number[]> {
  * started. Returns the mailbox pids it stopped.
  */
 export async function restartKeepingManager(space: string): Promise<number[]> {
-  await withLock(space, async () => {
-    await ensureMeshFor(space, pawServer(space));
-    await ensureHub(space);
-  });
+  const server = pawServer(space);
+  await withLock(space, () =>
+    restartThroughMeshBlip(space, server, "before restarting the mailbox", async () => {
+      await ensureMeshFor(space, server);
+      await ensureHub(space);
+    }),
+  );
   return restartMailbox(space);
 }
 
@@ -1977,7 +2016,15 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     if (running.length) {
       // A caller's deadline owns this wait (paw dm --wait-for): it is the time it asked to wait, not 20s.
       const readyMs = msUntil(deadline, MANAGER_READY_MS);
-      if (await managerReady(space, server, readyMs)) return undefined;
+      // The link first: through a slow one the fast probe fails every attempt and a healthy manager read as hung.
+      const link = await checkLink(server);
+      const slow = link.ok && link.ms >= SLOW_LINK_MS;
+      if (await managerReady(space, server, readyMs, probeTimeouts(slow ? link.ms : 0))) return undefined;
+      if (slow)
+        throw new Error(
+          `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering through a slow link — the broker's greeting took ${link.ms}ms, so this says nothing about a hang — and paw won't start a second one · retry once the link settles` +
+            keeperHangNote(space, running, Date.now()),
+        );
       // Load is named only when it IS high: "load 3" on 18 cores offered as a cause was a guess.
       const load = loadavg()[0];
       const cores = cpus().length;
@@ -2424,12 +2471,15 @@ export async function restartThroughMeshBlip<T>(space: string, server: string, w
     deadline: Date.now() + waitMs,
     retryable: (e) => e instanceof MeshUnreachableError || classifyEndpointError(e) === "transient",
     onWait: () => console.error(`paw: the mesh of space ${space} (${server}) dropped ${what} — waiting up to ${Math.round(waitMs / 1000)}s for it to come back…`),
-    expired: (e) =>
-      new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) did not come back within ${Math.round(waitMs / 1000)}s ${what} (${reasonOf(e.message)})`, { reason: reasonOf(e.message), cause: e }),
+    expired: (e) => {
+      // A paw MeshUnreachableError already carries its reason word; its message's first clause is just "paw".
+      const reason = (e instanceof MeshUnreachableError ? e.reason : undefined) ?? reasonOf(e.message.replace(/^paw: /, ""));
+      return new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) did not come back within ${Math.round(waitMs / 1000)}s ${what} (${reason})`, { reason, cause: e });
+    },
   });
 }
 
-export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void }): Promise<void> {
+export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void; seatsWhenPsRefused?: (managerPids: number[]) => string[] }): Promise<void> {
   const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
@@ -2456,7 +2506,8 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
       // With none running, the personas move first and ensureManagerUp's fresh start refuses after them.
       await throughBlip("before stopping anything", () => assertIssuedStoresRetained(space, server));
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
-      await stopOwnedManager(space, opts.onDespawnTargets);
+      const targets = opts.onDespawnTargets ? { onTargets: opts.onDespawnTargets, seatsWhenPsRefused: opts.seatsWhenPsRefused ?? (() => { throw new Error("no process-table witness given"); }) } : undefined;
+      await stopOwnedManager(space, targets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
     }
     // Refresh the beacon too — a restart renews the whole daemon set. A STALE beacon (old paw code or

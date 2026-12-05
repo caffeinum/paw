@@ -132,6 +132,29 @@ try {
     assert(r.starting === true && !r.spawned && r.id === "local.ACTOROLD", `absent + booting: returns starting with its address (${JSON.stringify(r)})`);
     assert(calls.length === 0, `absent + booting: nothing despawned or spawned (${calls.join() || "no calls"})`);
   }
+  // --- a manager still reconciling its accepted goals at boot refuses the spawn "retry shortly": retried, not final ----
+  // (chaos 4242 round 3b: `paw restart --full` revived 0/14 and three --wait-for 120 dms failed at once on that refusal)
+  {
+    const calls: string[] = [];
+    let refusals = 2;
+    transcriptAged("g0", "evals", folder, undefined);
+    const ctl = {
+      ps: async () => ({ ok: true, data: calls.includes("spawn evals ok") ? [{ name: "evals", status: "running", mesh: "idle" }] : [] }),
+      despawn: async () => ({ ok: true }),
+      spawn: async (a: { name: string }) => {
+        if (refusals-- > 0) {
+          calls.push(`spawn ${a.name} refused`);
+          return { ok: false, error: "the manager is still reconciling accepted goals at boot; retry shortly (SPEC 13.6)" };
+        }
+        calls.push(`spawn ${a.name} ok`);
+        return { ok: true, data: { name: a.name, owner: "local", actor: "ACTORNEW" } };
+      },
+    } as unknown as Ctl;
+    const r = await ensureAgentSpawned(ctl, { space: "g0", name: "evals", cwd: folder, probePresence: healthy, timing: fast });
+    assert(r.spawned && calls.join() === "spawn evals refused,spawn evals refused,spawn evals ok", `boot reconcile: the refused spawn is retried until the manager takes it (${calls.join()})`);
+    const { isBootReconcileRefusal } = await import("../src/addressing.ts");
+    assert(!isBootReconcileRefusal("unknown connector \"x\"") && !isBootReconcileRefusal(undefined), "boot reconcile: no other refusal is retried as one");
+  }
   // ...and one that wrote nothing is still restarted (the bound on a stuck boot stays).
   {
     const calls: string[] = [];

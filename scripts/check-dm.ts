@@ -2,7 +2,7 @@
  * `paw dm` to a known-but-absent agent (src/dm-wait.ts): the decision, the budget parsing, the
  * expiry messages. Pure; no mesh. The wire half is scripts/e2e-dm-wait.ts. Run: pnpm check:dm
  */
-import { absentVerdict, DM_WAIT_MS, dmWaitMs, retryUntil, KNOWN_PEER_MAX_AGE_MS, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine } from "../src/dm-wait.ts";
+import { absentVerdict, BEAT_OVERDUE_MS, BEAT_SETTLE_MS, beatVerdict, DM_WAIT_MS, dmWaitMs, retryUntil, KNOWN_PEER_MAX_AGE_MS, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine } from "../src/dm-wait.ts";
 import type { Ledger } from "../src/peer-ledger.ts";
 
 let failures = 0;
@@ -31,6 +31,33 @@ assert(v(false, true, false, true) === "wake", "registered + seen → still wake
 assert(v(false, false, false, true) === "wait", "seen by the ledger, absent → wait for it");
 assert(v(false, false, true, false) === "wait", "on the roster but offline → wait for it");
 assert(v(false, false, false, false) === "unknown", "never registered, never seen → unknown, fail now");
+
+// ── an overdue heartbeat (chaos round 2, B4 `1-exit0-lost`) ────────────────────────────────────────
+assert(BEAT_OVERDUE_MS > 2000 && BEAT_OVERDUE_MS < 3000, "overdue = one 2s heartbeat plus slack");
+assert(BEAT_SETTLE_MS > 6000, "the settle wait outlasts cotal's 6s presence TTL (the record is aged out inside it)");
+assert(beatVerdict({ status: "idle", ts: 1500 }, 1000) === "alive", "an overdue record that beat since → alive (send)");
+assert(beatVerdict({ status: "idle", ts: 1000 }, 1000) === "pending", "no newer beat, still idle → pending (keep watching)");
+assert(beatVerdict({ status: "offline", ts: 1000 }, 1000) === "gone", "aged out to offline → gone (never send to that copy)");
+assert(beatVerdict({ status: "asleep", ts: 1000 }, 1000) === "gone", "asleep (cotal 0.192) is not live either");
+assert(beatVerdict(undefined, 1000) === "gone", "dropped from the roster → gone");
+{
+  const src = (await import("node:fs")).readFileSync(new URL("../src/dm.ts", import.meta.url), "utf8");
+  assert(/Date\.now\(\) - present\.ts > BEAT_OVERDUE_MS[\s\S]{0,600}settleBeat\(/.test(src), "resolveByName settles an overdue record before it sends to it");
+  assert(/\.sort\(\(a, b\) => b\.ts - a\.ts\)\[0\]/.test(src), "resolveByName takes the NEWEST live record of the name");
+}
+
+// ── a never-seen name skips the gate's lock (chaos round 2, B1 `4-unknown-slow`) ──────────────────────
+{
+  const { bareDmName } = await import("../src/dm.ts");
+  assert(bareDmName(["ghost-abc", "hello"]) === "ghost-abc" && bareDmName(["@ghost-abc", "hi"]) === "ghost-abc", "a bare name (or @name) is a name the roster can answer for");
+  assert(bareDmName(["ghost-abc", "hi", "--wait-for", "25", "--space", "beta"]) === "ghost-abc", "…flags after it don't change that");
+  assert(bareDmName(["./x", "hi"]) === undefined && bareDmName(["/tmp", "hi"]) === undefined, "a path is a folder target, never looked up as a name");
+  assert(bareDmName(["github:o/r", "hi"]) === undefined && bareDmName(["o/r@main", "hi"]) === undefined, "an address handle is not a bare name");
+  assert(bareDmName([".", "hi", "--name", "extra"]) === undefined && bareDmName(["x", "hi", "--name", "extra"]) === undefined, "--name addresses an extra instance at a folder");
+  assert(bareDmName(["scripts", "hi"]) === undefined, "a word that names a folder here is that folder's agent");
+  const gate = (await import("node:fs")).readFileSync(new URL("../bin/paw.ts", import.meta.url), "utf8");
+  assert(/refuseUnknownName\(args, space, server, deadline\);\s*await retryUntil\(\(\) => ensureFn\(deadline\)/.test(gate), "bin/paw.ts answers a never-seen name BEFORE ensure()'s lock queue and manager wait");
+}
 
 // ── "seen recently" ────────────────────────────────────────────────────────────────────────────
 const now = 1_800_000_000_000;

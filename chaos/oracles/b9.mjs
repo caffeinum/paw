@@ -26,9 +26,16 @@ export function b9(ix) {
       if (ended || began) v.push({ rule: "2-touched-alpha", msg: `${i.who} pid ${i.pid} ${ended ? "ended" : "started"} while \`paw ${c.argv.join(" ")}\` (aimed at beta) ran`, refs: [ref(c), `ps@${ended ? i.goneBy : i.first}`] });
     }
   }
-  // (3) every beta verb finishes within 90s while alpha is frozen
-  for (const c of b9.filter((c) => c.space === "beta" && inFreeze(c)))
-    if (c.end === null || c.killed || c.ms > 90_000) v.push({ rule: "3-beta-hung", msg: `\`paw ${c.argv.join(" ")}\` took ${c.ms ?? "∞"}ms while alpha was frozen (want ≤ 90s)`, refs: [ref(c)] });
+  // (3) every beta verb finishes within 90s while alpha is frozen — plus, for a `paw start` (it waits for every agent it
+  // starts), the boots B4 sabotaged under it: a slow boot takes 90s, a failing one meets paw's 60s wake gate (1010885373
+  // and 455188487 round 3: 108s and 113s on B4's slow s3 + exit1 s4, nothing to do with alpha)
+  const SABOTAGE_MS = { slow: 90_000, "never-join": 65_000, exit1: 65_000, blocker: 65_000 };
+  const sabotageMs = (c) =>
+    c.argv[0] !== "start" ? 0 : ix.boots.filter((b) => b.space === "beta" && b.t >= c.start && b.t <= (c.end ?? c.start) && SABOTAGE_MS[b.mode]).reduce((n, b) => n + SABOTAGE_MS[b.mode], 0);
+  for (const c of b9.filter((c) => c.space === "beta" && inFreeze(c))) {
+    const want = 90_000 + sabotageMs(c);
+    if (c.end === null || c.killed || c.ms > want) v.push({ rule: "3-beta-hung", msg: `\`paw ${c.argv.join(" ")}\` took ${c.ms ?? "∞"}ms while alpha was frozen (want ≤ ${want / 1000}s${want > 90_000 ? ", B4's sabotaged boots included" : ""})`, refs: [ref(c)] });
+  }
   // (3b) a verb aimed at beta never waits on alpha: what it says when it fails is about beta, never alpha's manager
   for (const c of b9.filter((c) => c.space === "beta" && c.end !== null && c.exit !== 0))
     if (/\balpha\b/.test(c.stderr ?? "")) v.push({ rule: "3-waited-on-alpha", msg: `\`paw ${c.argv.join(" ")}\` (aimed at beta, PAW_SPACE=alpha) failed on alpha: ${JSON.stringify((c.stderr ?? "").trim().slice(-300))}`, refs: [ref(c)] });

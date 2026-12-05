@@ -185,14 +185,24 @@ try {
   // ---- 5. the failed-restart message ----
   const base = { space: "team2027", manager: { pids: [] as number[] }, target: "/h/releases/new", pending: ["queue-ea"], revivePath: "/h/spaces/team2027/restart-revive.json" };
   const describe = (r: string) => `release ${r.split("/").pop()}`;
-  const fail = revive.describeFailedRestart("paw: the manager didn't answer…", { ...base, mailbox: { pids: [7], root: "/h/releases/old" } }, describe);
+  const fail = revive.describeFailedRestart("paw: the manager didn't answer…", { ...base, mailbox: { pids: [7], root: "/h/releases/old" } }, {}, describe);
   assert(fail.startsWith("paw: the manager didn't answer…"), "the cause comes first");
   assert(fail.includes("manager: DOWN"), "says the manager is down");
   assert(fail.includes("mailbox: running on release old — NOT the release this restart was moving to (release new)"), "says the mailbox is still on the OLD release");
   assert(fail.includes("1 pending revive (saved in /h/spaces/team2027/restart-revive.json): queue-ea"), "names the pending agents and where they're saved");
   assert(fail.includes("`paw restart --space team2027` will bring back: queue-ea"), "says exactly how to finish");
-  const ok = revive.describeFailedRestart("x", { ...base, manager: { pids: [9], root: "/h/releases/new" }, mailbox: { pids: [7], root: "/h/releases/new" }, pending: [] }, describe);
+  const ok = revive.describeFailedRestart("x", { ...base, manager: { pids: [9], root: "/h/releases/new" }, mailbox: { pids: [7], root: "/h/releases/new" }, pending: [] }, { liveSet: { known: true } }, describe);
   assert(ok.includes("manager: running (pid 9, release new)") && ok.includes("mailbox: running on release new (the new release)") && ok.includes("nothing to revive"), "a mailbox on the new release and an empty list read as such");
+  // chaos round 2 (s123): a ps that failed is not "none were live", and a manager left as it was touched nobody
+  const blind = revive.describeFailedRestart("x", { ...base, manager: { pids: [] }, mailbox: { pids: [7], root: "/h/releases/new" }, pending: [] }, { managerBefore: [9], liveSet: { known: false, why: "deadline-exceeded" } }, describe);
+  assert(blind.includes("agents:  unknown — the restart couldn't read who was live (deadline-exceeded)") && !blind.includes("none were live"), "an unread live set reads as unknown, never \"none were live\"");
+  const untouched = revive.describeFailedRestart("x", { ...base, manager: { pids: [9], root: "/h/releases/new" }, mailbox: { pids: [7], root: "/h/releases/new" }, pending: [] }, { managerBefore: [9], liveSet: { known: false, why: "mesh down" } }, describe);
+  assert(untouched.includes("agents:  untouched — the restart stopped nothing"), "the same manager as before = the agents were never touched");
+  const ledger = new revive.RevivalLedger(SPACE, () => undefined);
+  ledger.unread("ps refused: timeout");
+  assert(!ledger.liveSet().known, "a ledger whose only look failed doesn't know the live set");
+  ledger.record([]);
+  assert(ledger.liveSet().known, "a look that read rows (even none) knows it");
   assert(revive.mailboxRootFromCommand("/n/node /h/releases/abc/bin/paw.ts mailbox --space s --home /h") === "/h/releases/abc", "a beacon's code root is read from its command line");
 
   // ---- 6. revive set == despawned set ----
@@ -244,6 +254,29 @@ try {
     const rt = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "commands", "runtime.ts"), "utf8");
     assert(!rt.includes("psRowAlive"), "runtime.ts no longer filters the revive set by mesh presence");
     assert(/onDespawnTargets:[\s\S]{0,200}ledger\.record\(rows\)/.test(rt), "paw restart records the despawn's own rows into the revive list");
+  }
+
+  console.log("6b. chaos round 2 (s123): the manager's ps refused — the process table names who goes down with it");
+  {
+    const { seatNamesIn } = await import("../src/seat-witness.ts");
+    const table = [
+      "  10     1 /n/node /r/bin/cotald.ts supervise --space beta COTAL_SPACE=beta COTAL_NAME=caller", // a manager that inherited stamps
+      "  11    10 claude --channels plugin:cotal COTAL_SPACE=beta COTAL_NAME=s1 COTAL_LIFECYCLE_UID=u1",
+      "  12    11 node seat.cjs COTAL_SPACE=beta COTAL_NAME=s1", // s1's MCP server: not a seat of its own
+      "  13    10 claude COTAL_SPACE=beta COTAL_NAME=s2",
+      "  14    10 claude COTAL_SPACE=beta COTAL_NAME=s2", // a second root of one name: named once
+      "  15     1 claude COTAL_SPACE=alpha COTAL_NAME=twin", // another space
+      "  16     1 bash -c sleep 9", // unstamped
+    ].join("\n");
+    const seats = seatNamesIn(table, "beta", [10]);
+    assert(seats.join() === "s1,s2", `the seats of the space, roots only, each once, never the manager (got ${seats.join(",")})`);
+    assert(seatNamesIn(table, "gamma", [10]).length === 0, "a space with no stamped process has no seat");
+    const lc = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "lifecycle.ts"), "utf8");
+    assert(/seatsWhenPsRefused\(pids\)[\s\S]{0,900}targets\.onTargets\(seats\.map/.test(lc), "stopOwnedManager owes the process table's seats a revive when the despawn's ps refused");
+    assert(/process table couldn't be read[\s\S]{0,120}nothing was stopped/.test(lc), "…and refuses to signal when it can't read the table either");
+    const rt = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "commands", "runtime.ts"), "utf8");
+    assert(/seatsWhenPsRefused: \(managerPids\) => seatNames\(space, managerPids\)/.test(rt), "paw restart hands restartManager the process-table witness");
+    assert(/withReviveLock\([\s\S]{0,400}planRestart\(await restartFacts\(/.test(rt), "paw restart decides INSIDE the revive lock (a queued restart decides on what the other left)");
   }
 
   console.log("7. 2026-11-06: a healthy slow boot is not a broken install, and gets its time");

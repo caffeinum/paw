@@ -62,13 +62,15 @@ const facts0 = {
   full: false,
   pendingRevive: false,
   managerPids: [1],
+  managerPidsBefore: [1],
   managerRoot: "/r/a",
+  mailboxRoot: "/r/a",
   targetRoot: "/r/a",
   runningRuntime: "pty",
   preferredRuntime: "pty",
   releaseOf: () => "a",
   fingerprintOf: () => "f",
-  managerAnswers: async () => true,
+  judgeManager: async () => ({ kind: "answered" as const }),
 };
 ok((await planRestart(facts0)).kind === "keep-manager", "same code, no caps → smart restart keeps the manager");
 ok((await planRestart({ ...facts0, runningSeatCap: 5, preferredSeatCap: 5 })).kind === "keep-manager", "same cap → keeps the manager");

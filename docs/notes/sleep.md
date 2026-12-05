@@ -136,6 +136,18 @@ the mesh … hard-pinned name already held by a live incarnation". The holder wa
   ("[sent 1m ago, while you were asleep]", under new ids) — B1 `2-not-once`, B2 `1-twice`, B4 `1-twice`, B10
   `1-one-shot` on every seed. `sleepAgent` now reads the slept seat's subject between the two cursors
   (`dmSeqsBetween`) and adds those seqs to `forwarded`; the stand-in's backlog from the earlier cursor stays owed.
+- **One copy per original, and a re-publish never comes back as backlog of its own (chaos round 2, B4 `4-twice`,
+  2026-12-05).** After an exit-1 wake and a re-sleep that kept the old cursor, s3 got the observer's DM twice — once
+  with one `[sent …, while you were asleep]` note, once with that note TWICE: the copy re-published to the seat that
+  died sat on that seat's subject (the next sleep's `lastId`, so its backlog), and the forward re-sent it beside its
+  original, whose `forwarded` seq a re-sleep had folded away mid-forward (and the forward then dereferenced the
+  `.waking` the re-sleep removed: "Cannot read properties of undefined (reading 'name')"). Now: a re-publish's id is
+  `sleepForwardId(original id, seat)` (a doubled forward to one seat is one copy, broker msgID dedup); `planSleepForward`
+  sends ONE copy per original per pass — a re-publish goes only when its original isn't going, unwrapped (its note
+  dropped, notes never stack); every handed-over seq AND the re-publish's own seq are recorded right after the publish
+  on whichever record holds the backlog by then (`addForwarded`: the `.waking`, else the sleep record a re-sleep
+  folded it into — then the wake stops, loud); a missing `.waking` at the start is a sentence, never a crash.
+  check:sleep R1–R10.
 - `paw restart --mailbox [--space s]` restarts only the mailbox (beacon + sleep host); no agent is touched.
 - `paw status <name>` threw `no agent` for EVERY single name since #96 (the roster-only filter ran the throwing
   `selectRows` over an empty set); `wantedNames` is the non-throwing filter. `paw ps` / `paw ls` = status.

@@ -165,12 +165,16 @@ and in a full `--profile ci` run (no `--only`) a behaviour the plan could not sc
 - **What may end a live agent** (B6, process table): `restart --full`, `restart <agent>`, `stop`, `sleep`, an
   injected kill. `paw start` and a wake (a dm to an agent with no process, the observer's DM to a sleeper, a keeper
   tick) only START one — the copy a wake started may fail on its own. A smart `paw restart` keeps every agent
-  unless it PRINTS `restarting the manager — <why>`; it is held to what it printed. (In this stack the bursts'
-  concurrent smart restarts always find the manager not answering and say so — no run here exercises the
-  keep-manager path; a test of it would need a burst-free window.)
+  unless it PRINTS `restarting the manager — <why>`; it is held to what it printed. (Until 2026-12-05 the bursts'
+  concurrent smart restarts always found the manager "not answering" — a stale verdict from one `ps` taken before
+  any lock — and bounced it twice. Since round 2 they decide inside the revive lock on a manager judged only over a
+  working link (lifecycle.md#smart-restart): a burst keeps the manager, one that meets B10's outage waits it out.)
+  An end of a SIGSTOPped stub by such a verb is that verb's, not a "replacement" (rule 4).
 
 Run locally (OrbStack/docker; `--profile local` keeps the stack under ~2.2 GB; `--profile ci` is the weekly fleet,
-~4.4 GB of limits):
+~7.4 GB of limits — paw-host 6g with NO swap (`memswap_limit` = the limit: pressure is a loud `harness-oom`, never a
+silent thrash) and 3.5 CPUs; `verdicts.json` reports `pawHostPressure` — anon/swap peaks, major faults, `memory.max`
+events, seconds of CPU throttling):
 
 ```sh
 pnpm chaos -- --seed 123 --profile local                         # every behaviour (30m window, ~45 min wall)
@@ -245,6 +249,11 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
 | close-strands-flush | `src/broker-guard.ts`: drop the `guardTeardown(P, …)` call, and `src/control.ts` back to raw `nc.drain().catch(() => nc.close())` | B1,B5 / 8 | `check:nats-teardown` T1/T2 (red 2026-12-04, guard line alone: 7 ✕, exit 13); chaos `0-loop-drained`, B1 `3-no-reason`, B5 `2-unnamed` | hermetic red 2026-12-04; chaos not yet run |
 | gate-raw | `src/lifecycle.ts` `streamCheckFailure` returns the raw error, and `meshRefusal` back to "auth-mode mismatch" for any failure | B9 / 4, B1 / 8 | `check:dm` (red 2026-12-04: 2 ✕ for the stream check alone); chaos B9 `4-alpha-unnamed`, B1 `3-no-reason` | hermetic red 2026-12-04; chaos not yet run |
 | dm-floor | `src/dm.ts` `unicastResilient`: `more` back to `tries < 6 \|\| left > 0`; `src/broker-guard.ts` without the `untilDeadline()` clamps; `src/lifecycle.ts` `withLock` back to `maxWaitMs: LIFECYCLE_LOCK_HOLD_MS` | B1 / 8 | `check:dm-deadline` (red 2026-12-04: U1/U2 for the floor, G1/G2 for the guard, L1 for the lock — each alone); chaos B1 `4-budget` | hermetic red 2026-12-04; chaos not yet run |
+| restart-plan-before-lock | `src/commands/runtime.ts` plans before `withReviveLock` and `planRestart` reads one `ps` as the verdict (= 8fdf8c3) | B6,B10,B3 / 30 ci | `scripts/e2e-restart-race.ts`: both restarts across an 8s outage bounced, a SIGSTOPped manager bounced twice | e2e red 2026-12-05 on 8fdf8c3 (6 ✕), green after |
+| forward-stale-live | `src/stale-forward.ts` settles "recipient is live" on a live-status record, `src/dm.ts` sends to it (= 8fdf8c3) | B4 / 11 | e2e-dm-wait 3b: exit 0 in 357ms to a seat SIGKILLed 1.5s earlier; check:stale-forward | e2e red 2026-12-05 on 8fdf8c3 |
+| chat-draft-dead-id | `src/chat.ts` drafts to the dead id while its target restarts (= 8fdf8c3) | B3 / 5 | check:chat-tty 24: the lines reached the new incarnation `[paw: forwarded …]` from the dead id | e2e red 2026-12-05 on 8fdf8c3 |
+| dm-unknown-behind-lock | bin/paw.ts' gate ensures (lock + manager wait) before looking a never-seen name up (= 8fdf8c3) | B1 / 7 | e2e-dm-wait 5b: 21.6s and "busy" behind a held lifecycle lock | e2e red 2026-12-05 on 8fdf8c3 |
+| slow-link-dead | `ensureMesh`'s 1s INFO probe, a fixed 1.5s readiness resolve (= 8fdf8c3) | — (no oracle) | `scripts/e2e-slow-link.ts`: "mesh unreachable" in 1.3s through a 1.5s link | e2e red 2026-12-05 on 8fdf8c3 |
 | untried | no-reconnect (revert the connector reconnect hunk / transport-node pin) → B7; inbox `--json` advances the cursor → B2 `2-json-moved-cursor`; chat outbox re-sends its head under a fresh id → B3 `3-twice`; restart skips a mesh-muted seat → B5 `1-not-revived`; hang watch reports every tick / never → B8; cron fires twice on concurrent ticks / doesn't collapse → B10 | B7 4 · B2 4 · B3 5 · B5 4 · B8/B10 18 | as named | not yet run |
 
 - **Baseline:** the weekly schedule is OFF (`.github/workflows/chaos.yml`) until the unmutated head has a recorded
@@ -300,7 +309,8 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     after a tick running across it, and lasts its planned length. The B8/B10 mutants are still untried.
   - **First full ci runs, 2026-12-05** (`--profile ci --minutes 30`, seeds 123, 4242 and 1010885373, the three run
     side by side on one OrbStack VM, 16 GB / 18 CPUs; paw-host sat AT its 3 GiB ci limit in every run
-    (`pawHostMemPeakMiB` 2971-3072, page cache included; 3196-5340 cgroup `memory.max` reclaim events, no OOM kill) —
+    (`pawHostMemPeakMiB` 2971-3072 — ANON memory, not page cache: round 2's cgroup sampling read 4-80 MiB of file
+    cache; 3196-5340 cgroup `memory.max` reclaim events, no OOM kill — the 3g cap swapped silently) —
     reclaim pressure is a candidate cause for the untriaged reds below). NOT an all-PASS: the schedule
     stays off. Round 1 (head 129ea43, the fixes above on main ed2e5f6): B6/B7/B9 PASS everywhere, everything else
     red somewhere. Round 3 (head 8aa5293, re-judged with the B5 oracle fix 59dbebc): B4/B6/B7/B8/B9/B10 PASS on
@@ -321,28 +331,154 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     recovery from no manager as a replacement; a SIGSTOPped mailbox ended by a restart/stop of its space ends the
     fault (`endedBy`) instead of failing the run.
     STILL RED, not fixed (evidence in the PR):
-    - B1 `4-unknown-slow` (every seed, PAW DESIGN): a dm to a never-seen name queues on the lifecycle lock and the
+    - [round 2: FIXED] B1 `4-unknown-slow` (every seed, PAW DESIGN): a dm to a never-seen name queues on the lifecycle lock and the
       mesh wait (`ensure()` with needManager) before it resolves the name, 17-25s. The fix is a gate that skips
       ensure() for a bare name registered nowhere here (the roster decides) — not done, it changes `paw dm`'s gate.
     - B1 `4-budget` residue (4242 round 2: 45s and 5s): the wake path (`ensureAgentSpawned`, the manager control
       calls) is still outside dm's deadline — the open item above, B4's.
-    - B2 vacuous, QUARANTINED: liveness `repliesSentInBrokerOutageAndRead` is 0 on every seed. The stub's reply 4s
+    - [round 2: un-quarantined, PASS on both seeds of its first validation] B2 vacuous, QUARANTINED: liveness `repliesSentInBrokerOutageAndRead` is 0 on every seed. The stub's reply 4s
       into the outage is refused by cotal 0.192's `cotal_dm` ("timeout publishing to …", ok:false, 10s) and the
       stub never retries, so no reply is ever sent across the outage. Needs the stub to retry as an agent would
       (and the rule to count the first attempt's time), or cotal's tool to wait out a broker restart.
-    - B3 `2-order` (123, 4242 round 3, sending side): a line chat had just marked `✕ not sent … (paw)` (0.5s after
+    - [round 2: traced and FIXED — chat drafted to a restarted target's dead id] B3 `2-order` (123, 4242 round 3, sending side): a line chat had just marked `✕ not sent … (paw)` (0.5s after
       a /retry, no retry of its own) arrived 14s later, after newer lines — chat's outbox resent a line it said
       was not sent, out of order. Not traced further.
-    - B4 `1-exit0-lost` / `4-lost`, B1 `1-lost` (1010885373): a dm to a seat SIGKILLed 2s earlier exits 0 —
+    - [round 2: FIXED] B4 `1-exit0-lost` / `4-lost`, B1 `1-lost` (1010885373): a dm to a seat SIGKILLed 2s earlier exits 0 —
       its presence still read live — and the message sits on the dead seat's subject; the stale-id forwarder
       skips DMs whose recipient "was alive when it was sent". Not fixed.
-    - B8 `1-inbox-reports` 0 (1010885373 round 1 only): the report went out while "you"'s presence was still
+    - [round 2: FIXED] B8 `1-inbox-reports` 0 (1010885373 round 1 only): the report went out while "you"'s presence was still
       re-establishing after the B10 outage; the keeper tells only humans on the roster.
-    - 1010885373 round 3: B6 `4-stopped-stub-replaced`, B10 `2-not-resumed`, B5 `1-no-answer` (one RECALL) —
+    - [round 2: triaged — the double bounce + plan collisions on s2; fixed] 1010885373 round 3: B6 `4-stopped-stub-replaced`, B10 `2-not-resumed`, B5 `1-no-answer` (one RECALL) —
       untriaged. 4242 round 2: one r1 restart took 203s (all 14 live at 52s, the CLI exited only when the B10
       outage cut its connection) — untriaged, not seen again in round 3.
-    - Harness: s123 round 3 failed as a harness error on a planned mailbox SIGKILL that found no mailbox (a
+    - [round 2: FIXED — `fault.target-gone`] Harness: s123 round 3 failed as a harness error on a planned mailbox SIGKILL that found no mailbox (a
       restart had it down); the same `endedBy` treatment for a kill is not built.
+  - **Round 2 (`fix/chaos-round2`, 2026-12-05)** — the triage of the list above, then two validation rounds. Paw
+    defects FIXED (one commit each; every one has a check, and the e2e named goes red on 8fdf8c3 — the mutant table):
+    - the double bounce (P0, every seed): smart restarts decide inside the revive lock on a manager judged only over a
+      working link (lifecycle.md#smart-restart) — a queued restart that finds the manager replaced does nothing, a down
+      or slow link is `unknown` (kept, said), a redialling manager gets the 80s rejoin window, a pending revive list
+      keeps the manager, a despawn whose ps refuses reads the seats off the process table; `e2e-restart-race`;
+    - B4 `1-exit0-lost`/`4-lost` (and the forwarder side of B1 `1-lost`): `paw dm` never exits 0 to a seat whose
+      heartbeat is overdue and that cotal ages out, and the forwarder settles "live" only on a heartbeat after the DM
+      (messaging.md); `e2e-dm-wait` 3b;
+    - B3 `2-order`: chat holds lines while its target's incarnation is down and re-addresses what is still queued,
+      same msg ids (chat.md#a-target-that-restarts-mid-chat-2026-12-05); `check:chat-tty` 24;
+    - B1 `4-unknown-slow`: a never-seen bare name is answered from the roster before the lifecycle lock; e2e-dm-wait 5b;
+    - B4 `4-twice` (race): the sleep host forwards one copy per original and records each re-publish's own seq
+      (sleep.md); check:sleep R1-R10;
+    - slow links (item 10, no oracle): `ensureMesh` probes with 5s, the running-manager wait measures the link and fits
+      its probe to it, a slow link is said as one (lifecycle.md); `e2e-slow-link`;
+    - B8 `1-inbox-reports`: the hang report always reaches this home's own human (cli.md#keeper-hang-watch-2026-12-01).
+    Harness: B2 UN-QUARANTINED — its three replies have their own stimuli (lane `b2`, a timed reply inside each
+    mailbox-stop, planned replies retried for 2 min like an agent with `calledAt` = the first attempt), mailbox faults
+    start 60s+ after a B6 burst; B1 `4-unknown-slow` is excused by the broker faults a dm met, not its wording, with 4
+    link delays more under a latency toxic; B6 rule 4 exempts a stopped stub ended by a verb that may end it; a planned
+    mailbox kill that finds none, ended by the previous kill or a restart/stop, is `fault.target-gone`; B6's explicit
+    restart is of twin and its busy turns stay off B10's cron agents and B5's probes; the link-cut dm has
+    `--wait-for 45` (the trial only "passed" by the exit0-lost bug); paw-host 6g, no swap, 3.5 CPUs, `pawHostPressure`.
+    **Round 2 runs** (`--profile ci --minutes 30`, two stacks side by side on the OrbStack VM, 15.7 GiB / 18 CPUs;
+    images tagged `r2`/`r2b`, not `:local`):
+    - first, head 8e44098 (the triage's paw fixes + harness; before the slow-link, rejoin, own-human, retarget-by-id
+      and plan-placement commits) — 1010885373: B2/B3/B6/B7/B9/B10 PASS, B1 vacuous (proxy-disable delivery, link-cut),
+      B4 vacuous (never-join said no), B5 FAIL (r1 pushed to 945s took 319s), B8 FAIL (inbox report); 123: B2/B6/B7/
+      B9/B10 PASS, B1 `4-unknown-slow` ×1, B3 `2-order` ×1 (a line retrying to the old id), B4 `5-dead-shown-live` ×1,
+      B5 `1-not-revived` ×2, B8. The 840s burst inside B10's outage bounced ONCE (a redialling manager read "silent"
+      at 21s) and the queued restart did nothing — no double bounce. Memory: anon peak 3579/3871 MiB, no swap, no
+      `memory.max` event, 166/192s throttled.
+    - second, head 336bc23 (everything but the last two commits) — 4242: B2/B3/B4/B6/B7/B8/B9/B10 PASS, B1 FAIL
+      `3-no-reason` ×2 (the slow-link refusal lacked a vocabulary word — fixed in 136ce31), B5 FAIL (below); 123:
+      B2/B4/B6/B7/B8/B9/B10 PASS, B1 `3-no-reason` ×3 (same) + `4-unknown-slow` ×1 (21.2s, the read's cap — 9a0b1c1),
+      B3 `5-reply-unseen` ×1 (below), B5 FAIL (below). The 840s burst kept the manager (no bounce at all). Memory: anon
+      peak 4146/3989 MiB, no swap, no `memory.max` event, 257/231s throttled. Not an all-PASS: the schedule stays off.
+    STILL OPEN after round 2:
+    - [round 3: FIXED — the nats.js abandoned dial] B5 `1-no-reading` + `1-not-revived` (both seeds, round 2b): r1's `paw restart --full` printed `brought back
+      14/14` but its process lived on until 820.1s — the instant B10's outage stopped nats — so a connection it opened
+      was never closed (round 1's "4242 round 2: r1 took 203s" was this). The oracle judges from the CLI's end, so the
+      after-reading predates it and the roster window meets the outage; the agents were live at 666-668s. Leak not
+      found yet: run that restart in a private stack under `why-is-node-running`.
+    - [round 3: FIXED — placement redesign] B4 never-join "said no" (vacuous on 1010885373): the woken never-join seat holds 125s, paw's honest join wait for
+      a fresh session with a live pid is 60s + 120s, so the cleanup stop and recovery wake satisfy the dm. Holding the
+      variant past the wait made 109/300 plans unschedulable — the trial needs a placement redesign.
+    - [round 3: harness — the forced dm waits 120s, the class keeps off bursts and B10's aftermath] B1 `delivered-during-proxy-disable` (seed-dependent): after a 45s outage the manager and every client redial on
+      the broker guard's backoff (up to 60s), so a dm started inside the window rarely lands within its 20s budget.
+    - B3 `5-reply-unseen` (123 round 2b): a reply sent during B1's 45s proxy-disable never reached a chat that was still
+      reconnecting (the same backoff) when it quit 50s later.
+    - [round 3: an oracle race in 123 round 3a — the stub booted 0.1s before the read; 2a not re-checked] B4 `5-dead-shown-live` (123 round 2a): `paw status` read s3 live 25s after its stub was SIGKILLed, and dms then
+      sent at once — consistent with the stub's MCP seat outliving its claude; not confirmed.
+    - P3: a restart drops DMs a busy seat received but never handed to its agent (the forwarder skips "alive when
+      sent"); B1 `1-lost` race (item 9): no dedicated test (it needs real seats) — item 1 removes the trigger.
+    - On 8fdf8c3 too, unrelated: check:space-routing (`plugin` unclassified), check:chat's draft re-head assertion,
+      check:broker-backoff part B.
+  - **Round 3 (`fix/chaos-round2` continued, 2026-12-05)** — validation of round 2's head, two fix rounds, a final run.
+    Paw defects FIXED (one commit each, each with a check that fails on the code before it):
+    - the abandoned nats.js dial (c899529): nats-core's `dial()` races `transport.connect()` against the connect
+      timeout, and `NodeTransport._closed()` returned early for a connection that never finished, so a dial whose TCP
+      connect or INFO greeting hung (toxiproxy's `timeout` toxic) kept its socket — and the CLI's event loop — until the
+      peer hung up. That was round 2's open B5 leak: `paw restart --full` printed `brought back 14/14` and lived 200s
+      on. Both patched copies (transport-node, the connector's mcp.cjs) now destroy what the unfinished transport
+      opened (sandbox.md#mesh-reconnect); check:nats-reconnect;
+    - a DM to a retired sleep stand-in (1c90e22): skipped as "the sleep host's" after the wake, read by nobody (B4
+      `4-lost`, 4242); and a waking name's DM to an incarnation the sleep host doesn't read (9a2cacb, B4 `4-lost`,
+      4242 3c) — messaging.md; check:stale-forward;
+    - `/quit` listed lines as `not sent` and the outbox sent 27 of them during the teardown (2d79507, B3
+      `4-unsent-arrived` ×28, 1010885373): `Outbox.close`, published lines listed as `unconfirmed` (chat.md); check:chat;
+    - a spawn refused "still reconciling accepted goals at boot; retry shortly" was final (5e775ed): `paw restart
+      --full` revived 0/14 (4242 3b); spawnPinned retries it 20s (addressing.md); check:wake-gate;
+    - a `--wait-for 25` dm gave up at 7.8s / 10.9s when the wake's first ps met a reset link or a closed control
+      connection (fa7e217, d76a139, B1 `4-budget`): the resolve is re-run within the budget (`isManagerLinkDrop`,
+      messaging.md); check:dm-deadline R4.
+    Harness/oracle fixes (B-rule wording unchanged unless said): B4 never-join holds past paw's honest no (+205s, one dm,
+    shielded through its wait), trials placed first-fit, failing variants' cleanup + recovery reserved (b4rec) and the
+    recovery dm `--wait-for 120`; B10's aftermath (905-1035s, the 840s burst's restarts hold the lock) binds every lane
+    fault; proxy-disable's second forced dm waits 120s and the class keeps off B6 bursts; B2's outage-reply dm waits
+    35s with its 45s lead clear; B3 gets one short chat fault (sliding, in the aftermath); B10's one-shot goes to s2
+    (out of B4's pool); B5's failure outage is 240s (150s was waited out — exit 0, the failure path never ran). Oracles:
+    B10 two-in-a-minute excuses a slow link (a late fire, not a second one); B4 dead-shown-live needs the agent dead
+    through the read; B5 revival = live in any roster reading of the bound; B9 `paw start` budget adds B4's sabotaged
+    boots; B1 4-budget allows 4 link delays and an unknown name's read 6 (paw's own 16s cap read as slow); B3 doesn't
+    judge `unconfirmed` lines as unsent; the stub parses cotal 0.192's `(broker redelivery, delivery N: …)`; B1's forced
+    dms have their own lane (b1f); never-join's cleanup + recovery run after its dm has answered (driver group). Plans:
+    15/300 seeded plans can't schedule B1 (6 of them B2) — was 0 before round 3: the 30-min window is over-subscribed
+    by B4's longer trials, the aftermath and the burst clearances.
+    **Round 3 runs** (`--profile ci --minutes 30`, two stacks side by side, 15.7 GiB / 18 CPUs; images `r3*`):
+    - 3a, head 1608922 (round 2's head as handed over): 123 — B2/B3/B6-B10 PASS; B1 vacuous (no dm could deliver in
+      reset-bursts/proxy-disable: B6's 840s burst restarts held the lock through 1028s), B4 `5-dead-shown-live` (oracle
+      race), B5 `1-not-revived` (oracle read the last roster, inside B10's outage). 4242 — B3/B6-B9 PASS; B1, B2 vacuous
+      (same lock), B4 `4-lost` (retired stand-in), B5 `1-no-reading` (the leak: r1 lived 203s), B10 `2-two-in-a-minute`
+      (a late fire under a slow link).
+    - 3b, paw c899529 (nats fix) + never-join plan: 1010885373 — B2/B4/B5/B6/B7/B8/B10 PASS (B5 and B4's never-join
+      green for the first time); B1 vacuous, B3 `4-unsent-arrived` ×28 (quit), B9 `3-beta-hung` (108s: B4's sabotaged
+      boots under `paw start`). 455188487 (new random seed) — the same B9, B1 vacuous, harness error (s3 down for a
+      SIGKILL: its never-join recovery met another trial's nats-restart).
+    - 3c, 2d79507: 1010885373 — everything PASS but B5 vacuous (the 150s failure outage was waited out); 455188487 —
+      B4 `1-slow-no` 246s, B10 `1-one-shot` (one-shot on s3 inside B4); 123 — B1 `4-budget` 40.3s, B2 vacuous; 4242 —
+      B5 `2-no-recovery` (boot-reconcile refusal), B10 one-shot, B1/B3 vacuous, harness error.
+    - 3d/3e, 3d52ede/0d3a55d: 123 — B1/B2 vacuous (a mailbox kill inside the aftermath; the forced dm queued 51-61s in
+      the b1 lane), rest PASS; 4242 — B4 `4-lost` (waking-name forwarder) on 3d, then **ALL PASS on 0d3a55d**.
+    - fdac015: **4242 ALL PASS**; 123 B2 vacuous (outage reply met the lock after a reset-bursts); 1010885373 B1 `4-budget`
+      7.8s (link drop under the wake's ps) + B3 `2-order` (L65 redelivered past newer lines, see below); 455188487 B3
+      `2-order` (same), B1 `4-unknown-slow` 15.4s, B4 vacuous (never-join's dm queued on the aftermath's lock).
+    - **final**, d262343 (1010885373, 455188487) and 9c5695b (123, 4242), image r3g: **123 ALL PASS**; **1010885373 and
+      455188487 ALL PASS** once re-judged with 9c5695b's B1 oracle (the only change between the two heads: they first
+      read B1 `4-unknown-slow` at 15.1s/16.0s against the old 15.0s bound — paw's answer was right, at its own 16s read
+      cap); 4242 B1 `4-budget` 10.9s (a closed control connection — fixed in d76a139) and
+      `delivered-during-proxy-disable` false (the 120s dm met the lock again), every other behaviour PASS.
+      Re-run on **d76a139** (image r3h): **123 ALL PASS again** (exit 0); 4242 every behaviour PASS but B1 vacuous
+      (`delivered-during-reset-bursts` — no dm forced into the 18s reset burst landed), no violation anywhere.
+      **3 seeds all-PASS: 123 (twice), 1010885373, 455188487** — the bar for the weekly schedule; it is NOT enabled here.
+      Memory: anon peak 3472-4234 MiB of 6g, no swap, no `memory.max` event, 135-197s CPU-throttled per run.
+    STILL OPEN after round 3:
+    - B1 `delivered-during-proxy-disable` / B2's outage reply (seed-dependent): after an outage the manager redials at the
+      broker guard's backoff (up to 60s) and restarts/ticks queue on beta's lifecycle lock, so a dm in or right after a
+      network fault meets "space beta is busy". The plan's clearances (aftermath, bursts, leads) cost schedulability;
+      the real fix is paw-side: a dm to a live agent shouldn't need the lifecycle lock or the manager.
+    - B3 `2-order`, receiving side (fdac015, two seeds): a seat lost L65's first delivery during B3's 20s timeout toxic and
+      cotal redelivered it after ack_wait, past 30-40 newer lines — at-least-once redelivery reorders; not paw's to fix in
+      the chat client.
+    - 15/300 seeded plans can't schedule B1 at 30 min.
+    - On 8fdf8c3 too, unrelated: check:space-routing (`plugin` unclassified), check:chat's draft re-head assertion,
+      check:broker-backoff part B.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a

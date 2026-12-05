@@ -40,8 +40,36 @@ export function seatPidsIn(psText: string, key: SeatKey): number[] {
 
 /** The seat's root pids, from one `ps` of every process with its environment. */
 export function seatPids(key: SeatKey): number[] {
-  const out = execFileSync("ps", [...PS_ALL_ENV, "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 });
-  return seatPidsIn(out, key);
+  return seatPidsIn(psWithEnv(), key);
+}
+
+/** One `ps` of every process with its environment. A `ps` that fails THROWS: "couldn't look" is never "none". */
+function psWithEnv(): string {
+  return execFileSync("ps", [...PS_ALL_ENV, "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 });
+}
+
+/** Pure: the names of every seat ROOT stamped with `space` in `ps <env> -o pid=,ppid=,command=` output. A root is a
+ *  stamped process whose parent isn't another stamped one (its MCP servers and shells inherit the stamps); the
+ *  manager's own pids are never seats, and a seat whose parent is the manager is a root even if the manager
+ *  happened to inherit stamps. Sorted, each name once. */
+export function seatNamesIn(psText: string, space: string, managerPids: readonly number[] = []): string[] {
+  const managers = new Set(managerPids);
+  const hits: { pid: number; ppid: number; name: string }[] = [];
+  for (const line of psText.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const name = envVal(m[3], "COTAL_NAME");
+    if (!name || envVal(m[3], "COTAL_SPACE") !== space || managers.has(Number(m[1]))) continue;
+    hits.push({ pid: Number(m[1]), ppid: Number(m[2]), name });
+  }
+  const stamped = new Set(hits.map((h) => h.pid));
+  return [...new Set(hits.filter((h) => !stamped.has(h.ppid)).map((h) => h.name))].sort();
+}
+
+/** Every seat of `space` the process table shows — the witness `paw restart` falls back on when the manager's
+ *  ps refused (src/lifecycle.ts stopOwnedManager). Throws when `ps` itself fails. */
+export function seatNames(space: string, managerPids: readonly number[] = []): string[] {
+  return seatNamesIn(psWithEnv(), space, managerPids);
 }
 
 /** Is `pid` a running process (signal 0: exists, and is ours to signal)? */
