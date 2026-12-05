@@ -17,9 +17,12 @@ export function b10(ix) {
   if (oneFirst.length !== 1) v.push({ rule: "1-one-shot", msg: `the one-shot CRON-1 reached ${cron.oneShot.agent} as ${oneFirst.length} message(s) from "cron" (want exactly 1)`, refs: one.map(ref) });
   else if (oneLive.length > 1 + REDELIVERY_BOUND) v.push({ rule: "1-one-shot", msg: `the one-shot CRON-1 reached ${cron.oneShot.agent} ${oneLive.length} times (want 1, at most ${REDELIVERY_BOUND} marked re-delivery)`, refs: oneLive.map(ref) });
   for (const r of one.filter((r) => r.fromName !== "cron")) v.push({ rule: "1-sender", msg: `a cron fire reached ${r.name} as from "${r.fromName}", not "cron"`, refs: [ref(r)] });
-  // (2) recurring: at most one catch-up after the pause; never two fires in one minute (outside a broker outage)
+  // (2) recurring: at most one catch-up after the pause; never two fires in one minute (outside a broker outage or a
+  // slow link). Judged by when a fire ARRIVED, so a fire delivered late reads as a second one: under a 1.5-2.5s link a
+  // keeper tick ran 103s and its one fire (the missed minutes collapsed) reached s2 56s after the tick claimed it, 52s
+  // before the next tick's on-time fire (4242 round 3) — two arrivals in a minute, one fire per minute
   const rec = ix.recv.filter((r) => r.space === "beta" && r.name === cron.recurring.agent && (r.text ?? "").includes(`CRON-R ${cron.recurring.tag}`) && fromCron(r)).sort((a, b) => a.t - b.t);
-  const outage = ix.faults.filter((f) => ["nats-down", "proxy-disable", "iptables-drop", "stub-stop"].includes(f.fault) || (f.fault === "toxic" && f.params?.type === "timeout"));
+  const outage = ix.faults.filter((f) => ["nats-down", "proxy-disable", "iptables-drop", "stub-stop"].includes(f.fault) || (f.fault === "toxic" && ["timeout", "latency"].includes(f.params?.type)));
   const nearOutage = (t) => outage.some((f) => t >= f.begin && t <= f.end + 3 * MIN);
   const byMinute = new Map();
   for (const r of rec) (byMinute.get(Math.floor(r.t / MIN)) ?? byMinute.set(Math.floor(r.t / MIN), []).get(Math.floor(r.t / MIN))).push(r);
