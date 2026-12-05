@@ -178,6 +178,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     // a broker outage across the cron one-shot's due time: total broker-unreachable time inside the freeze ≤ 90s
     hostFault({ at: 820 * S, fault: "nats-down", downMs: 75 * S, behaviour: "B10" });
     tl.add("b10-broker", 815 * S, 905 * S, ["net", "fault"]);
+    // and its aftermath: B6's 840s burst runs its restarts inside the outage, they wait it out and hold beta's lifecycle
+    // lock until ~1030s (round 3: 1028s), while every client redials at the broker guard's 60s cap — a B1 class placed
+    // there met "space beta is busy" on every dm and no dm could deliver (123/4242, round 3)
+    tl.add("b10-aftermath", 905 * S, 1035 * S, ["net"]);
     // two ticks at the same moment, and one SIGKILLed mid-run
     step({ at: 960 * S, kind: "keeper-burst", behaviour: "B10" });
     step({ at: 1020 * S, kind: "keeper-kill", afterMs: 3 * S, behaviour: "B10" });
@@ -369,10 +373,14 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const apart = () => (c.net && c.fault !== "nats-down" ? tl.clear(at - 2 * S, at + len + 5 * S, "sigstop") : c.sigstop ? tl.clear(at - 2 * S, at + len + 20 * S, "toxi") : true);
       // a fault B2 hangs a reply on (the reply dm goes out up to 40s ahead): the replying stub must live through it
       const replyClear = () => !B2_REPLY_FAULTS.has(c.fault) || tl.clear(at - 45 * S, at + len, "restart");
-      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && clearOfBursts(c, at, len))) at += 5 * S;
+      // a nats-down carries B2's outage reply, whose dm goes 40s ahead: that dm needs a working link (4242 round 3: it
+      // ran inside the proxy-disable before, "space beta is busy", and B2 was vacuous)
+      const leadClear = () => c.fault !== "nats-down" || (tl.clear(at - 45 * S, at, "net") && tl.clear(at - 45 * S, at, "lane"));
+      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && leadClear() && clearOfBursts(c, at, len))) at += 5 * S;
       if (at + len >= chaosTo) continue;
       lane.push({ ...c, at, len });
       tl.add(`lane-${c.fault}-${at}`, at, at + len, c.net ? ["lane", "fault"] : ["lane"]);
+      if (c.fault === "nats-down") tl.add(`lane-lead-${at}`, at - 45 * S, at, ["lane"]);
       if (c.net && c.fault !== "nats-down") tl.add(`lane-toxi-${at}`, at - 2 * S, at + len + 5 * S, ["toxi"]);
       if (c.sigstop) tl.add(`lane-sigstop-${at}`, at - 2 * S, at + len + 20 * S, ["sigstop"]);
     }
@@ -599,7 +607,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
     for (const f of host.filter((h) => h.behaviour === "B1")) {
       dm(f.at + 2 * S, { waitFor: f.fault === "proxy-disable" ? 25 : undefined, tag: { forced: f.fault } });
-      dm(f.at + Math.min(10 * S, (f.durationMs ?? f.downMs) / 2), { tag: { forced: f.fault } });
+      // the second waits the outage out: a 20s dm 10s into a 45s proxy-disable can't outlive it, so that class's delivery
+      // rested on a Poisson dm landing in the last seconds (vacuous on 123 and 4242, round 3). 120s = the 35s left +
+      // the broker guard's 60s redial cap + the wake.
+      dm(f.at + Math.min(10 * S, (f.durationMs ?? f.downMs) / 2), { waitFor: f.fault === "proxy-disable" ? 120 : undefined, tag: { forced: f.fault } });
     }
     for (const f of steps.filter((s) => s.fault?.fault === "mailbox-kill")) dm(f.at + 9 * S, { tag: { forced: "mailbox-kill" } });
     // B2: a reply in flight while NO mailbox runs — a dm whose answer comes 8s after it lands (it lands 0.5-4s after
