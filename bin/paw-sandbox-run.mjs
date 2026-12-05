@@ -10,6 +10,7 @@
  *    instead and kept fresh (./paw-sandbox-kitauth.mjs startKitAuthMirror).
  * 2. Removes this agent's leftover containers (a predecessor that was SIGKILLed before it could clean up) —
  *    bounded, escalating to a SIGKILL of the VM process (./paw-sandbox-kill.mjs); one that won't go fails loud.
+ *    With none left, a kit lock in its transcript store is stale (a pid of a gone VM) and is removed, logged.
  * 3. Runs `container run` on the seat's pty (stdin/stdout — the VM's tty) and exits with its code. The run
  *    CLI's own STDERR (its progress and its errors, e.g. a missing image) goes to `--log`, beside this
  *    launcher's own lines: the pty is claude's screen, and the manager keeps no copy of it.
@@ -18,13 +19,13 @@
  *    of the VM process — a wedged guest answers neither) is started (it outlives the manager's SIGKILL 3s
  *    later) and this process exits once the run CLI does.
  * 6. Watches the guest: a VM that stops answering `container exec` (memory exhaustion) is killed and this
- *    launcher exits 75, so the manager's supervise policy restarts the seat (see the watchdog below).
+ *    launcher exits 75: the seat ends, loud, and the wake gate revives it (see the watchdog below).
  * 5. Forwards every TCP port listening in the VM to the same port on the host's loopback (./paw-sandbox-forward.mjs;
  *    `--forward off` = persona `sandboxForward: false`), listing them in `forwards.json` beside `--log`.
  * Plain node ESM, no dependencies: it starts in the manager's node without tsx.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, mkdirSync, openSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { containerTransport, startForwarder } from "./paw-sandbox-forward.mjs";
@@ -114,6 +115,27 @@ if (stale.length) {
   }
 }
 
+// A kit seat's single-writer lock (`<transcript>.kit.lock`) records a pid from its VM's OWN pid namespace. A VM that
+// went down without kit's clean exit (stopped, wedged, outlived by its manager) leaves the lock behind, and the next
+// VM's kit runs under the same low pid — so kit reads the lock as held by a live process (itself) and exits 1 at
+// launch, every time. Every writer of this agent's store runs in this agent's VM, and none is left (above): a lock in
+// the store now is stale. A launch with no store mount has none.
+const STORE_MOUNT = ":/paw/claude";
+const store = run.find((a, k) => run[k - 1] === "-v" && a.endsWith(STORE_MOUNT))?.slice(0, -STORE_MOUNT.length);
+const projects = store ? join(store, "projects") : undefined;
+if (projects && existsSync(projects)) {
+  for (const slug of readdirSync(projects)) {
+    const dir = join(projects, slug);
+    if (!statSync(dir).isDirectory()) continue;
+    for (const f of readdirSync(dir).filter((f) => f.endsWith(".kit.lock"))) {
+      const lock = join(dir, f);
+      const holder = readFileSync(lock, "utf8").trim();
+      rmSync(lock);
+      note(`removed the stale kit lock ${lock} (pid ${holder} of a VM that no longer runs)`);
+    }
+  }
+}
+
 // The seat's creds mirror (src/sandbox.ts): the manager renews the agent's creds by an atomic rename on the
 // host, which the VM's read-only mirror dir only sees once it is copied in again — tmp + rename inside the
 // mirror, so the seat never reads half a file.
@@ -154,8 +176,9 @@ const forwarder =
 // mesh heartbeat flaps, then stops for good — while `container run` and this launcher look perfectly alive to
 // the manager, so the seat sat "offline … process running" with DMs queued forever. Every probe is a
 // trivial `container exec <id> true`; after FAILS consecutive failures (once the VM answered at least once)
-// the VM is killed for certain and this launcher exits WEDGED_EXIT — a seat exit the manager's supervise
-// policy (src/sandbox.ts SANDBOX_SUPERVISE) restarts in place, same identity, queued DMs kept.
+// the VM is killed for certain and this launcher exits WEDGED_EXIT. The seat ends there: paw asks the manager for no
+// restart policy (cotal 0.192 refuses `supervise` on pty), so the wake gate brings it back — `paw dm`, the sleep host,
+// `paw start` — resuming its pin (docs/notes/sandbox.md#a-wedged-vm).
 const WEDGED_EXIT = 75;
 const envInt = (k, dflt) => {
   const v = process.env[k];
@@ -199,7 +222,7 @@ const watchdog = (() => {
       clearInterval(timer);
       wedged = true;
       forwarder?.stop();
-      note(`watchdog: ${name} is WEDGED — ${failures} probes in a row failed (last: ${last}); its guest is not running anything (out of memory? raise its sandboxMemory). Killing the VM so the seat restarts`);
+      note(`watchdog: ${name} is WEDGED — ${failures} probes in a row failed (last: ${last}); its guest is not running anything (out of memory? raise its sandboxMemory). Killing the VM; the seat ends — a DM (\`paw dm\`) or \`paw start\` brings it back`);
       try {
         forceRemoveContainers(container, [name], { note, deleteTimeoutMs: 5_000 });
       } catch (e) {
