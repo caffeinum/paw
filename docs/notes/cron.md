@@ -52,10 +52,10 @@ date and no time (`2027-01-15`) fails loud asking for `"2027-01-15 HH:MM"` (Date
 midnight); the usage line now shows the date form.
 
 ## Firing
-- Rides the global keeper tick (`paw global`, launchd 60s `StartInterval`): `cronSweep` runs right after the
-  hang watch, BEFORE global is brought up and before the other spaces' sweeps (2026-12-04, chaos B10: a fire
-  queued behind global's ensure() and another space's frozen manager slid into a broker outage and missed its
-  period). It keeps its own `ensure()` of each target space. It sweeps EVERY space under `$PAW_HOME` with a store.
+- Rides the global keeper tick (`paw global`, launchd 60s `StartInterval`): `cronSweep` runs first, side by side
+  with the hang watch (neither awaits the other), BEFORE global is brought up and before the other spaces'
+  sweeps (2026-12-04, chaos B10: a fire queued behind global's ensure(), another space's frozen manager and the
+  hang watch's capped probe of it slid into a broker outage and missed its period). It keeps its own `ensure()` of each target space. It sweeps EVERY space under `$PAW_HOME` with a store.
   `paw cron tick` runs the same sweep by hand.
 - Claim under the lock (`lastFiredAt = now`), deliver outside it, settle under it. Due = next occurrence
   after `lastFiredAt ?? createdAt` ≤ now, so missed fires (machine asleep) collapse into ONE fire.

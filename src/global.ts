@@ -61,17 +61,21 @@ function parseSpace(argv: string[]): string | undefined {
 
 async function globalUp(argv: string[]): Promise<void> {
   const space = parseSpace(argv) ?? resolveSpace();
-  // The hang watch (src/hangwatch.ts) goes FIRST: everything after it may itself wait on a hung manager —
-  // this space's own ensure() included. Every manager of this home, probed with a hard cap; a sustained
-  // silence is reported once, never acted on. A failure is logged, never fails the tick.
-  const silent = await import("./hangwatch.ts")
-    .then(async (m) => m.silentSpaces(await m.hangwatchSweep()))
-    .catch((e: Error) => (console.error(`paw keeper: hang watch failed: ${e.message}`), new Map<string, string>()));
-  // `paw cron` fires next (every space), BEFORE global's bring-up and the other spaces' sweeps: a scheduled
-  // wake-up must not wait on the wake authority's ensure() or on another space's manager answering (B10: a fire
-  // queued behind them slid into a broker outage and missed its period). Cron keeps its own ensure() of the
-  // target space; a failed fire is logged NOT delivered. A fire is a DM, nothing else.
-  await cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`));
+  // The hang watch (src/hangwatch.ts) and `paw cron` go FIRST, side by side; everything after them may itself
+  // wait on a hung manager — this space's own ensure() included.
+  //  - the hang watch: every manager of this home, probed with a hard cap; a sustained silence is reported once,
+  //    never acted on.
+  //  - cron (every space): a scheduled wake-up must not wait on the wake authority's ensure(), on another space's
+  //    manager answering, nor on the hang watch's capped probe of a frozen one (B10: a fire queued behind them slid
+  //    into a broker outage and missed its period). Cron keeps its own ensure() of the target space; a failed fire
+  //    is logged NOT delivered. A fire is a DM, nothing else.
+  // Neither waits on the other and a failure of either is logged, never fails the tick.
+  const [silent] = await Promise.all([
+    import("./hangwatch.ts")
+      .then(async (m) => m.silentSpaces(await m.hangwatchSweep()))
+      .catch((e: Error) => (console.error(`paw keeper: hang watch failed: ${e.message}`), new Map<string, string>())),
+    cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`)),
+  ]);
   // GitHub PR activity → DMs from "github" (src/github-relay.ts): one sweep per machine over every space, after
   // global and whether or not bringing global up worked.
   const githubAfter = () =>
