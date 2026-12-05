@@ -490,7 +490,10 @@ Three layers, cheapest first:
   no fresh presence: name it via the ledger → exactly ONE live non-stand-in instance of that name →
   re-publish under the ORIGINAL sender's subject (same move as the sleep host), body/replyTo kept,
   a `[paw: forwarded — …previous instance (<id>)…]` part first, deterministic msgID. Pure rules in
-  `decideForward`: unknown id → leave it; asleep/waking name → the sleep host's; a DM to a sleep stand-in
+  `decideForward`: unknown id → leave it; asleep/waking name → the sleep host's, but only for the subjects it reads
+  (its stand-in and the incarnation it slept, `rec.lastId`): a DM to another incarnation of a waking name — one a
+  recovery wake brought up beside a failing sleep wake, then died — is forwarded like any dead id (2026-12-05, chaos
+  round 3c B4 `4-lost`: nobody read it); a DM to a sleep stand-in
   sent while it stood in (its last presence write at/after the DM) → the sleep host's, the wake re-delivers it;
   one sent to a stand-in that had already retired is a dead id of its name like any other (2026-12-05, chaos round
   3 B4 `4-lost`: s3 crashed after waking from a sleep, a peer's by-name DM with every s3 record offline went to the

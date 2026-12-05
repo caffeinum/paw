@@ -31,7 +31,7 @@ import { connect } from "@nats-io/transport-node";
 import { DeliverPolicy, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { backoffMs } from "./broker-guard.ts";
 import { dmSender } from "./sleep-host.ts";
-import { isAsleep, readWakingRecord } from "./sleep-state.ts";
+import { isAsleep, readSleepRecord, readWakingRecord } from "./sleep-state.ts";
 import { isStandIn, presenceLive } from "./roster.ts";
 import { ledgerName, observe, pruneLedger, readLedger, writeLedger, type Ledger } from "./peer-ledger.ts";
 import { forwardId, forwardNote } from "./forward-mark.ts";
@@ -71,6 +71,9 @@ export function decideForward(a: {
   sentAt: number;
   /** The recipient is a sleep stand-in seen on the roster: whose name it held, and its last presence write. */
   standIn?: { name: string; last: number };
+  /** Does the sleep host read this recipient's subject for `name` (its stand-in, or the incarnation it slept)? Absent:
+   *  every DM of an asleep/waking name is the sleep host's. */
+  sleepReads?: (name: string, recipient: string) => boolean;
 }): ForwardDecision {
   if (a.alreadyForwarded) return { action: "skip", reason: "already forwarded" };
   const seen = a.ledger[a.recipient];
@@ -89,7 +92,10 @@ export function decideForward(a: {
   if (!a.standIn && STAND_IN.test(a.recipient)) return { action: "skip", reason: "recipient is a sleep stand-in never seen on the roster (sleep host's)" };
   const name = a.standIn?.name ?? ledgerName(a.ledger, a.recipient);
   if (!name) return { action: "skip", reason: "recipient id unknown to the ledger — not guessing a name" };
-  if (a.asleep(name)) return { action: "skip", reason: `${name} is asleep/waking — the sleep host owns its mail` };
+  // Only the subjects the sleep host reads are its mail. A DM to an incarnation that came up while the record was still
+  // waking (a recovery wake beside a failing sleep wake) and then died is read by nobody but this forwarder — 4242
+  // round 3c, B4 `4-lost`: s4 crashed while its sleep record was waking, and the observer's DM to it was dropped.
+  if (a.asleep(name) && (a.sleepReads?.(name, a.recipient) ?? true)) return { action: "skip", reason: `${name} is asleep/waking — the sleep host owns its mail` };
   if (!a.rosterFresh) return { action: "hold", reason: "roster not current — can't tell who is live" };
   const targets = a.live.filter((p) => p.name === name && p.id !== a.recipient);
   if (targets.length === 0) return { action: "hold", reason: `no live instance of ${name} yet` };
@@ -189,6 +195,10 @@ export async function startStaleForwarder(space: string, server: string): Promis
   writeState(space, state);
 
   const asleep = (name: string) => isAsleep(space, name) || readWakingRecord(space, name) !== undefined;
+  const sleepReads = (name: string, recipient: string) => {
+    const rec = readSleepRecord(space, name) ?? readWakingRecord(space, name);
+    return !rec || recipient === rec.lastId || isStandIn(space, name, recipient);
+  };
   /** Held seqs whose hold was logged (a dead id's hold is said once, never on every tick). */
   const holdSaid = new Set<number>();
 
@@ -210,6 +220,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
       live: livePeers(space, ep.getRoster(), Date.now()),
       rosterFresh: ep.presenceView().fresh,
       asleep,
+      sleepReads,
       alreadyForwarded: state.done.includes(origId),
       sentAt: typeof data.ts === "number" ? data.ts : Date.now(),
       standIn: standIns.get(recipient),

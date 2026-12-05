@@ -89,6 +89,15 @@ ok("an id the ledger doesn't know is never guessed", F.decideForward({ ...base, 
 ok("never forwarded twice", F.decideForward({ ...base, alreadyForwarded: true }).action === "skip");
 ok("recipient seen alive at/after send (catch-up) → skip", F.decideForward({ ...base, sentAt: 1500 }).action === "skip");
 ok("a sleeping/waking name belongs to the sleep host", F.decideForward({ ...base, asleep: (n) => n === "evals" }).action === "skip");
+{
+  // 4242 round 3c, B4 `4-lost`: s4's sleep record was still waking (two failed wakes) while a recovery wake had brought up
+  // another incarnation; that one was SIGKILLed and a DM to it was skipped as the sleep host's, which reads only its
+  // stand-in and the incarnation it slept (rec.lastId)
+  const waking = { ...base, asleep: (n: string) => n === "evals" };
+  ok("a waking name's DM to the incarnation it slept is the sleep host's", F.decideForward({ ...waking, sleepReads: (_n, r) => r === OLD }).action === "skip");
+  const other = F.decideForward({ ...waking, sleepReads: () => false });
+  ok("a waking name's DM to an incarnation the sleep host doesn't read is forwarded to the live one", other.action === "forward" && other.to === NEW, JSON.stringify(other));
+}
 ok("a stand-in recipient belongs to the sleep host", F.decideForward({ ...base, recipient: `local.${standInActor("s1", "evals")}` }).action === "skip");
 {
   // chaos 4242 round 3, B4 `4-lost`: s3 woke from a sleep, crashed later, and the observer's by-name DM (every s3 record
