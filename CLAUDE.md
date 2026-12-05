@@ -520,7 +520,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   as shipped (fake `claude` on PATH, independent observer peer, toxiproxy/nats faults); 10 behaviour oracles read only
   the event log (CLI output, observer, stub receipts, process table); `.github/workflows/chaos.yml` on dispatch — the
   weekly schedule stays off until a recorded all-PASS baseline; proven by src mutants (table in the note). First full
-  ci runs (2026-12-05, seeds 123/4242/1010885373): not all-PASS — fixed + still-red list in testing.md's Baseline. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  ci runs (2026-12-05, seeds 123/4242/1010885373): not all-PASS — fixed + still-red list in testing.md's Baseline;
+  round 2 (`fix/chaos-round2`): the double bounce, dead-incarnation DMs/chat lines, slow ghost dms, slow links, sleep
+  re-forwards and the hang report fixed, B2 un-quarantined; paw-host 6g without swap; open items in the same list. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).
