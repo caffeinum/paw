@@ -26,6 +26,7 @@ import { withFileLockAsync } from "./lock.ts";
 import { codeRootFromCommand, describeCodeRoot } from "./manager-features.ts";
 import { daemonRoot } from "./release.ts";
 import { mailboxProcs, managerProcs, pawHomeDir, reviveListPath, type DespawnTarget } from "./lifecycle.ts";
+import { pidAlive } from "./seat-witness.ts";
 
 export const REVIVE_FRESH_MS = 24 * 60 * 60 * 1000;
 
@@ -115,14 +116,41 @@ export function revivalPlan(rows: Array<Pick<DespawnTarget, "name" | "status" | 
   return { revive: [...new Set(revive)], down };
 }
 
+/** The seats the ps-refused witness saw under a manager the restart has now stopped (src/seat-witness.ts) that still run:
+ *  spared by the stop, unmanaged, their sessions held — reviving one would be refused as a second writer and fail the whole
+ *  restart. Waits up to `waitMs` for the rest to go (a pty seat's pty closes with its manager), then takes the survivors off
+ *  the revive list and returns them for the caller to say. */
+export async function takeSparedOffList(
+  space: string,
+  witnessed: ReadonlyArray<{ name: string; pids: number[] }>,
+  d: { alive: (pid: number) => boolean; waitMs: number; sleep: (ms: number) => Promise<void>; drop: (space: string, name: string) => boolean } = {
+    alive: pidAlive,
+    waitMs: 5_000,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    drop: dropFromReviveList,
+  },
+): Promise<Array<{ name: string; pids: number[] }>> {
+  const live = () => witnessed.map((s) => ({ name: s.name, pids: s.pids.filter((p) => d.alive(p)) })).filter((s) => s.pids.length > 0);
+  for (let waited = 0; live().length && waited < d.waitMs; waited += 200) await d.sleep(200);
+  const spared = live();
+  for (const s of spared) d.drop(space, s.name);
+  return spared;
+}
+
+/** Whether `paw restart` ever read who was live: a failed read is "unknown", never "nobody". */
+export type LiveSet = { known: true } | { known: false; why: string };
+
 /** Accumulates `paw restart`'s revive decision across its two looks at the manager (the capture before
- *  the bounce and the despawn's own rows), keeping the on-disk list a superset of everything despawned
- *  that was running. A name seen running in either look is owed a revive. */
+ *  the bounce and the despawn's own rows — or the process table's seats when the despawn's ps refused),
+ *  keeping the on-disk list a superset of everything despawned that was running. A name seen running in
+ *  either look is owed a revive. */
 export class RevivalLedger {
   private readonly owed = new Set<string>();
   private readonly downs = new Map<string, string>();
   private readonly space: string;
   private readonly write: typeof writeReviveList;
+  private read = false;
+  private unreadWhy: string | undefined;
   constructor(space: string, write: typeof writeReviveList = writeReviveList) {
     this.space = space;
     this.write = write;
@@ -130,10 +158,20 @@ export class RevivalLedger {
 
   /** Fold `rows` in and rewrite the list (merged with any pending one). Returns the names now owed. */
   record(rows: Array<Pick<DespawnTarget, "name" | "status" | "mesh">>): string[] {
+    this.read = true;
     const plan = revivalPlan(rows);
     for (const n of plan.revive) this.owed.add(n);
     for (const d of plan.down) this.downs.set(d.name, d.why);
     return this.write(this.space, [...this.owed])?.names ?? [];
+  }
+
+  /** A look that failed: kept as the reason, unless another look read the live set. */
+  unread(why: string): void {
+    this.unreadWhy ??= why;
+  }
+
+  liveSet(): LiveSet {
+    return this.read ? { known: true } : { known: false, why: this.unreadWhy ?? "no look at the manager was made" };
   }
 
   /** Seats seen ONLY as exited — left down on purpose, said by name. */
@@ -280,6 +318,15 @@ function commandOf(pid: number): string {
   return r.status === 0 ? r.stdout.trim() : "";
 }
 
+/** The code root of the space's running mailbox, or undefined when none runs (or none names its root). */
+export function runningMailboxRoot(space: string): string | undefined {
+  for (const pid of mailboxProcs(space)) {
+    const root = mailboxRootFromCommand(commandOf(pid));
+    if (root) return root;
+  }
+  return undefined;
+}
+
 export interface LeftState {
   space: string;
   manager: { pids: number[]; root?: string };
@@ -317,8 +364,17 @@ export function readLeftState(space: string, pending: string[]): LeftState {
   };
 }
 
-/** The failed restart's message: the cause, then exactly what is up, down and pending, then how to finish. Pure. */
-export function describeFailedRestart(cause: string, s: LeftState, describe: (root: string) => string = describeCodeRoot): string {
+/** What the failed restart knew about the agents besides the pending list: the manager pids it found
+ *  before bouncing (an unchanged manager means it stopped nothing) and whether it ever read who was live. */
+export interface FailedRestartContext {
+  managerBefore?: number[];
+  liveSet?: LiveSet;
+}
+
+/** The failed restart's message: the cause, then exactly what is up, down and pending, then how to finish. An
+ *  empty pending list is only "none were live" when the restart READ the live set — a ps that failed is said as
+ *  unknown, and a manager left exactly as it was means the agents were never touched. Pure. */
+export function describeFailedRestart(cause: string, s: LeftState, ctx: FailedRestartContext = {}, describe: (root: string) => string = describeCodeRoot): string {
   const code = (root: string | undefined) => (root ? describe(root) : "unknown code");
   const manager = s.manager.pids.length
     ? `running (pid ${s.manager.pids.join(", ")}, ${code(s.manager.root)})`
@@ -328,7 +384,15 @@ export function describeFailedRestart(cause: string, s: LeftState, describe: (ro
     : s.mailbox.root === s.target
       ? `running on ${code(s.mailbox.root)} (the new release)`
       : `running on ${code(s.mailbox.root)} — NOT the release this restart was moving to (${code(s.target)})`;
-  const agents = s.pending.length ? `${s.pending.length} pending revive (saved in ${s.revivePath}): ${s.pending.join(", ")} (any still running are reused, not restarted)` : "none were live, nothing to revive";
+  const before = ctx.managerBefore ?? [];
+  const untouched = before.length > 0 && s.manager.pids.length === before.length && before.every((p) => s.manager.pids.includes(p));
+  const agents = s.pending.length
+    ? `${s.pending.length} pending revive (saved in ${s.revivePath}): ${s.pending.join(", ")} (any still running are reused, not restarted)`
+    : untouched
+      ? "untouched — the restart stopped nothing (the manager above is the one it found)"
+      : ctx.liveSet && !ctx.liveSet.known
+        ? `unknown — the restart couldn't read who was live (${ctx.liveSet.why}); \`paw status --space ${s.space}\` shows who runs now`
+        : "none were live, nothing to revive";
   return (
     `${cause}\n\n` +
     `paw restart --space ${s.space} did not finish. left behind:\n` +

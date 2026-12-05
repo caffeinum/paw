@@ -2,7 +2,7 @@
  * `paw dm` to a known-but-absent agent (src/dm-wait.ts): the decision, the budget parsing, the
  * expiry messages. Pure; no mesh. The wire half is scripts/e2e-dm-wait.ts. Run: pnpm check:dm
  */
-import { absentVerdict, DM_WAIT_MS, dmWaitMs, retryUntil, KNOWN_PEER_MAX_AGE_MS, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine } from "../src/dm-wait.ts";
+import { absentVerdict, BEAT_OVERDUE_MS, BEAT_SETTLE_MS, beatVerdict, DM_WAIT_MS, dmWaitMs, retryUntil, KNOWN_PEER_MAX_AGE_MS, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine } from "../src/dm-wait.ts";
 import type { Ledger } from "../src/peer-ledger.ts";
 
 let failures = 0;
@@ -31,6 +31,58 @@ assert(v(false, true, false, true) === "wake", "registered + seen → still wake
 assert(v(false, false, false, true) === "wait", "seen by the ledger, absent → wait for it");
 assert(v(false, false, true, false) === "wait", "on the roster but offline → wait for it");
 assert(v(false, false, false, false) === "unknown", "never registered, never seen → unknown, fail now");
+
+// ── an overdue heartbeat (chaos round 2, B4 `1-exit0-lost`) ────────────────────────────────────────
+assert(BEAT_OVERDUE_MS > 2000 && BEAT_OVERDUE_MS < 3000, "overdue = one 2s heartbeat plus slack");
+assert(BEAT_SETTLE_MS > 6000, "the settle wait outlasts cotal's 6s presence TTL (the record is aged out inside it)");
+assert(beatVerdict({ status: "idle", ts: 1500 }, 1000) === "alive", "an overdue record that beat since → alive (send)");
+assert(beatVerdict({ status: "idle", ts: 1000 }, 1000) === "pending", "no newer beat, still idle → pending (keep watching)");
+assert(beatVerdict({ status: "offline", ts: 1000 }, 1000) === "gone", "aged out to offline → gone (never send to that copy)");
+assert(beatVerdict({ status: "asleep", ts: 1000 }, 1000) === "gone", "asleep (cotal 0.192) is not live either");
+assert(beatVerdict(undefined, 1000) === "gone", "dropped from the roster → gone");
+{
+  const src = (await import("node:fs")).readFileSync(new URL("../src/dm.ts", import.meta.url), "utf8");
+  assert(/Date\.now\(\) - present\.ts > BEAT_OVERDUE_MS[\s\S]{0,600}settleBeat\(/.test(src), "resolveByName settles an overdue record before it sends to it");
+  assert(/\.sort\(\(a, b\) => b\.ts - a\.ts\)\[0\]/.test(src), "resolveByName takes the NEWEST live record of the name");
+}
+
+// ── a never-seen name skips the gate's lock (chaos round 2, B1 `4-unknown-slow`) ──────────────────────
+{
+  const { bareDmName } = await import("../src/dm.ts");
+  assert(bareDmName(["ghost-abc", "hello"]) === "ghost-abc" && bareDmName(["@ghost-abc", "hi"]) === "ghost-abc", "a bare name (or @name) is a name the roster can answer for");
+  assert(bareDmName(["ghost-abc", "hi", "--wait-for", "25", "--space", "beta"]) === "ghost-abc", "…flags after it don't change that");
+  assert(bareDmName(["./x", "hi"]) === undefined && bareDmName(["/tmp", "hi"]) === undefined, "a path is a folder target, never looked up as a name");
+  assert(bareDmName(["github:o/r", "hi"]) === undefined && bareDmName(["o/r@main", "hi"]) === undefined, "an address handle is not a bare name");
+  assert(bareDmName([".", "hi", "--name", "extra"]) === undefined && bareDmName(["x", "hi", "--name", "extra"]) === undefined, "--name addresses an extra instance at a folder");
+  assert(bareDmName(["scripts", "hi"]) === undefined, "a word that names a folder here is that folder's agent");
+  const gate = (await import("node:fs")).readFileSync(new URL("../bin/paw.ts", import.meta.url), "utf8");
+  assert(/const ensureNow = \(\): Promise<void> =>\s*retryUntil\(\(\) => ensureFn\(deadline\)[\s\S]{0,1200}\.dmGate\(args, space, server, deadline, waitMs, ensureNow\)/.test(gate), "bin/paw.ts hands ensure() to the roster gate instead of running it first (src/dm.ts dmGate)");
+}
+
+// ── a dm to a live agent needs no lifecycle lock (chaos round 3: "space beta is busy" behind a redialling manager) ───
+{
+  const { liveRecordOf, REJOIN_WAIT_MS } = await import("../src/dm.ts");
+  const at = 1_800_000_000_000;
+  const rec = (name: string, status: string, age: number) => ({ card: { id: `o.${name}`, name, kind: "agent" }, status, ts: at - age }) as never;
+  assert(liveRecordOf([rec("s1", "idle", 1000)], "S1", at) !== undefined, "a live status with a fresh beat is a live record (case-insensitive)");
+  assert(liveRecordOf([rec("s1", "offline", 100)], "s1", at) === undefined && liveRecordOf([rec("s1", "asleep", 100)], "s1", at) === undefined, "offline / asleep is not");
+  assert(liveRecordOf([rec("s1", "idle", 20_000)], "s1", at) === undefined, "a live status whose beat is older than the roster's freshness window is not");
+  assert(REJOIN_WAIT_MS === 60_000, "a seat that runs but is off the mesh is waited for up to the broker guard's redial cap (60s), named");
+  const src = (await import("node:fs")).readFileSync(new URL("../src/dm.ts", import.meta.url), "utf8");
+  assert(/const fast = known && \(liveRecordOf\(roster, name, Date\.now\(\)\) !== undefined \|\| \(folderForName\(space, name\) !== undefined && seatRunsHere\(space, name\)\.length > 0\)\);[\s\S]{0,300}if \(!fast\) return ensureNow\(\);\s*deferred = \{ ensure: ensureNow, ep \};\s*await ensureMailboxIfFree\(space\);/.test(src), "dmGate: a live record or a seat running here defers ensure() and hands its read endpoint to the send; the beacon is started only if the lock is free");
+  assert(/read = await readRoster\(space, server, Math\.max\(first \? READ_FLOOR_MS : 0, deadline - Date\.now\(\)\)\);\s*if \(read \|\| pawStartsMesh\(space\) \|\| Date\.now\(\) >= deadline\) break;\s*await sleep\(Math\.min\(READ_RETRY_MS, deadline - Date\.now\(\)\)\);/.test(src), "dmGate: a cut read is read again within the budget, no lock (a local mesh paw starts goes to ensure()); the first read always gets its floor (--wait-for 0 still tries once)");
+  assert(/if \(!read\) \{\s*if \(pawStartsMesh\(space\)\) return ensureNow\(\);\s*throw new Error\(waitExpiredMessage\(\{ name, space, server, budgetMs, meshUp: false \}\)\);/.test(src), "dmGate: a mesh paw doesn't start that never reads is said as the mesh — never a lock queue at the deadline (\"busy\")");
+  assert(/const ep = opts\.ep \?\? new CotalEndpoint\(/.test(src) && /if \(!opts\.ep\) await startWithin\(ep, budget, ensure\);/.test(src), "sendAsYou rides the gate's started endpoint (one connect + snapshot per dm, ~8 round trips saved)");
+  assert(/const pids = restartLive === undefined \? seatRunsHere\(space, target\) : \[\];[\s\S]{0,700}waitForPeerId\(ep, target, ms\);[\s\S]{0,600}await ensure\?\.\(\);\s*const r = await withManagerControl/.test(src), "resolveByName: a seat running here is waited for (no lock, no manager) before the deferred ensure() and the wake");
+  assert(/if \(left\(budget\) <= 0\)\s*throw new NotJoinedError\(`paw: "\$\{target\}" runs \(pid \$\{pids\.join\(", "\)\}\) but didn't rejoin the mesh/.test(src), "…a wait that spent the budget says the seat didn't rejoin, NOT SENT — never the lock queue at the deadline (\"busy\")");
+  assert(/await ensure\?\.\(\);\s*const r = await withManagerControl\(space, server, \(ctl\) => ensureAgentSpawned\(ctl, \{ space, name, cwd: folder/.test(src), "a folder target still ensures before its spawn");
+  // round 4's first run: B4's slow trial gave up at 5.4s on the manager's own spawn timeout; the manager booted the seat 14s later
+  const { isSpawnTimeout } = await import("../src/dm.ts");
+  assert(isSpawnTimeout(new Error(`paw: couldn't start agent "s3" — space beta's manager didn't answer the spawn request in time (it may still start it — \`paw status\`)`)) && !isSpawnTimeout(new Error(`paw: couldn't start agent "s3" — space beta's manager refused the spawn (no folder)`)), "isSpawnTimeout: the manager's spawn timeout, never its refusal");
+  assert(/if \(!\(e instanceof Error\) \|\| !isSpawnTimeout\(e\)\) throw e;[\s\S]{0,250}return \{ spawned: true, starting: true as const \};/.test(src), "a wake whose spawn answered a timeout waits for the seat as one still starting (readyId says NOT sent if it never joins)");
+  const cron = (await import("node:fs")).readFileSync(new URL("../src/commands/cron.ts", import.meta.url), "utf8");
+  assert(/sendAsYou\(\{[^}]*ensure: ensureSpace \}\)/.test(cron) && !/await ensure\(\{ needMesh: true, needManager: true, space \}\);\s*meshUp/.test(cron), "a cron fire defers ensure() to the send the same way");
+}
 
 // ── "seen recently" ────────────────────────────────────────────────────────────────────────────
 const now = 1_800_000_000_000;

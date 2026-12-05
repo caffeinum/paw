@@ -35,10 +35,12 @@ export function b5(ix) {
     const st = ix.clis.find((s) => s.argv[0] === "status" && s.restart === restartName && s.phase === "after" && s.exit === 0 && s.start >= after - 5_000);
     const rows = st && statusRows(st);
     const liveSt = rows ? new Set(rows.filter((r) => r.live === true).map((r) => r.name)) : null;
-    // The last reading in the bound that SAW the space: an empty roster is the observer blind (the B10 broker outage
-    // can start inside r1's 3-min bound once the restart waits out its own transient fault), never "nobody is live".
-    const roster = [...ix.roster].reverse().find((r) => r.space === "beta" && r.t <= after + BOUND && r.t >= after && r.peers.length > 0);
-    const liveRoster = roster ? new Set(roster.peers.filter((p) => p.kind === "agent" && p.status !== "offline").map((p) => p.name)) : null;
+    // Live in ANY reading within the bound ("back within 3 min"): the last reading can fall in the B10 broker outage
+    // that starts inside r1's bound, where every agent reads offline (123 round 3: twin idle from 675s, offline at 819s
+    // with everyone else) — an empty roster is the observer blind, never "nobody is live".
+    const readings = ix.roster.filter((r) => r.space === "beta" && r.t <= after + BOUND && r.t >= after && r.peers.length > 0);
+    const roster = readings.at(-1);
+    const liveRoster = readings.length ? new Set(readings.flatMap((r) => r.peers.filter((p) => p.kind === "agent" && p.status !== "offline").map((p) => p.name))) : null;
     for (const [what, set] of [["`paw status --json`", liveSt], ["the observer's roster", liveRoster]]) {
       if (!set) {
         v.push({ rule: "1-no-reading", msg: `${label}: no ${what} reading after the restart to judge revival by`, refs: [ref(c)] });

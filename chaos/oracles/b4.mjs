@@ -86,8 +86,12 @@ export function b4(ix) {
     for (const c of ix.clis.filter((c) => c.behaviour === "B4" && c.round === i && c.argv[0] === "status" && c.exit === 0)) {
       const rows = statusRows(c);
       const row = rows?.find((r) => r.name === a);
+      // dead through the read: the first sample after it too (ps samples every 2s — 123 round 3: s4's woken stub booted
+      // 0.1s before the status call, after the last sample, and the status that read it live was right)
       const deadFor = ix.ps.filter((s) => s.t >= c.start - 20_000 && s.t <= c.start);
-      const dead = deadFor.length >= 8 && deadFor.every((s) => !s.procs.some((p) => p.role === "stub" && p.COTAL_SPACE === "beta" && p.COTAL_NAME === a));
+      const next = ix.ps.find((s) => s.t >= c.end);
+      const noStub = (s) => !s.procs.some((p) => p.role === "stub" && p.COTAL_SPACE === "beta" && p.COTAL_NAME === a);
+      const dead = deadFor.length >= 8 && deadFor.every(noStub) && next !== undefined && noStub(next);
       if (dead && typeof row?.live === "boolean") lv.deadStatusRead++;
       if (dead && row?.live === true) v.push({ rule: "5-dead-shown-live", msg: `round ${i}: \`paw status --json\` showed ${a} live after 20s with no process`, refs: [ref(c)] });
     }

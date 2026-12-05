@@ -114,7 +114,7 @@ import { spaceChoice } from "./space.ts";
 import { bangNoFolder, elsewhereBang, elsewhereBanner, elsewhereFiles, elsewhereLogs, elsewhereStatus, localMachine, machineOf, machineOfCard, runsElsewhere, type Elsewhere, type Machine } from "./hosted.ts";
 import { readTeleported } from "./teleport-plan.ts";
 import { cachedLedger, ledgerName } from "./peer-ledger.ts";
-import { awayOfflineNote, backLine, heldCell, heldLine, HeldForReturn, ledgerHost, type AwayTarget } from "./chat-away.ts";
+import { awayOfflineNote, backLine, heldCell, heldLine, HeldForReturn, ledgerHost, targetDown, type AwayTarget } from "./chat-away.ts";
 import { KNOWN_PEER_MAX_AGE_MS } from "./dm-wait.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
 import { hueSgr, parsePersonalityArg, personaGlyph, personalityFor, type Glyph } from "./personality.ts";
@@ -230,6 +230,8 @@ export function shouldFollowDm(s: {
 /** How fresh a DM must be to move the sticky target — the same line `agoTag` draws between a live
  *  reply and one stamped with an age. */
 const FOLLOW_FRESH_MS = 60_000;
+/** How long /quit waits for the publish in flight to settle (a JetStream ack's own timeout is 5s). */
+const QUIT_INFLIGHT_MS = 6_000;
 /** The messages view reads a tap gap back from this long before it was noticed (a frame in flight). */
 const PEER_GAP_SLACK_MS = 5_000;
 
@@ -1186,8 +1188,9 @@ async function chat(argv: string[]): Promise<void> {
   const rosterName = (id?: string): string | undefined =>
     id ? ((roster() ?? []).find((p) => p.card.id === id)?.card.name ?? ledgerName(cachedLedger(space), id)) : undefined;
 
+  /** The NEWEST live record of `to`, else its newest record: a seat killed a moment ago reads live beside its successor. */
   const findPeer = (to: string) => {
-    const peers = (roster() ?? []).filter((p) => p.card.name.toLowerCase() === to.toLowerCase() && p.card.id !== me);
+    const peers = (roster() ?? []).filter((p) => p.card.name.toLowerCase() === to.toLowerCase() && p.card.id !== me).sort((a, b) => b.ts - a.ts);
     return peers.find((p) => presenceIsLive(p.status)) ?? peers[0];
   };
   /** Where `name` runs when that is NOT this machine (teleported, or another machine's agent on a
@@ -2149,6 +2152,13 @@ async function chat(argv: string[]): Promise<void> {
     updateBanner();
     refreshFooter();
   }
+  /** Lines still queued to an earlier incarnation of `card.name` go to its live id, in place and under their own msg
+   *  id — else they'd land on the dead id and arrive, forwarded, after the lines sent after them (chaos round 2's
+   *  s123 L67, retrying to the old id across the restart). An attempt that did land makes the re-addressed publish
+   *  the broker's duplicate: still one copy (the forwarder delivers the landed one). */
+  function retargetQueued(card: { id: string; name: string }): void {
+    outboxRef?.retarget((o) => (o.toName?.toLowerCase() === card.name.toLowerCase() && o.msg.to && o.msg.to !== card.id ? { ...o, msg: { ...o.msg, to: card.id } } : undefined));
+  }
   /** An away agent (the target, or one with lines held for it) is on the mesh: send what waited, in order. */
   function cameBack(card: { id: string; name: string }): void {
     const isTarget = targetAway?.name.toLowerCase() === card.name.toLowerCase();
@@ -2158,6 +2168,7 @@ async function chat(argv: string[]): Promise<void> {
       targetAway = undefined;
       fields.status = okSlot(undefined);
     }
+    retargetQueued(card);
     if (curName?.toLowerCase() === card.name.toLowerCase()) curId = card.id;
     emit(c.green(`${LIVE} ${backLine(card.name, lines.length)}`));
     for (const text of lines) sendDm(card.name, card.id, text);
@@ -2178,7 +2189,10 @@ async function chat(argv: string[]): Promise<void> {
       printPeerLines(peerHold.feed({ type: liveNow ? "join" : "offline", id: card.id, card, status: ev.presence.status }, presenceQuiet(Date.now()), Date.now()));
     // A restarted agent comes back under a NEW id. Follow it, or every later line goes to the dead id —
     // the send still succeeds (the DM stream stores it) and nobody ever reads it (benmore-intern, 2026-09-16).
-    if (ready && presenceIsLive(ev.presence.status) && curName && card.name === curName && card.id !== curId) curId = card.id;
+    if (ready && presenceIsLive(ev.presence.status) && curName && card.name === curName && card.id !== curId) {
+      curId = card.id;
+      retargetQueued(card);
+    }
     if (ready && presenceIsLive(ev.presence.status) && renameHold.active) settleRename(lastRenameRead.stillPending, lastRenameRead.renamedTo);
     // The agent that couldn't be reached at startup came up after all: lines to it send again.
     if (ready && presenceIsLive(ev.presence.status) && targetLost && card.name.toLowerCase() === targetLost.name.toLowerCase()) {
@@ -2393,7 +2407,9 @@ async function chat(argv: string[]): Promise<void> {
    * and ONE `✕ not sent … /retry` when it gives up.
    */
   interface Outgoing {
-    msg: CotalMessage;
+    msg: CotalMessage & { to?: string };
+    /** The agent a DM is for, by name: a line queued to its previous incarnation is re-addressed (retargetQueued). */
+    toName?: string;
     /** The agent whose reply to await (⏳ / ✓ picked it up) once it lands; none for a channel post. */
     awaitFrom?: string;
   }
@@ -2433,7 +2449,7 @@ async function chat(argv: string[]): Promise<void> {
   /** Queue a DM to `toId` (the agent `name`). `awaitReply` false: no ⏳ tracking (a stuck seat). */
   const sendDm = (name: string, toId: string, text: string, awaitReply = true): void => {
     const msg = mine(draftDm(needEp(), toId, text));
-    void outbox.submit(name, { msg, ...(awaitReply ? { awaitFrom: name } : {}) });
+    void outbox.submit(name, { msg, toName: name, ...(awaitReply ? { awaitFrom: name } : {}) });
     refreshFooter();
   };
   const sendPost = (channel: string, text: string): void => {
@@ -3865,8 +3881,9 @@ async function chat(argv: string[]): Promise<void> {
         refreshTarget();
         const lost = targetLost?.name === curName ? targetLost : undefined;
         const away = targetAway?.name.toLowerCase() === curName.toLowerCase() ? targetAway : undefined;
-        const backPeer = away && findPeer(curName);
-        if (backPeer && presenceIsLive(backPeer.status)) cameBack(backPeer.card); // a missed presence event
+        // A missed presence event: what was held for it goes first, then this line.
+        const backPeer = away || heldAway.count(curName) ? findPeer(curName) : undefined;
+        if (backPeer && presenceIsLive(backPeer.status) && !targetDown(backPeer, !!ep?.presenceView().fresh, Date.now())) cameBack(backPeer.card);
         const switching = renameHold.active;
         if (switching && (curName === switching.from || curName === switching.to)) {
           // Mid-rename: the old seat is about to stop and the new one isn't up — held, sent to the new name.
@@ -3876,6 +3893,12 @@ async function chat(argv: string[]): Promise<void> {
         } else if (targetAway === away && away) {
           // Another machine's agent, offline: held, sent when it is back — not refused (src/chat-away.ts).
           if (heldAway.hold(curName, flush(text, curName))) emit(c.dim(heldLine(curName)), "you");
+          refreshFooter();
+        } else if (curId && !lost && targetDown(findPeer(curName), !!ep?.presenceView().fresh, Date.now())) {
+          // Its current incarnation went offline (a restart's bounce, a stop): a line drafted to the dead id would land
+          // where nobody reads and arrive, forwarded, after lines sent to the next incarnation (chaos round 2, B3
+          // `2-order`). Held, in order; its next presence flushes them first (cameBack). A stop needs a start.
+          if (heldAway.hold(curName, flush(text, curName))) emit(c.dim(heldLine(curName, folderForName(space, curName) ? `paw start ${curName}#${space}` : undefined)), "you");
           refreshFooter();
         } else if (!curId || lost) {
           refused = { refusedTo: curName, body: text };
@@ -4476,9 +4499,12 @@ async function chat(argv: string[]): Promise<void> {
 
   // ── one way out ────────────────────────────────────────────────────────────────────────────────
   /** Everything not sent, in full: queued lines, the outbox's pending/failed, and the draft. */
-  function printUnsent(draft: string): void {
+  function printUnsent(draft: string, inFlight: unknown): void {
     const queued = deferred.unsentLines();
-    const out = [...outbox.pending(), ...outbox.failed()];
+    // A message an attempt published (its ack lost, or still in flight as chat quit) may have landed: never "not sent".
+    const all = [...outbox.pending(), ...outbox.failed()];
+    const maybe = all.filter((it) => it.published || it === inFlight);
+    const out = all.filter((it) => !maybe.includes(it));
     const kept = awayDraft ? [...keptUnsent, { to: awayDraft.to, text: awayDraft.text }] : keptUnsent;
     const waiting = [...heldAway.all(), ...renameHold.all()];
     const n = kept.length + queued.length + out.length + waiting.length;
@@ -4488,6 +4514,10 @@ async function chat(argv: string[]): Promise<void> {
       for (const w of waiting) writeOut(c.dim(`   → ${w.to} (offline — was waiting for it): `) + `${w.text}\n`);
       for (const t of queued) writeOut(c.dim(`   → ${curName ?? pendingName() ?? `#${room}`} (queued): `) + `${t}\n`);
       for (const it of out) writeOut(c.dim(`   → ${it.label}: `) + `${textOf(it.msg.msg)}${it.lastError ? c.dim(` (${shortReason(it.lastError)})`) : ""}\n`);
+    }
+    if (maybe.length) {
+      writeOut(c.yellow(`\n◌ ${maybe.length} message${maybe.length === 1 ? "" : "s"} unconfirmed — sent, no answer from the broker yet; it may have arrived:\n`));
+      for (const it of maybe) writeOut(c.dim(`   → ${it.label}: `) + `${textOf(it.msg.msg)}${it.lastError ? c.dim(` (${shortReason(it.lastError)})`) : ""}\n`);
     }
     if (draft.trim()) writeOut(c.yellow("\n✎ your unsent draft:\n") + `${draft}\n`);
   }
@@ -4538,8 +4568,9 @@ async function chat(argv: string[]): Promise<void> {
     mouseOn = false;
     restoreConsole();
     rl?.close();
-    // Never a silent drop: say what is leaving with us unsent.
-    printUnsent(draft);
+    // Never a silent drop: say what is leaving with us unsent — after the outbox stops, so nothing listed goes later.
+    const inFlight = await outbox.close(QUIT_INFLIGHT_MS);
+    printUnsent(draft, inFlight);
     if (execAfterQuit) writeOut(c.dim(`\n${execAfterQuit.note}\n`));
     if (booting) {
       writeOut(c.dim(`${LOADER} letting startup finish so nothing is left on the broker — Ctrl-C again to leave now\n`));

@@ -44,8 +44,12 @@
  *  23. an OFFLINE teleported agent: one `○ offline … start it: <cmd>` note (no teleport history, row 1 names its
  *      machine once); lines typed to it are held and delivered once each, in order, when it appears; a quit
  *      while it is offline prints the held line.
+ *  24. the target RESTARTS mid-chat (same name, new id): lines typed while the old incarnation is offline are held
+ *      and reach the new one first, then a line typed after it joined — once each, in order (chaos B3 `2-order`).
+ *  PAW_SERVER may name a private nats-server: the test then never touches the operator's local broker.
  *  (1. also covers a peer registered nowhere here that IS on the roster: found → the normal prompt.)
  */
+import "../src/broker-guard-nats.ts"; // paw's patched cotal core retries through it (absent = throw); echoer + ensure() run in this process
 import { spawn as ptySpawn } from "@lydell/node-pty";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -725,6 +729,58 @@ try {
     });
     ok("23. …a quit while it is offline prints the held line in full", /nearcat \(offline — was waiting for it\): still there\?/.test(q.plain), q.plain.split("\n").filter((l) => /quitting|nearcat/.test(l)).join(" | "));
     rmSync(persona, { force: true });
+  }
+
+  // 24. chaos round 2, B3 `2-order` (seeds 123, 4242): the target RESTARTS mid-chat — same name, a new id. Lines typed
+  // while the old incarnation is offline used to be drafted to its dead id; the stale-id forwarder re-sent them in
+  // batches once the new one joined, after lines typed since. Now they are held and go to the new id first, in order.
+  {
+    const got: Array<{ inc: number; text: string }> = [];
+    const incarnation = async (inc: number): Promise<CotalEndpoint> => {
+      const ep = new CotalEndpoint({ space, servers: server, creds: await controlCreds(space), card: { name: "phoenix", kind: "agent" }, registerPresence: true, consume: true, watchPresence: true });
+      ep.on("error", (e: Error) => console.error(`phoenix#${inc}:`, e.message));
+      ep.on("warning", () => {});
+      ep.on("message", (m: CotalMessage, d: Delivery, meta: MessageMeta) => {
+        d.ack();
+        if (meta.kind === "dm") got.push({ inc, text: text(m) });
+      });
+      await ep.start();
+      return ep;
+    };
+    let first: CotalEndpoint | undefined = await incarnation(1);
+    let second: CotalEndpoint | undefined;
+    try {
+      let heldSeen = false;
+      let backSeen = false;
+      await chat(["phoenix"], async (io) => {
+        await io.waitFor(/you → phoenix/, 20_000);
+        await sleep(500);
+        io.write("before the restart\r");
+        const end1 = Date.now() + 8000;
+        while (Date.now() < end1 && !got.some((g) => g.text === "before the restart")) await sleep(50);
+        await first!.stop(); // a despawn: the old incarnation publishes offline
+        first = undefined;
+        await sleep(1500);
+        io.write("typed while it restarts 1\r");
+        heldSeen = await io.waitFor(/◌ queued — sends when phoenix is back/, 5000);
+        io.write("typed while it restarts 2\r");
+        await sleep(300);
+        second = await incarnation(2);
+        backSeen = await io.waitFor(/phoenix is back — sending 2 lines/, 15_000);
+        io.write("typed after it came back\r");
+        const end2 = Date.now() + 10_000;
+        while (Date.now() < end2 && got.filter((g) => g.inc === 2).length < 3) await sleep(50);
+        await sleep(2500); // a forwarded copy of a dead-id line would land by now (the forwarder ticks every 2s)
+        io.write("/quit\r");
+      });
+      const second2 = got.filter((g) => g.inc === 2).map((g) => g.text);
+      ok("24. a line to a target that went offline is held (said once), not drafted to its dead id", heldSeen);
+      ok("24. …its new incarnation's presence flushes what was held", backSeen);
+      ok("24. …the new incarnation gets every held line first, then the later one — once each, in typed order", JSON.stringify(second2) === JSON.stringify(["typed while it restarts 1", "typed while it restarts 2", "typed after it came back"]), JSON.stringify(got));
+    } finally {
+      await first?.stop().catch(() => {});
+      await second?.stop().catch(() => {});
+    }
   }
 } finally {
   await echoer.stop().catch(() => {});

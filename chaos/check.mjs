@@ -88,6 +88,20 @@ export function check(out, opts = {}) {
   const mems = events.filter((e) => e.kind === "mem.sample" && typeof e.events?.oom_kill === "number");
   const oomKills = mems.length ? Math.max(...mems.map((m) => m.events.oom_kill)) - mems[0].events.oom_kill : 0;
   const memPeak = mems.length ? Math.max(...mems.map((m) => m.current ?? 0)) : null;
+  // pressure that kills nothing (round 2: anon pinned at the cap, swap, major faults, CPU throttling): said in the
+  // verdicts beside the peak, so a red under pressure reads as such — from the run's own first and last samples
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const lastMem = mems.at(-1);
+  const delta = (k) => (num(lastMem?.[k]) !== undefined && num(mems[0]?.[k]) !== undefined ? lastMem[k] - mems[0][k] : null);
+  const anonPeak = mems.some((m) => num(m.anon) !== undefined) ? Math.max(...mems.map((m) => num(m.anon) ?? 0)) : null;
+  const swapPeak = mems.some((m) => num(m.swapCurrent) !== undefined) ? Math.max(...mems.map((m) => num(m.swapCurrent) ?? 0)) : null;
+  const pressure = {
+    anonPeakMiB: anonPeak === null ? null : Math.round(anonPeak / 1048576),
+    swapPeakMiB: swapPeak === null ? null : Math.round(swapPeak / 1048576),
+    majorFaults: delta("pgmajfault"),
+    memoryMaxEvents: mems.length && num(lastMem.events?.max) !== undefined && num(mems[0].events?.max) !== undefined ? lastMem.events.max - mems[0].events.max : null,
+    cpuThrottledS: delta("cpuThrottledUsec") === null ? null : Math.round(delta("cpuThrottledUsec") / 1e6),
+  };
   if (oomKills > 0) {
     const first = mems.find((m) => m.events.oom_kill > mems[0].events.oom_kill);
     for (const r of results.filter((r) => r.verdict !== "not run"))
@@ -114,6 +128,7 @@ export function check(out, opts = {}) {
     harnessError: orchError ? orchError.error.split("\n")[0] : oomKills > 0 ? `paw-host OOM-killed ${oomKills} process(es)` : blind ?? null,
     provenance: plan.provenance ?? null,
     pawHostMemPeakMiB: memPeak === null ? null : Math.round(memPeak / 1048576),
+    pawHostPressure: pressure,
     events: events.length,
     behaviours: results,
   };

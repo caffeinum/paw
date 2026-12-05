@@ -15,7 +15,7 @@
  */
 import { backoffMs } from "./broker-guard.ts";
 import type { Ledger } from "./peer-ledger.ts";
-import { reasonOf } from "./ux.ts";
+import { presenceIsLive, reasonOf } from "./ux.ts";
 
 /** Default budget for the connect + presence wait. Covers a broker redeploy's usual gap. */
 export const DM_WAIT_MS = 20_000;
@@ -88,6 +88,20 @@ export function absentVerdict(o: { present: boolean; registered: boolean; onRost
   if (o.registered) return "wake";
   if (o.onRoster || o.inLedger) return "wait";
   return "unknown";
+}
+
+/** cotal's presence heartbeat is 2s (endpoint-options `heartbeatMs`): a record that reads live but whose last beat is
+ *  older than one beat plus slack is OVERDUE — a live seat would have written again by now. */
+export const BEAT_OVERDUE_MS = 2_250;
+/** How long an overdue record gets to beat again or be aged out: cotal marks a silent peer offline one presence TTL
+ *  (6s) after its last beat, on its next sweep. */
+export const BEAT_SETTLE_MS = 8_000;
+
+/** One look at a record that was overdue at `ts0`: it beat since (`alive`), it is offline or gone from the roster
+ *  (`gone` — a seat SIGKILLed a moment ago reads `idle` until cotal ages it out), or neither yet. Pure. */
+export function beatVerdict(rec: { status: string; ts: number } | undefined, ts0: number): "alive" | "gone" | "pending" {
+  if (!rec || !presenceIsLive(rec.status)) return "gone";
+  return rec.ts > ts0 ? "alive" : "pending";
 }
 
 export const unknownAgentMessage = (name: string): string => `paw: no agent "${name}" present or known (\`paw ps\` for live names)`;

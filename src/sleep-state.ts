@@ -242,6 +242,27 @@ export function mergeBacklog(prior: SleepRecord, next: SleepRecord): SleepRecord
 }
 
 /**
+ * Record `seqs` as handed over (never forwarded again) on whichever record holds `name`'s backlog NOW: the `.waking` of
+ * the wake in progress, else the sleep record a re-sleep folded it into mid-forward — the forward used to rewrite a
+ * `.waking` the re-sleep had just removed, and the next wake re-sent what had already gone (chaos round 2 B4 `4-twice`).
+ * Returns which record took them, or undefined when neither exists.
+ */
+export function addForwarded(space: string, name: string, seqs: number[]): "waking" | "asleep" | undefined {
+  const add = (rec: SleepRecord): SleepRecord => ({ ...rec, forwarded: [...new Set([...(rec.forwarded ?? []), ...seqs])].sort((a, b) => a - b) });
+  const waking = readWakingRecord(space, name);
+  if (waking) {
+    writeWakingRecord(space, add(waking));
+    return "waking";
+  }
+  const asleep = readSleepRecord(space, name);
+  if (asleep) {
+    writeSleepRecord(space, add(asleep));
+    return "asleep";
+  }
+  return undefined;
+}
+
+/**
  * A `.waking` with a `.json` beside it: the agent was slept again after that wake was asked for (the
  * live team2027 fly/vercel state, 2026-11-05 — a wake the host never finished, then a later sleep). The
  * `.json` is the truth; the `.waking` is folded into it (its backlog stays owed) and removed. Returns

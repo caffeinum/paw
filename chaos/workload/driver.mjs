@@ -33,21 +33,45 @@ function spaceOf(argv, env) {
 // ── process sampler ─────────────────────────────────────────────────────────────────────────────────────
 // + paw-host's own cgroup memory: an OOM kill inside the container is the harness starving paw, never a paw verdict
 const mem = eventWriter("mem.jsonl", "mem");
-const memEvents = () => Object.fromEntries(readFileSync("/sys/fs/cgroup/memory.events", "utf8").trim().split("\n").map((l) => l.split(" ")).map(([k, v]) => [k, Number(v)]));
+const cgKv = (file) => Object.fromEntries(readFileSync(`/sys/fs/cgroup/${file}`, "utf8").trim().split("\n").map((l) => l.split(" ")).map(([k, v]) => [k, Number(v)]));
+const memEvents = () => cgKv("memory.events");
 const memCurrent = () => Number(readFileSync("/sys/fs/cgroup/memory.current", "utf8").trim());
+/** What pressure looks like when nothing is killed (round 2: anon memory pinned at the cap, 1.2 GiB swapped, 30k major
+ *  faults, 600s of CPU throttling — and no OOM): anon vs page cache, swap, major faults, CPU throttling. */
+const pressure = () => {
+  const st = cgKv("memory.stat");
+  const out = { anon: st.anon, file: st.file, pgmajfault: st.pgmajfault, swapCurrent: undefined, cpuThrottledUsec: undefined, cpuNrThrottled: undefined };
+  try {
+    out.swapCurrent = Number(readFileSync("/sys/fs/cgroup/memory.swap.current", "utf8").trim());
+  } catch {
+    /* no swap accounting on this kernel: left undefined, never a made-up 0 */
+  }
+  try {
+    const cpu = cgKv("cpu.stat");
+    out.cpuThrottledUsec = cpu.throttled_usec;
+    out.cpuNrThrottled = cpu.nr_throttled;
+  } catch {
+    /* no cpu controller: left undefined */
+  }
+  return out;
+};
+/** When each space's mailbox was last in the process table (a planned kill that finds none asks what ended it). */
+const mailboxSeenAt = new Map();
 let sampling = true;
 (async () => {
   let n = 0;
   let lastOom;
   while (sampling) {
     try {
-      ps("ps.sample", { procs: sample().procs });
+      const procs = sample().procs;
+      ps("ps.sample", { procs });
+      for (const p of procs) if (p.role === "mailbox" && p.space) mailboxSeenAt.set(p.space, Date.now());
     } catch (e) {
       ps("ps.error", { error: e.message });
     }
     try {
       const ev = memEvents();
-      if (lastOom === undefined || ev.oom_kill !== lastOom || n % 5 === 0) mem("mem.sample", { events: ev, current: memCurrent() });
+      if (lastOom === undefined || ev.oom_kill !== lastOom || n % 5 === 0) mem("mem.sample", { events: ev, current: memCurrent(), ...pressure() });
       lastOom = ev.oom_kill;
     } catch (e) {
       if (n === 0) mem("mem.error", { error: e.message });
@@ -127,6 +151,7 @@ function cli(step) {
 
 // ── signals / network ───────────────────────────────────────────────────────────────────────────────────
 const stoppedBy = new Map(); // fault id → the pids its SIGSTOP froze: SIGCONT resumes exactly those
+const lastMailboxKill = new Map(); // space → the last planned mailbox SIGKILL that hit one: { fid, at }
 const stoppedAtOf = new Map(); // fault id → when its SIGSTOP landed
 function signal(step) {
   const { pids, all } = findTarget(step.target);
@@ -157,6 +182,23 @@ function signal(step) {
       return;
     }
   }
+  // A planned mailbox KILL that finds no mailbox: something already ended it and nothing has revived it since — the
+  // lane's previous kill (no paw verb ran to restart it: round 2's s123, killed at 905s and still gone at 975s while the
+  // burst restarts held the lock), or a restart/stop of its space. The space is in the state the fault wanted; said as
+  // such, with what ended it, instead of failing the run. An end nothing explains stays a harness error.
+  if (!done.length && step.sig === "SIGKILL" && step.target.proc === "mailbox" && step.fault?.fid) {
+    const seen = mailboxSeenAt.get(step.target.space) ?? 0;
+    const prior = lastMailboxKill.get(step.target.space);
+    const run = fleetRuns.find((r) => r.space === step.target.space && (r.end === undefined || r.end >= seen));
+    const endedBy = prior && prior.at >= seen - 3000 ? prior.fid : run?.cid;
+    if (endedBy) {
+      wl("fault.target-gone", { fid: step.fault.fid, target: step.target, endedBy, mailboxSeenAt: seen });
+      fl("fault.begin", { fid: step.fault.fid, fault: step.fault.fault, target: step.fault.target, params: { sig: step.sig, pids: [], gone: true, endedBy }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
+      if (step.action) wl("action.end", { aid: step.id, ...step.action, step: step.id });
+      return;
+    }
+  }
+  if (done.length && step.sig === "SIGKILL" && step.target.proc === "mailbox" && step.fault?.fid) lastMailboxKill.set(step.target.space, { fid: step.fault.fid, at: Date.now() });
   // a planned signal that hit nothing is a fault that never happened: the run's premise broke (proc.mjs role() no
   // longer recognises the process, or it wasn't there) — a harness error, never a silently "applied" fault
   if (!done.length) fl("fault.error", { fid: step.fault?.fid ?? step.id, error: `${step.sig} to ${JSON.stringify(step.target)} matched no process (proc.mjs role() blind, or the target wasn't running)` });
@@ -198,6 +240,32 @@ const iptablesRun = (step, args) => {
 // 47051004056: every beta daemon down from +737s, every behaviour `harness-blind`). The pinned OUTPUT DROP spares RST
 // segments, or it would swallow REJECT's own RST (it leaves with the pinned source port; CI run 47059538086). A seat
 // sends a RST only when it aborts that socket — it has given the flow up by then, so its view is unchanged.
+// A pinned flow's rules match its local PORT, not the flow: once the seat's socket is gone the kernel hands that port to
+// the next dial, whose SYN they would black-hole too (seed 123 round 5: `paw inbox` at +550s drew c2's old port 41084 and
+// read "mesh unreachable" after 5s with no fault on the path). A router that forgot a flow passes a new one, so a pinned
+// port's rules are lifted as soon as its owner no longer holds a socket on it (`unpinWhenGone`, from the heal on).
+const pinnedRules = [];
+const pinRules = (ip, sport) => [
+  ["OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(sport), "--tcp-flags", "RST", "NONE", "-j", "DROP"],
+  ["INPUT", "-p", "tcp", "-s", ip, "--dport", String(sport), "-j", "REJECT", "--reject-with", "tcp-reset"],
+];
+const holds = (ip, f) => {
+  const r = spawnSync("ss", ["-tanpH", "dst", ip, "sport", "=", `:${f.sport}`], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`chaos: ss failed reading port ${f.sport}: ${r.stderr}`);
+  return r.stdout.split("\n").some((l) => l.includes(`pid=${f.pid},`));
+};
+async function unpinWhenGone(step, ip) {
+  const healedAt = Date.now();
+  while (pinnedRules.length && Date.now() < t0 + plan.endAt) {
+    for (const f of [...pinnedRules]) {
+      if (holds(ip, f)) continue;
+      for (const rule of pinRules(ip, f.sport)) iptablesRun(step, ["-D", ...rule]);
+      pinnedRules.splice(pinnedRules.indexOf(f), 1);
+      wl("iptables.unpin", { step: step.id, sport: f.sport, pid: f.pid, name: f.name, afterHealMs: Date.now() - healedAt });
+    }
+    await sleep(250);
+  }
+}
 function iptables(step) {
   const ip = toxiIp();
   if (!ip) throw new Error("chaos: can't resolve toxiproxy");
@@ -208,14 +276,15 @@ function iptables(step) {
   if (step.op === "drop") {
     const pinned = flowsTo(ip).filter((f) => f.space === "beta" && (step.pin ?? []).includes(f.name));
     for (const f of pinned) {
-      iptablesRun(step, ["-I", "OUTPUT", "-p", "tcp", "-d", ip, "--sport", String(f.sport), "--tcp-flags", "RST", "NONE", "-j", "DROP"]);
-      iptablesRun(step, ["-I", "INPUT", "-p", "tcp", "-s", ip, "--dport", String(f.sport), "-j", "REJECT", "--reject-with", "tcp-reset"]);
+      for (const rule of pinRules(ip, f.sport)) iptablesRun(step, ["-I", ...rule]);
+      pinnedRules.push(f);
     }
     for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-I", chain, dir, addr, "-j", "DROP"]);
     fl("fault.begin", { fid: step.fault.fid, fault: "iptables-drop", target: `paw-host→toxiproxy ${ip}`, params: { pinned }, behaviour: step.behaviour, until: step.fault.until === undefined ? undefined : t0 + step.fault.until });
   } else {
     for (const [chain, dir, addr] of blanket) iptablesRun(step, ["-D", chain, dir, addr, "-j", "DROP"]);
     fl("fault.end", { fid: step.fault.fid, fault: "iptables-drop", behaviour: step.behaviour });
+    return unpinWhenGone(step, ip);
   }
 }
 

@@ -22,10 +22,10 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { cpus, loadavg } from "node:os";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { CotalEndpoint, type Presence } from "@cotal-ai/core";
-import { senderEndpointAuth, stableSenderId } from "./addressing.ts";
+import { CotalEndpoint, DEV_OWNER, type Presence } from "@cotal-ai/core";
+import { humanEndpointAuth, senderEndpointAuth, spaceDir, stableHumanId, stableSenderId } from "./addressing.ts";
 import { spaceDirs } from "./boot-live.ts";
 import { connectVerdict, diagnoseConnect } from "./connect-diag.ts";
 import { ManagerControl } from "./control.ts";
@@ -63,6 +63,8 @@ import { managerMatchPattern, managerOwnerHome, PGREP_MATCH, pawHomeDir, sameHom
 import { PS_ENV } from "./ps-env.ts";
 import { pawServer } from "./server.ts";
 import { reasonOf, reasonWord } from "./ux.ts";
+import { humanPeer } from "./names.ts";
+import { readLedger } from "./peer-ledger.ts";
 
 /** The describe + contract fetch the probe allows (control.ts' own patient default). */
 export const PROBE_RESOLVE_MS = 10_000;
@@ -218,13 +220,40 @@ export function humanPeers(roster: Presence[], now: number): Array<{ id: string;
   return [...out].map(([id, name]) => ({ id, name }));
 }
 
+/** `humans` plus this home's own human peer when it isn't among them: its inbox stream holds a DM while its mailbox is
+ *  off the roster. Pure. */
+export function withOwnHuman(humans: Array<{ id: string; name: string }>, own: { id: string; name: string } | undefined): Array<{ id: string; name: string }> {
+  return own && !humans.some((h) => h.id === own.id) ? [...humans, own] : humans;
+}
+
+/** `humans` plus every peer in `also` that isn't among them (the peers a hang report reached, for its end). Pure. */
+export function withPeers(humans: Array<{ id: string; name: string }>, also: Array<{ id: string; name: string }>): Array<{ id: string; name: string }> {
+  const out = [...humans];
+  for (const p of also) if (!out.some((h) => h.id === p.id)) out.push(p);
+  return out;
+}
+
+/** This home's own human peer, when paw can name its wire id without the roster: on an open mesh the mailbox's card id
+ *  is the persisted `human.id` under cotal's dev owner (never minted here — no file, no human yet); on an authed or
+ *  remote space the newest id the peer ledger saw under this home's human name. */
+async function ownHuman(space: string): Promise<{ id: string; name: string } | undefined> {
+  const name = humanPeer(space);
+  if ((await humanEndpointAuth(space, "operator")).creds === undefined) return existsSync(join(spaceDir(space), "human.id")) ? { id: `${DEV_OWNER}.${stableHumanId(space)}`, name } : undefined;
+  let best: { id: string; last: number } | undefined;
+  for (const [id, e] of Object.entries(readLedger(space))) if (e.name === name && (!best || e.last > best.last)) best = { id, last: e.last };
+  return best ? { id: best.id, name } : undefined;
+}
+
 /**
  * The mesh report: a DM from the peer `keeper` to every human peer on `space`'s roster, so the operator's
  * chat/inbox on ANY machine sees what this machine's keeper saw (the mini is headless: its desktop
- * notification reaches nobody). Returns who was told; throws when nobody could be — never a silent no-op.
- * Bounded by {@link TELL_CAP_MS}; the handle's close is never awaited.
+ * notification reaches nobody) — and always to THIS home's own human, on the roster or not: right after a broker
+ * outage the mailbox's "you" was still re-registering, the report reached only "observer", and "you" never got it
+ * (chaos B8 `1-inbox-reports`, 2026-12-05) — and to every peer in `also` (a report's recipients, for its end).
+ * Returns who was told; throws when nobody could be — never a silent no-op. Bounded by {@link TELL_CAP_MS}; the
+ * handle's close is never awaited.
  */
-export async function tellHumans(space: string, server: string, text: string, ids: Record<string, string> = {}, capMs = TELL_CAP_MS): Promise<string[]> {
+export async function tellHumans(space: string, server: string, text: string, ids: Record<string, string> = {}, also: Array<{ id: string; name: string }> = [], capMs = TELL_CAP_MS): Promise<Array<{ id: string; name: string }>> {
   const auth = await senderEndpointAuth(space, KEEPER_PEER);
   const card = auth.creds ? { name: KEEPER_PEER, kind: "endpoint" as const } : { name: KEEPER_PEER, kind: "endpoint" as const, id: stableSenderId(space, KEEPER_PEER) };
   const ep = new CotalEndpoint({ space, servers: server, ...auth, card, channels: [], registerPresence: false, consume: false, watchPresence: true });
@@ -232,13 +261,13 @@ export async function tellHumans(space: string, server: string, text: string, id
   const run = (async () => {
     await ep.start();
     const snap = await ep.waitForPresenceSnapshot(5_000);
-    const humans = humanPeers(ep.getRoster(), Date.now());
+    const humans = withPeers(withOwnHuman(humanPeers(ep.getRoster(), Date.now()), await ownHuman(space)), also);
     if (!humans.length) throw new Error(snap === "timeout" ? "the roster didn't load in 5s" : "no human peer is online on the mesh");
     for (const h of humans) {
       ids[h.id] ??= randomUUID(); // recorded BEFORE the publish: a retry of a try that may have landed reuses it
       await publishDraft(ep, { ...draftDm(ep, h.id, text), id: ids[h.id] });
     }
-    return [...new Set(humans.map((h) => h.name))];
+    return humans;
   })();
   run.catch(() => {});
   let timer: NodeJS.Timeout | undefined;
@@ -263,8 +292,8 @@ export interface SweepDeps {
   server: (space: string) => string;
   probe: (space: string, server: string) => Promise<ProbeVerdict>;
   notify: (title: string, body: string) => void;
-  /** The mesh report ({@link tellHumans}): who was told. */
-  tell: (space: string, server: string, text: string, ids: Record<string, string>) => Promise<string[]>;
+  /** The mesh report ({@link tellHumans}) to the roster's humans and `also`: who was told. */
+  tell: (space: string, server: string, text: string, ids: Record<string, string>, also: Array<{ id: string; name: string }>) => Promise<Array<{ id: string; name: string }>>;
   /** This machine's name in `space` — the mesh report says where the restart runs. */
   machine: (space: string) => string;
   log: (line: string) => void;
@@ -302,7 +331,7 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
     server: pawServer,
     probe: (s, server) => probeManager(s, server),
     notify: notifyDesktop,
-    tell: (s, server, text, ids) => tellHumans(s, server, text, ids),
+    tell: (s, server, text, ids, also) => tellHumans(s, server, text, ids, also),
     machine: (s) => machineName(s),
     log: (l) => console.error(l),
     ...partial,
@@ -330,19 +359,20 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
   };
 
   /** Try one channel for `e`; true when it landed. */
-  const send = async (space: string, c: TellChannel, e: HangEvent, now: number, ids: Record<string, string> = {}): Promise<{ ok: true } | { ok: false; why: string }> => {
+  const send = async (space: string, c: TellChannel, e: HangEvent, now: number, ids: Record<string, string> = {}): Promise<{ ok: true; to?: Record<string, string> } | { ok: false; why: string }> => {
     try {
       if (c === "desktop") {
         const n = hangSay(e, now).notify;
         if (!n) throw new Error(`paw: no notification for a ${e.kind} event`);
         d.notify(n.title, n.body);
-      } else {
-        const text = hangMeshText(e, now, d.machine(space));
-        if (!text) throw new Error(`paw: no mesh report for a ${e.kind} event`);
-        const who = await d.tell(space, d.server(space), text, ids);
-        d.log(`paw keeper: ${e.kind === "alert" ? "the report" : "its end"} reached ${who.join(", ")} on the mesh (as "${KEEPER_PEER}")`);
+        return { ok: true };
       }
-      return { ok: true };
+      const text = hangMeshText(e, now, d.machine(space));
+      if (!text) throw new Error(`paw: no mesh report for a ${e.kind} event`);
+      const also = Object.entries(e.state.told?.mesh?.to ?? {}).map(([id, name]) => ({ id, name }));
+      const who = await d.tell(space, d.server(space), text, ids, e.kind === "ended" ? also : []);
+      d.log(`paw keeper: ${e.kind === "alert" ? "the report" : "its end"} reached ${[...new Set(who.map((h) => h.name))].join(", ")} on the mesh (as "${KEEPER_PEER}")`);
+      return { ok: true, to: Object.fromEntries(who.map((h) => [h.id, h.name])) };
     } catch (err) {
       return { ok: false, why: (err as Error).message.replace(/^paw: /, "") };
     }
@@ -359,7 +389,7 @@ export async function hangwatchSweep(partial: Partial<SweepDeps> = {}): Promise<
       const r = await send(s.space, c, alert, now, ids);
       const tries = (prev?.tries ?? 0) + 1;
       const kept = Object.keys(ids).length ? { ids } : {};
-      s.told = { ...s.told, [c]: r.ok ? { at: now, tries } : { tries, why: r.why, ...kept } };
+      s.told = { ...s.told, [c]: r.ok ? { at: now, tries, ...(r.to ? { to: r.to } : {}) } : { tries, why: r.why, ...kept } };
       if (r.ok) continue;
       if (tries === 1) d.log(`paw keeper: couldn't send ${CHANNEL_TEXT[c]} for ${s.space} (${r.why}) — retrying each tick, up to ${TELL_TRIES} times`);
       else if (tries >= TELL_TRIES) d.log(`paw keeper: gave up on ${CHANNEL_TEXT[c]} for ${s.space} after ${tries} tries (last: ${r.why}) — the ✕ line above is the report`);

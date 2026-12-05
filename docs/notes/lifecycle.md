@@ -4,6 +4,26 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
 
 ## src/lifecycle.ts
 
+- **A slow link is not a dead broker or a hung manager (2026-12-05, chaos round 2 item 10).** Under a 1.5s downstream
+  latency toxic `ensureMesh` read cotal's 1s INFO probe as `mesh unreachable … start that broker yourself` (s123's
+  `paw stop`), and a running manager's readiness wait probed with a 1.5s resolve that a 1.5s link can never meet (the
+  narrowed resolve + `ps` measured 15s through it, a full one 21s) — the keeper tick held beta's lifecycle lock 107s
+  and called a healthy manager "isn't answering". Now `ensureMesh` probes with the 5s link step (a refused port still
+  answers at once), and the running-manager wait measures the link first (`checkLink`, src/connect-diag.ts: raw
+  TCP+INFO, no creds): on a slow one (≥ `SLOW_LINK_MS`, 500ms) it probes with `probeTimeouts(linkMs)` (resolve 12×,
+  ps 4× the greeting; the resolve narrowed to `ps`) and, if that still gets no answer, says `isn't answering through a
+  slow link — the broker's greeting took Nms, so this says nothing about a hang` (still the refusal vocabulary's "isn't
+  answering": a bare "didn't answer" failed chaos B1 `3-no-reason`). A working link keeps the fast probe.
+  `scripts/e2e-slow-link.ts` (own nats-server behind an in-process 1.5s proxy): `paw status --json` answers in ~60s;
+  on 8fdf8c3 `mesh unreachable` in 1.3s. check:smart-restart pins it.
+  **Review of PR #171 (round 4):** slow is relative to the link's own distance — `LinkCheck` carries the TCP connect as
+  its round trip and `slowLinkMs` = max(500ms, 6 round trips): a remote broker 150ms away greets in ~600ms (TCP + INFO
+  + TLS), which the fixed 500ms called slow, so a smart restart never judged a remote manager; a latency toxic delays
+  data, not the handshake, so it still reads slow. The check runs only after ensure()'s first probe failed, its steps
+  take at most a third of the readiness window (`linkStepMs`: a link that accepts and never greets cost 3 × 5s of a
+  dm's 20s), the window counts it, and the probes always fit the measured greeting. Under a ≥1s link a dm that needs
+  ensure() can still fail its mesh step with `no answer` and say `mesh unreachable` for a mesh that is only slow
+  (scripts/measure-dm-link.ts) — open.
 - `src/lifecycle.ts` — paw owns the cotal daemon lifecycle: `ensure({needMesh,needManager,space})`
   auto-starts (or adopts) a **detached** mesh + manager under a per-space lock, with readiness gates;
   `stop()` tears down only daemons paw started.
@@ -238,17 +258,61 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
     `node_modules/.pnpm/lock.yaml` (patch hashes included). Any lock change ⇒ full restart.
   NOT covered: the node binary's version and the ambient env — `paw restart --full` for those.
 - `planRestart` (pure, `check:smart-restart`) keeps the manager only when ALL hold: no `--full`, no
-  `<runtime>` arg, no pending revive list, exactly ONE manager pid, its running runtime = the resolved
-  preference, both its root and `daemonRoot()` are releases (a `PAW_RELEASE=dev` checkout is mutable —
-  what it loaded can't be known ⇒ full), equal fingerprints (a release with no stored file is computed
-  from its immutable tree), and the manager answers ps (a hung one is still replaced). Then
-  `restartKeepingManager` proves the mesh, ensures (adopts) the hub, and restarts ONLY the mailbox onto
-  the new release (`restartMailbox`, under the lifecycle lock since 2026-12-05 — two concurrent smart restarts
-  each stopped and started the beacon, two mailboxes ran side by side, chaos B2 `5-two-mailboxes`): `✓ manager unchanged since release A (same cotal + connector) — agents keep running;
-  mailbox now on release B`. Otherwise it prints `restarting the manager — <why>` and does today's full
-  bounce + revive. Decided BEFORE the in-agent detached hand-off (the keep path kills nobody); the
-  detached child is spawned with `--full` so it does what the parent decided. The night roll
-  (`paw release && paw restart`) gets this for free.
+  `<runtime>` arg, exactly ONE manager pid, its running runtime = the resolved preference, both its root and
+  `daemonRoot()` are releases (a `PAW_RELEASE=dev` checkout is mutable — what it loaded can't be known ⇒ full),
+  equal fingerprints (a release with no stored file is computed from its immutable tree), and the manager isn't
+  judged `silent` (below). Then `restartKeepingManager` proves the mesh (through a blip, like the bounce),
+  ensures (adopts) the hub, and restarts ONLY the mailbox onto the new release (`restartMailbox`, under the
+  lifecycle lock since 2026-12-05 — two concurrent smart restarts each stopped and started the beacon, two
+  mailboxes ran side by side, chaos B2 `5-two-mailboxes`): `✓ manager unchanged since release A (same cotal +
+  connector) — agents keep running; mailbox now on release B`. Otherwise it prints `restarting the manager —
+  <why>` and does the full bounce + revive.
+- **Decided INSIDE the revive lock** (chaos round 2, 2026-12-05, every seed): the plan used to be made before any
+  lock, from one `ps`. Two restarts of a burst asked during a broker outage, both read the failure as "the manager
+  isn't answering", queued on the revive lock — and the second bounced the fleet the first had just revived, then
+  died on the next fault and left the space with no manager for a minute. Under a 1.5s latency toxic the same
+  `ps` (its resolve included) outlived its deadline and both restarts bounced a healthy manager. Now:
+  - the facts are read after the lock is held; a restart that QUEUED finds the manager it saw before queuing
+    replaced, and when the new one AND the mailbox run the target release (and no failed restart's list is left)
+    it prints `the manager was replaced while this restart waited its turn (pid A → B) … nothing left to do`;
+  - "is it hung" is `judgeManager` (src/manager-verdict.ts): the broker first (raw TCP + INFO, no creds) — a mesh
+    that doesn't answer is waited out up to `RESTART_MESH_WAIT_MS` (90s), still down ⇒ `mesh unreachable … nothing
+    was restarted` (exit 1); a greeting slow for the link's distance (`slowLinkMs`) ⇒ `unknown`; then `ps` (resolve
+    narrowed to `ps`, 10s + 10s, more on a link whose round trip needs it — `judgeTimeouts`) for the readiness window
+    (20s), stretched to 80s while the manager isn't serving its endpoint
+    at all — no responder on its rails, or no answer to the DESCRIBE — and from the start when the mesh had to be
+    waited out (it took the manager's connection with it; the broker guard holds a redial up to 60s: round 2's 840s
+    burst read a redialling manager as "silent" after 21s and bounced 14 agents it then despawned seconds later); a
+    link that drops or slows mid-ask, or a refused credential ⇒ `unknown`. Only silence on a fast, steady link for the whole window is `silent` → full;
+    **silence is cotal's EP_UNANSWERED marker on the `ps` itself** (control.ts `ManagerReply.unanswered`, round 4):
+    a reply the manager sent (`{ok:false}`), a contract mismatch, `not-found`, a local resolve error, an empty error, or
+    `deadline-exceeded` WITHOUT the marker is `unknown` at once — they used to read as silence and, after 20s on a fast
+    link, bounce a manager that was answering. One control handle serves the judgement and misses back off 0.5s → 5s
+    (a fresh handle + a raw link check every 500ms was ~300 connections in the 80s rejoin window);
+    `unknown` KEEPS the manager and says so (`⚠ the manager was kept without a verdict: … \`paw restart --full\` if
+    it's hung`) — `--full` stays the hang remedy (the keeper's hang watch names it);
+  - a pending revive list no longer forces a full bounce: a kept manager revives it (`keepManager`, ensure()'s own
+    move — in the 3g replay the 1020s and 1200s bursts both double-bounced for this alone);
+  - a bounce whose despawn `ps` refuses (a hung manager — exactly what a restart replaces) reads the seats of the space
+    off the PROCESS TABLE and owes each a revive — a pty seat dies with its manager, and s123's restart that couldn't
+    read `ps` killed 14 and said "none were live". Only the trees the stop takes down count (`seatsUnder`, src/seat-witness.ts,
+    round 4): stamped roots under THIS home's manager pids (`seatOwners`: managerOwnerHome filters another home's
+    manager of a same-named space) or in the panes of the space's `cotal-<space>` tmux session — a dev server an agent
+    left running, reparented to launchd after `paw stop` with the agent's stamps, used to read as a seat and the restart
+    STARTED an agent stopped on purpose. Foreground agents dropped. A seat still running after the stop was spared
+    (unmanaged, its session held): `takeSparedOffList` takes it off the revive list and the restart names its pid and
+    the remedy instead of failing on the two-writer guard. A table (or a manager home) that can't be read refuses
+    before any signal. A failed restart's
+    message says `agents: unknown — the restart couldn't read who was live` or `untouched — the restart stopped
+    nothing` instead of a "none were live" made up from a failed read.
+  The in-agent hand-off happens after the lock is released (the keep path kills nobody, so it runs in place); the
+  detached child is spawned with `--full` so it does what the parent decided — and with the manager pids it decided on
+  (`PAW_RESTART_DECIDED_PIDS`, round 4): a hand-off checks `replacedWhileQueued` before `--full`, so an operator restart
+  that took the lock in the 1-2s before the child started (and bounced + revived the fleet) is not bounced over again;
+  a child without the list fails loud. `replacedWhileQueued` also needs the preferred runtime. The night roll (`paw release && paw
+  restart`) gets all this for free. `scripts/e2e-restart-race.ts` (own nats-server, temp home, real releases): two
+  restarts across an 8s broker outage keep the manager (same pid); two against a SIGSTOPped manager bounce it ONCE
+  (process-table witness), the queued one finds it replaced — red on 8fdf8c3 (6 ✕), green here.
 - **A kept manager runs an OLDER release than `current` — for weeks, possibly.** Nothing compares the
   manager's release id with current (status/ensure don't; `assertManagerFeature` reads the manager's OWN
   root, which is right). **`paw release --prune` now spares every release a live process names**

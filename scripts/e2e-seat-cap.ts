@@ -136,7 +136,9 @@ try {
     full: false,
     pendingRevive: false,
     managerPids: managerProcs(space),
+    managerPidsBefore: managerProcs(space),
     managerRoot: "/r/releases/a",
+    mailboxRoot: "/r/releases/a",
     targetRoot: "/r/releases/a",
     runningRuntime: "pty",
     preferredRuntime: "pty",
@@ -144,7 +146,7 @@ try {
     preferredSeatCap: resolveSeatCap(space),
     releaseOf: () => "a",
     fingerprintOf: () => "f",
-    managerAnswers: async () => true,
+    judgeManager: async () => ({ kind: "answered" as const }),
   });
   ok("4 a changed cap plans a full restart", plan.kind === "full" && /seat cap 2/.test(plan.why), JSON.stringify(plan));
 } catch (e) {

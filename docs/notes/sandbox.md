@@ -435,6 +435,20 @@ the patched transport and asserts the bundled copy is patched. Re-key the connec
 bump; drop both once nats.js ships a bounded close. Cutover = `pnpm install` (a changed patch needs a fresh
 `node_modules`), `paw release`, then each agent picks it up on its next (operator-approved) restart.
 
+**Second patch, the abandoned dial (chaos round 3, 2026-12-05).** nats-core's `dial()` races
+`transport.connect()` against the connect timeout and, when the timeout wins, calls `transport.close()`; the
+transport's `_closed()` returned at once for a connection that never finished (`if (!this.connected) return`).
+So a dial whose TCP connect or INFO greeting hung — toxiproxy's `timeout` toxic, a broker that accepts and
+never greets — kept its socket open until the PEER hung up. A one-shot CLI that had printed its result then
+never exited: chaos B5, `paw restart --full` printed `brought back 14/14` at ~640s and lived until 820s, the
+instant B10's outage stopped nats. In a daemon each such reconnect attempt leaked a socket. Both copies now
+destroy whatever the unfinished transport opened (the dialing socket included).
+`pnpm check:nats-reconnect` asserts a never-greeting server sees the client close right after its timeout.
+Round 4 (review of PR #171, finding 8): every OTHER seat-side bundle of nats.js carries the same two edits — the claude
+connector's `dist/structured-host.cjs`, connector-codex's `host.js` + `personal.js`, connector-hermes' `launch.js`,
+connector-opencode's `plugin/index.js` (each a 200KB nats.js line, regenerated with `pnpm patch`); check:nats-reconnect
+asserts each. Those three connectors still lack the bounded goodbye flush (first patch above) — open.
+
 ## A wedged VM
 
 **Incident (2026-11-06, team2027).** `vercel` (`sandboxMemory: 1G`) flapped "seat offline on the mesh … process

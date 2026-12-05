@@ -222,14 +222,20 @@ export function nextDue(job: CronJob): number {
 
 export const isDue = (job: CronJob, now: number): boolean => nextDue(job) <= now;
 
+/** A claimed fire: the job, plus the occurrence it fires for (`dueAt`, epoch ms) — a recurring job's first missed
+ *  occurrence (the ones after it collapse into this fire), a one-shot's `at`. Never stored. */
+export type ClaimedJob = CronJob & { dueAt: number };
+
 /** Claim the due jobs: stamp `lastFiredAt = now` on each (so a concurrent tick can't fire them again and
- *  a recurring job's missed occurrences collapse into this one fire). Returns the claimed copies. */
-export function claimDue(store: CronStore, now: number, agentOk: (j: CronJob) => boolean = () => true): CronJob[] {
-  const due: CronJob[] = [];
+ *  a recurring job's missed occurrences collapse into this one fire). Returns the claimed copies, each with the
+ *  occurrence it fires for. */
+export function claimDue(store: CronStore, now: number, agentOk: (j: CronJob) => boolean = () => true): ClaimedJob[] {
+  const due: ClaimedJob[] = [];
   for (const j of store.jobs) {
     if (!isDue(j, now) || !agentOk(j)) continue;
+    const dueAt = j.at ?? nextDue(j);
     j.lastFiredAt = now;
-    due.push({ ...j });
+    due.push({ ...j, dueAt });
   }
   return due;
 }
@@ -254,13 +260,22 @@ export function settle(store: CronStore, id: string, error: string | undefined):
 }
 
 /** The DM text a fire delivers. */
-export function fireText(job: CronJob): string {
+export function fireText(job: CronJob | ClaimedJob): string {
   return `${fireHead(job)}: ${job.prompt}`;
 }
 
-function fireHead(job: CronJob): string {
+/** The UTC minute of an occurrence, as a fire names it: `2026-12-05T14:03Z`. Pure. */
+export function dueStamp(dueAt: number): string {
+  return `${new Date(dueAt).toISOString().slice(0, 16)}Z`;
+}
+
+/** A claimed fire names the occurrence it fires for: a fire that arrives late (a keeper tick slowed by a bad link) is
+ *  then told from a second fire by the agent, and by chaos B10 — which read a late arrival as a duplicate (4242 round 3)
+ *  and then blanked minutes out to cope (review of PR #171). */
+function fireHead(job: CronJob | ClaimedJob): string {
   const when = job.cron ? `"${job.cron}"` : "one-shot";
-  return `⏰ paw cron ${job.id} (${when}, set by ${job.createdBy}; scheduled wake-up, no reply needed)`;
+  const due = "dueAt" in job ? `, due ${dueStamp(job.dueAt)}` : "";
+  return `⏰ paw cron ${job.id} (${when}${due}, set by ${job.createdBy}; scheduled wake-up, no reply needed)`;
 }
 
 /** Default `--run` timeout. */
@@ -283,7 +298,7 @@ const clip = (s: string, max: number, keep: "head" | "tail"): string => {
 };
 
 /** Pure: the DM a `--run` fire sends, or undefined for a silent success (exit 0, empty stdout). */
-export function runText(job: CronJob, r: RunResult, timeoutMs: number): string | undefined {
+export function runText(job: CronJob | ClaimedJob, r: RunResult, timeoutMs: number): string | undefined {
   const ok = !r.timedOut && r.code === 0;
   if (ok && !r.stdout.trim()) return undefined;
   const head = job.prompt ? fireText(job) : fireHead(job);

@@ -91,3 +91,13 @@ printing run and a failing run each deliver one DM); tears down with stop + purg
 - `COTAL_BIN=<cotal-ai@0.100.0>/dist/cotal.js node scripts/e2e-cron-remote.ts`: own JWT+TLS broker +
   `paw mesh add`; a real claude agent hosted here acts on a fire (history shows it from `cron`), an agent
   with no persona here is refused at add, skipped + logged at fire, and nothing is spawned for it.
+
+## A fire names its occurrence (round 4, 2026-12-05)
+A claimed fire carries the occurrence it fires for (`ClaimedJob.dueAt`: a recurring job's first missed occurrence — the
+rest collapse into it — or a one-shot's `at`), and the DM says it in UTC: `⏰ paw cron <id> ("* * * * *", due
+2026-12-05T14:00Z, set by …)`. Two claims never share one, so a fire that arrives late — a keeper tick slowed by a bad
+link delivered its one fire 56s after claiming it, 52s before the next tick's on-time fire (chaos 4242 round 3) — is told
+from a second fire by the agent and by chaos B10, which groups fires by the stamp instead of their arrival minute (it had
+blanked out every minute within a latency toxic + 3 min, b4cab15). Never stored. A cron fire also defers ensure() to the
+send (src/commands/cron.ts → `sendAsYou`'s `ensure`): a fire to a live agent takes no lifecycle lock. check:cron.
+

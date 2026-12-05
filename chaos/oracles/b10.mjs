@@ -17,20 +17,25 @@ export function b10(ix) {
   if (oneFirst.length !== 1) v.push({ rule: "1-one-shot", msg: `the one-shot CRON-1 reached ${cron.oneShot.agent} as ${oneFirst.length} message(s) from "cron" (want exactly 1)`, refs: one.map(ref) });
   else if (oneLive.length > 1 + REDELIVERY_BOUND) v.push({ rule: "1-one-shot", msg: `the one-shot CRON-1 reached ${cron.oneShot.agent} ${oneLive.length} times (want 1, at most ${REDELIVERY_BOUND} marked re-delivery)`, refs: oneLive.map(ref) });
   for (const r of one.filter((r) => r.fromName !== "cron")) v.push({ rule: "1-sender", msg: `a cron fire reached ${r.name} as from "${r.fromName}", not "cron"`, refs: [ref(r)] });
-  // (2) recurring: at most one catch-up after the pause; never two fires in one minute (outside a broker outage)
+  // (2) recurring: at most one catch-up after the pause; never two fires for one due occurrence. Every fire names the
+  // occurrence its tick claimed (src/cron.ts fireText: `due <UTC minute>`), so a fire that ARRIVES late is told from a
+  // second fire by its stamp: under a 1.5-2.5s link a keeper tick delivered its one fire 56s after claiming it, 52s
+  // before the next tick's on-time fire (4242 round 3), and bucketing arrivals by minute read that as two fires.
+  // b4cab15 blanked out every minute within a latency toxic + 3 min instead, as for an outage (review of PR #171); the
+  // stamp needs neither window — two distinct fires for one occurrence is a double claim or a re-send, outage or not.
   const rec = ix.recv.filter((r) => r.space === "beta" && r.name === cron.recurring.agent && (r.text ?? "").includes(`CRON-R ${cron.recurring.tag}`) && fromCron(r)).sort((a, b) => a.t - b.t);
-  const outage = ix.faults.filter((f) => ["nats-down", "proxy-disable", "iptables-drop", "stub-stop"].includes(f.fault) || (f.fault === "toxic" && f.params?.type === "timeout"));
-  const nearOutage = (t) => outage.some((f) => t >= f.begin && t <= f.end + 3 * MIN);
-  const byMinute = new Map();
-  for (const r of rec) (byMinute.get(Math.floor(r.t / MIN)) ?? byMinute.set(Math.floor(r.t / MIN), []).get(Math.floor(r.t / MIN))).push(r);
-  for (const [, rs] of byMinute) if (rs.length > 1 && !rs.some((r) => nearOutage(r.t))) v.push({ rule: "2-two-in-a-minute", msg: `${rs.length} CRON-R fires reached ${cron.recurring.agent} in one minute`, refs: rs.map(ref) });
+  const dueOf = (r) => /\bdue (\d{4}-\d\d-\d\dT\d\d:\d\dZ)/.exec(r.text ?? "")?.[1];
+  for (const r of rec.filter((r) => !dueOf(r))) v.push({ rule: "2-no-due", msg: `a CRON-R fire reached ${r.name} without the occurrence it fires for ("due <minute>")`, refs: [ref(r)] });
+  const byDue = new Map();
+  for (const r of rec.filter(dueOf)) (byDue.get(dueOf(r)) ?? byDue.set(dueOf(r), []).get(dueOf(r))).push(r);
+  for (const [due, rs] of byDue) if (rs.length > 1) v.push({ rule: "2-two-in-a-minute", msg: `${rs.length} CRON-R fires for the ${due} occurrence reached ${cron.recurring.agent}`, refs: rs.map(ref) });
   let before = 0;
   let afterResume = 0;
   let resumedIn = null;
   if (pause) {
     before = rec.filter((r) => r.t < pause.begin).length;
     const burst = rec.filter((r) => r.t >= pause.end && r.t <= pause.end + 50_000);
-    if (burst.length > 2 || new Set(burst.map((r) => Math.floor(r.t / MIN))).size < burst.length) v.push({ rule: "2-no-collapse", msg: `${burst.length} CRON-R fires right after the keeper resumed (missed fires must collapse into one)`, refs: burst.map(ref) });
+    if (burst.length > 2 || new Set(burst.map(dueOf)).size < burst.length) v.push({ rule: "2-no-collapse", msg: `${burst.length} CRON-R fires right after the keeper resumed (missed fires must collapse into one)`, refs: burst.map(ref) });
     const inPause = rec.filter((r) => r.t > pause.begin + 45_000 && r.t < pause.end);
     if (inPause.length) v.push({ rule: "2-fired-while-paused", msg: `${inPause.length} CRON-R fire(s) arrived while no keeper tick ran`, refs: inPause.map(ref) });
     const firstAfter = rec.find((r) => r.t >= pause.end);

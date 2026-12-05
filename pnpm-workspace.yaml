@@ -42,6 +42,9 @@ allowBuilds:
 # '@cotal-ai/connector-codex' (dist/host.js + dist/personal.js), '@cotal-ai/connector-opencode' (dist/plugin/index.js)
 #   and '@cotal-ai/connector-hermes' (dist/launch.js) — the same broker guard hook (via the bundle's __require) in
 #   each bundled nats.js, and the retry-wait rewrite below. Re-key on every cotal bump with `pnpm patch`.
+#   Every seat-side copy of the transport (those three, the claude connector's mcp.cjs AND dist/structured-host.cjs)
+#   also carries the abandoned-dial fix of the transport patch: a dial that loses its race to the connect timeout
+#   destroys its socket (`this.dialing`) instead of leaking it on each redial. → docs/notes/sandbox.md#mesh-reconnect
 # '@cotal-ai/core', '@cotal-ai/workspace', '@cotal-ai/manager' and every connector bundle above — cotal's fixed-cadence
 #   retry loops (describe re-publish 250ms, creds refresh 60s, presence-watch rebind per TTL, control dial 1s, attach reconnect, static reconcile,
 #   run take-back, interrupted-run, renewal reconnect, chat-session retire) take their waits from paw's broker guard

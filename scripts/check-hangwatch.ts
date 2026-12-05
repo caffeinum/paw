@@ -241,7 +241,7 @@ console.log("sweep");
       return v;
     },
     notify: (title: string, body: string) => void notes.push(`${title} | ${body}`),
-    tell: async (s: string, server: string, text: string) => (told.push(`${s} ${server} ${text}`), ["aleks-macbook", "aleks-mac-mini"]),
+    tell: async (s: string, server: string, text: string) => (told.push(`${s} ${server} ${text}`), [{ id: "local.MB", name: "aleks-macbook" }, { id: "local.MINI", name: "aleks-mac-mini" }]),
     machine: () => "aleks-mac-mini",
     log: (l: string) => void logs.push(l),
   };
@@ -327,7 +327,7 @@ console.log("delivery: retried until it lands, never repeated");
           throw new Error("no human peer is online on the mesh");
         }
         told.push(text);
-        return ["aleks-macbook"];
+        return [{ id: "local.MB", name: "aleks-macbook" }];
       },
       machine: () => "aleks-mac-mini",
       log: (l) => void logs.push(l),
@@ -366,7 +366,7 @@ console.log("delivery: retried until it lands, never repeated");
     ids["local.HUMAN1"] ??= `id-${idsSeen.length}`;
     idsSeen.push(Object.values(ids));
     if (capFails-- > 0) throw new Error("no answer from the mesh in 20s");
-    return ["you"];
+    return [{ id: "local.HUMAN1", name: "you" }];
   };
   for (let i = 0; i <= 12; i++) {
     clock = T0 + i * MIN;
@@ -374,6 +374,28 @@ console.log("delivery: retried until it lands, never repeated");
   }
   assert(idsSeen.length === 2 && idsSeen[0].join() === "id-0" && idsSeen[1].join() === "id-0", "a mesh report retried after a failed try reuses its message id", idsSeen);
   assert(H.readHangState("d")?.told?.mesh?.at !== undefined && H.readHangState("d")?.told?.mesh?.ids === undefined, "the ids go once it lands", H.readHangState("d")?.told);
+
+  // The end goes to every peer the report reached, on the roster then or not (chaos B8 `2-no-recovery`, seed
+  // 1010885373: the report reached observer + you, the end — read off a roster without the observer — only you).
+  H.clearHangState("d");
+  const alsoSeen: Array<Array<{ id: string; name: string }>> = [];
+  const rosterTell = (roster: Array<{ id: string; name: string }>) => async (_s: string, _server: string, _text: string, _ids: Record<string, string>, also: Array<{ id: string; name: string }>) => {
+    alsoSeen.push(also);
+    return W.withPeers(roster, also);
+  };
+  for (let i = 0; i <= 11; i++) {
+    clock = T0 + i * MIN;
+    await run({ tell: rosterTell([{ id: "o.OBS", name: "observer" }, { id: "local.YOU", name: "you" }]) });
+  }
+  assert(JSON.stringify(H.readHangState("d")?.told?.mesh?.to) === JSON.stringify({ "o.OBS": "observer", "local.YOU": "you" }), "a landed mesh report records who it reached", H.readHangState("d")?.told);
+  logs.length = 0;
+  verdict = { kind: "answered", ms: 3 };
+  clock = T0 + 12 * MIN;
+  await run({ tell: rosterTell([{ id: "local.YOU", name: "you" }]) });
+  verdict = silent;
+  assert(alsoSeen.length === 2 && alsoSeen[0].length === 0 && JSON.stringify(alsoSeen[1]) === JSON.stringify([{ id: "o.OBS", name: "observer" }, { id: "local.YOU", name: "you" }]), "the end is sent to the report's recipients (the report itself to the roster only)", alsoSeen);
+  assert(logs.some((l) => l === `paw keeper: its end reached you, observer on the mesh (as "keeper")`), "the end reaches the observer that left the roster", logs);
+  assert(JSON.stringify(W.withPeers([{ id: "a", name: "you" }], [{ id: "a", name: "you" }, { id: "b", name: "observer" }])) === JSON.stringify([{ id: "a", name: "you" }, { id: "b", name: "observer" }]), "withPeers adds each peer once");
 
   // A mesh that never takes it: given up after TELL_TRIES, said once; a non-silent verdict doesn't spend a try.
   H.clearHangState("d");
@@ -459,7 +481,7 @@ console.log("one sweep per space at a time");
       server: () => "nats://x",
       probe: () => new Promise((r) => setTimeout(() => r(silent), 300)),
       notify: (t) => void notes.push(t),
-      tell: async () => ["you"],
+      tell: async () => [{ id: "local.YOU", name: "you" }],
       machine: () => "m",
       log: () => {},
     });
@@ -488,7 +510,7 @@ console.log("an unreadable record and a blind watch are said once");
       server: () => "nats://x",
       probe: async () => verdict,
       notify: (t, body) => void notes.push(`${t} | ${body}`),
-      tell: async () => ["you"],
+      tell: async () => [{ id: "local.YOU", name: "you" }],
       machine: () => "m",
       log: (l) => void logs.push(l),
     });
@@ -543,6 +565,13 @@ console.log("human peers on the roster");
     now,
   );
   assert(JSON.stringify(hs) === JSON.stringify([{ id: "o.a", name: "aleks-macbook" }, { id: "o.b", name: "aleks-mac-mini" }, { id: "o.i", name: "console" }]), "live endpoint presences with no role (or cotal's operator console), one per id; agents, the manager, paw-* tools, the keeper and stale/offline records are not humans", hs);
+  // chaos B8 `1-inbox-reports` (round 2, both seeds): the report went out right after B10's broker outage, while "you" was
+  // still re-registering — it reached only "observer". This home's own human is always told; its inbox holds the DM.
+  const own = { id: "local.f415", name: "you" };
+  assert(JSON.stringify(W.withOwnHuman([{ id: "o.x", name: "observer" }], own)) === JSON.stringify([{ id: "o.x", name: "observer" }, own]), "this home's own human is told even when it is off the roster");
+  assert(W.withOwnHuman([own], own).length === 1 && W.withOwnHuman([], undefined).length === 0, "…once, and only when paw can name it");
+  const src = readFileSync(join(import.meta.dirname, "..", "src", "hangwatch.ts"), "utf8");
+  assert(/withOwnHuman\(humanPeers\(ep\.getRoster\(\), Date\.now\(\)\), await ownHuman\(space\)\)/.test(src), "tellHumans adds this home's own human to the roster's");
 }
 
 console.log("ownership");

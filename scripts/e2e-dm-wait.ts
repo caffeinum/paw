@@ -11,14 +11,17 @@
  *   6. the BROKER goes away (the Fly redeploy): `paw dm evals` waits for the mesh, the broker comes back on
  *      the same port + store, evals reconnects and republishes presence → delivered exactly once;
  *   7. the broker stays down → fails loud after the budget naming the MESH, not the agent;
- *   8. (run before 6) ONE deadline owns the dm (chaos B1 4-budget): a live holder of the space's lifecycle lock
- *      (else a 480s queue) and a running manager that doesn't answer (else 20s) each end the dm at its budget.
+ *   8. (run before 6) a dm to a LIVE agent needs neither the lifecycle lock nor the manager: sent at once while
+ *      another command holds the lock, and while the manager is frozen (chaos round 3: "space beta is busy" behind
+ *      restarts and ticks waiting for a manager still redialling). ONE deadline still owns a dm that does need them
+ *      (chaos B1 4-budget): a held lock (else a 480s queue) and a manager that doesn't answer (else 20s) end it at its
+ *      budget.
  *
  *   PAW_HOME=$(mktemp -d) PAW_SPACE=dmwait-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) node scripts/e2e-dm-wait.ts
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,7 +41,22 @@ const port = await new Promise<number>((r) => {
 });
 process.env.PAW_SERVER = `nats://127.0.0.1:${port}`;
 const storeDir = mkdtempSync(join(tmpdir(), "pawdmwaitjs-"));
-const startNats = () => spawn("nats-server", ["-js", "-p", String(port), "-a", "127.0.0.1", "-sd", storeDir], { stdio: "ignore" });
+/** NATS_SERVER, else nats-server on PATH, else the one in node_modules (@eplightning/nats-server-*). */
+function natsBinary(): string {
+  if (process.env.NATS_SERVER) return process.env.NATS_SERVER;
+  const onPath = spawnSync("sh", ["-c", "command -v nats-server"], { encoding: "utf8" }).stdout.trim();
+  if (onPath) return onPath;
+  const pnpm = join(REPO, "node_modules", ".pnpm");
+  for (const d of readdirSync(pnpm).filter((x) => x.startsWith("@eplightning+nats-server-"))) {
+    const pkg = d.replace(/^@eplightning\+/, "").replace(/@[^@]+$/, "");
+    const bin = join(pnpm, d, "node_modules", "@eplightning", pkg, "bin", "nats-server");
+    if (existsSync(bin)) return bin;
+  }
+  throw new Error("no nats-server binary — set NATS_SERVER=<path>");
+}
+if (port === 4222) throw new Error("refusing the live broker's port");
+const NATS = natsBinary();
+const startNats = () => spawn(NATS, ["-js", "-p", String(port), "-a", "127.0.0.1", "-sd", storeDir], { stdio: "ignore" });
 let nats: ChildProcess = startNats();
 
 const { ensure, managerProcs, pawHomeDir, stop } = await import("../src/lifecycle.ts");
@@ -108,6 +126,22 @@ try {
   await sleep(3000);
   ok("…delivered exactly once", copies("DM-1") === 1, `${copies("DM-1")} copies`);
 
+  // ── 3b. chaos round 2, B4 `1-exit0-lost`: a seat SIGKILLed a moment ago still reads `idle` ─────────
+  {
+    const child = spawn(process.execPath, [join(REPO, "scripts", "fixtures", "mesh-seat.mjs"), space, pawServer(space), "crashy"], { cwd: REPO, stdio: ["ignore", "pipe", "inherit"] });
+    let said = "";
+    child.stdout!.on("data", (d) => (said += d));
+    ok("a seat in its own process comes up", await until(() => said.startsWith("up "), 20_000), said.trim());
+    await sleep(2500); // the mailbox's ledger learns it
+    child.kill("SIGKILL");
+    await new Promise((r) => child.once("exit", r));
+    await sleep(1500); // its last heartbeat is now overdue, its record not yet aged out (6s TTL)
+    const rc = await pawDm("crashy", "DM-K to a seat that just died", "--wait-for", "12");
+    ok("a dm to a seat killed a moment ago does NOT exit 0 to the dead id", rc.code !== 0, `exit ${rc.code} in ${rc.ms}ms: ${rc.err.trim()}`);
+    ok("…it waited for the stale record to be aged out, and said so", /"crashy" read idle but its last heartbeat was \d+s ago and cotal has aged it out — not sending to that copy/.test(rc.err), rc.err.trim());
+    ok("…then waited for the agent within the budget and said nothing was sent", /"crashy" stayed offline/.test(rc.err), rc.err.trim());
+  }
+
   // ── 4. stays down → fails loud after the budget ────────────────────────────────────────────────
   await evals.stop();
   await sleep(7000);
@@ -121,8 +155,25 @@ try {
   const r3 = await pawDm("nobody-ever-xyz", "hello?");
   ok("dm to an unknown name fails", r3.code !== 0 && /no agent "nobody-ever-xyz" present or known/.test(r3.err), r3.err.trim());
   ok("…without waiting", !/waiting for/.test(r3.err) && r3.ms < 8000, `${r3.ms}ms`);
+  {
+    // 5b. chaos round 2, B1 `4-unknown-slow`: the gate queued every dm on the lifecycle lock before looking the name
+    // up — 18-25s behind a burst of restarts holding it. A never-seen name is answered from the roster first.
+    const holder = spawn("sleep", ["120"], { stdio: "ignore" });
+    const lock = join(pawHomeDir(), "spaces", space, "lifecycle.lock");
+    try {
+      writeFileSync(lock, String(holder.pid));
+      const r = await pawDm("ghost-never-seen", "hello?", "--wait-for", "20");
+      ok("5b. a dm to a never-seen name answers at once even while another command holds the lifecycle lock", r.code !== 0 && r.ms < 5000, `exit ${r.code} in ${r.ms}ms`);
+      ok("5b. …saying no agent and that nothing was sent, never \"busy\"", /no agent "ghost-never-seen" present or known/.test(r.err) && /the DM to "ghost-never-seen" was NOT sent/.test(r.err) && !/busy/.test(r.err), r.err.trim());
+      const k = await pawDm("evals", "DM-5b to a KNOWN name behind the lock", "--wait-for", "3");
+      ok("5b. …a KNOWN name still takes today's path (it waits on the lock)", k.code !== 0 && /busy/.test(k.err), `exit ${k.code}: ${k.err.trim()}`);
+    } finally {
+      rmSync(lock, { force: true });
+      holder.kill("SIGKILL");
+    }
+  }
 
-  // ── 8. one deadline owns the dm: the lock queue and the manager wait end at the budget ─────────
+  // ── 8. a dm to a LIVE agent needs no lock and no manager; one that needs them ends at its budget ──
   evals = await seat("evals");
   seats.push(evals);
   await sleep(3000);
@@ -130,27 +181,46 @@ try {
   const lock = join(pawHomeDir(), "spaces", space, "lifecycle.lock");
   try {
     writeFileSync(lock, String(holder.pid));
-    const r6 = await pawDm("evals", "DM-5 behind a held lock", "--wait-for", "3");
-    ok("dm behind another command's lifecycle lock fails at its budget, not after the 480s lock wait", r6.code !== 0 && r6.ms >= 3000 && r6.ms < 9000, `exit ${r6.code} in ${r6.ms}ms`);
-    ok("…naming the space, the holder, and that nothing was sent", new RegExp(`space ${space} is busy — another paw command \\(pid ${holder.pid}\\).*; nothing was sent`).test(r6.err), r6.err.trim());
+    // chaos round 3: after a broker outage restarts and keeper ticks held beta's lock in turn, waiting for a manager still
+    // redialling, and every dm queued behind them — "space beta is busy … nothing was sent" to agents that were up
+    const live = await pawDm("evals", "DM-5 to a live agent behind a held lock", "--wait-for", "12");
+    ok("8. a dm to a live agent is sent at once while another command holds the lifecycle lock", live.code === 0 && live.ms < 8000, `exit ${live.code} in ${live.ms}ms: ${live.err.trim()}`);
+    ok("8. …delivered exactly once, never \"busy\"", (await until(() => copies("DM-5") === 1, 10_000)) && !/busy/.test(live.err), `${copies("DM-5")} copies: ${live.err.trim()}`);
+    await evals.stop();
+    await sleep(7000); // past the presence TTL: a dm to it now needs ensure() (the lock) before it can wait or wake
+    const r6 = await pawDm("evals", "DM-5b to an absent agent behind a held lock", "--wait-for", "3");
+    ok("8. a dm that needs ensure() behind the held lock fails at its budget, not after the 480s lock wait", r6.code !== 0 && r6.ms >= 3000 && r6.ms < 9000, `exit ${r6.code} in ${r6.ms}ms`);
+    ok("8. …naming the space, the holder, and that nothing was sent", new RegExp(`space ${space} is busy — another paw command \\(pid ${holder.pid}\\).*; nothing was sent`).test(r6.err), r6.err.trim());
   } finally {
     rmSync(lock, { force: true });
     holder.kill("SIGKILL");
   }
   const managers = managerProcs(space);
   ok("a manager runs to freeze", managers.length > 0, managers.join(","));
+  evals = await seat("evals");
+  seats.push(evals);
+  await sleep(3000);
   for (const pid of managers) process.kill(pid, "SIGSTOP");
   try {
-    const r7 = await pawDm("evals", "DM-6 to a frozen manager", "--wait-for", "4");
-    ok("dm while the manager doesn't answer fails at its budget, not after the 20s manager wait", r7.code !== 0 && r7.ms >= 4000 && r7.ms < 11000, `exit ${r7.code} in ${r7.ms}ms`);
-    ok("…saying the manager isn't answering", /manager \(pid [\d, ]+\) isn't answering — paw won't start a second one/.test(r7.err), r7.err.trim());
+    const r7live = await pawDm("evals", "DM-6 to a live agent while the manager is frozen", "--wait-for", "12");
+    ok("8. a dm to a live agent is sent while the manager doesn't answer (publishing needs no manager)", r7live.code === 0 && r7live.ms < 8000 && (await until(() => copies("DM-6") === 1, 10_000)), `exit ${r7live.code} in ${r7live.ms}ms: ${r7live.err.trim()}`);
+    await evals.stop();
+    await sleep(7000);
+    const r7 = await pawDm("evals", "DM-6b to an absent agent while the manager is frozen", "--wait-for", "4");
+    ok("8. a dm that needs the manager while it doesn't answer fails at its budget, not after the 20s manager wait", r7.code !== 0 && r7.ms >= 4000 && r7.ms < 11000, `exit ${r7.code} in ${r7.ms}ms`);
+    ok("8. …saying the manager isn't answering", /manager \(pid [\d, ]+\) isn't answering — paw won't start a second one/.test(r7.err), r7.err.trim());
   } finally {
     for (const pid of managers) process.kill(pid, "SIGCONT");
   }
   await sleep(4000);
-  ok("…and neither was sent", copies("DM-5") === 0 && copies("DM-6") === 0);
+  ok("…and neither of those was sent", copies("DM-5b") === 0 && copies("DM-6b") === 0);
+  evals = await seat("evals");
+  seats.push(evals);
+  await sleep(3000);
   const r8 = await pawDm("evals", "DM-7 once the manager answers again", "--wait-for", "20");
   ok("the thawed manager serves the next dm", r8.code === 0 && (await until(() => copies("DM-7") === 1, 10_000)), `exit ${r8.code}: ${r8.err.trim()}`);
+  const r0 = await pawDm("evals", "DM-8 with no waiting", "--wait-for", "0");
+  ok("8. --wait-for 0 (no waiting) still sends to a live agent: one try", r0.code === 0 && (await until(() => copies("DM-8") === 1, 10_000)), `exit ${r0.code} in ${r0.ms}ms: ${r0.err.trim()}`);
 
   // ── 6. the broker restarts (the Fly redeploy) mid-send ─────────────────────────────────────────
   nats.kill("SIGTERM");

@@ -98,7 +98,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/global.ts` — `paw global`: always-on `global` agent at `~/.paw/global`, the wake authority;
   refuses to clobber a differently-named mapping. → [cli.md#paw-global](docs/notes/cli.md#paw-global)
 - `src/keeper.ts` — the unstick sweep on the global keeper tick (history; see the no-auto-restart rule). → [cli.md#keeper-unstick-sweep](docs/notes/cli.md#keeper-unstick-sweep)
-- `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap, broker first); ≥10 min of silence with ≥3 calm misses, judged on TIME not tick count, raised by a calm probe (a starved host's misses don't count; 2h + 10 misses at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery; a failed `ps`/`pgrep` is never "gone"; credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
+- `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap, broker first); ≥10 min of silence with ≥3 calm misses, judged on TIME not tick count, raised by a calm probe (a starved host's misses don't count; 2h + 10 misses at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery (on the mesh also to every peer the report reached, on the roster then or not); a failed `ps`/`pgrep` is never "gone"; credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
 - `src/start.ts` — `paw start [<name>…]`: cold-start every REGISTERED agent (restart only revives live ones). → [cli.md#paw-start](docs/notes/cli.md#paw-start)
 - `src/boot-live.ts` + `src/reboot.ts` — after a reboot EVERY space comes back, not just the plist's: the keeper writes
   `spaces/<s>/live.json` (running seats of THIS machine's manager, persona here, not asleep; held 1h after boot for the
@@ -107,7 +107,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   → [cli.md#every-space-after-a-reboot-2026-11-08](docs/notes/cli.md#every-space-after-a-reboot-2026-11-08)
 - `src/doctor.ts` + `doctor-checks.ts` — `paw doctor [--fix] [--space s] [--offline] [--json]`: machine + per-space health in ux vocabulary; `--fix` = only repairs that touch no agent and lose no data (stale locks, registry leftovers, orphan test mailbox, missing mailbox, staging, tmpdir, auth mode, dead chat inboxes), everything else prints the exact command; daemons matched by ARGV (never a shell naming them) and by OWNING HOME (another home's manager/mailbox = a fact, never a restart/`paw down`); never edits manager-fingerprint files; its `agents` row + no-manager rule come from src/problems.ts (one detection). `check:doctor`. → [cli.md#paw-doctor](docs/notes/cli.md#paw-doctor)
 - `src/commands/tidy.ts` — `paw tidy`: DM each live agent holding background processes (age/size floors) to ask if it still uses them; never kills itself (cotal `idle` ≠ nothing pending). → [cli.md#paw-tidy](docs/notes/cli.md#paw-tidy)
-- `src/cron.ts` + `src/commands/cron.ts` — `paw cron add [<agent>] "<cron>"|--in|--at "<prompt>" [--run <cmd>]` / `ls` / `rm` / `tick`: durable agent wake-ups in `spaces/<s>/cron.json`; fired by the global keeper tick as a `paw dm`-path DM from the peer "cron" (never a restart), missed fires collapse into one, one-shots deleted after. → [cron.md](docs/notes/cron.md)
+- `src/cron.ts` + `src/commands/cron.ts` — `paw cron add [<agent>] "<cron>"|--in|--at "<prompt>" [--run <cmd>]` / `ls` / `rm` / `tick`: durable agent wake-ups in `spaces/<s>/cron.json`; fired by the global keeper tick as a `paw dm`-path DM from the peer "cron" (never a restart), missed fires collapse into one (the fire names its occurrence: `due <UTC minute>`), one-shots deleted after. → [cron.md](docs/notes/cron.md)
 - `src/commands/nice.ts` — `paw nice`: per-agent CPU priority (persona `nice:` > `PAW_NICE` > 10); launches run under `/usr/bin/nice`, `--apply`/`<name> <n>` renice the live tree (absolute `renice <n>`, NOT `-n` — on macOS that is an increment). → [cli.md#paw-nice](docs/notes/cli.md#paw-nice)
 - `src/pacing.ts` — `awaitSpawnHeadroom`: load-gated revival (bounded 90s), anti-thundering-herd. → [cli.md#spawn-pacing](docs/notes/cli.md#spawn-pacing)
 - `src/commands/launchd.ts` — `paw launchd`: fleet (one-shot `paw start --boot`, NO KeepAlive; old plists need a re-install), web (KeepAlive), global
@@ -126,9 +126,15 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   runs (`releasesInUse`), `PAW_RELEASE=dev|<id>`. → [lifecycle.md#release-discipline](docs/notes/lifecycle.md#release-discipline)
 - `src/manager-fingerprint.ts` — smart restart: each release stores a MANAGER FINGERPRINT (cotald.ts import
   graph + hub + manager-features + `startManagerDaemon`'s launch closure + every lockfile); `paw restart` with
-  an equal one (one answering manager, release roots, same runtime) restarts ONLY the mailbox — manager + agents
-  keep running on the older release. `--full` = always bounce; `<runtime>` stays full. `check:smart-restart`.
-  → [lifecycle.md#smart-restart](docs/notes/lifecycle.md#smart-restart)
+  an equal one (one manager not judged silent, release roots, same runtime) restarts ONLY the mailbox — manager + agents
+  keep running on the older release. `--full` = always bounce; `<runtime>` stays full. Decided INSIDE the revive lock:
+  a queued restart that finds the manager replaced onto the target does nothing (an in-agent hand-off child too: it gets
+  the manager pids its parent decided on); `src/manager-verdict.ts` judges the manager only on a working link (down
+  mesh waited out, a link slow for its own distance or dropping = `unknown` = kept, never "hung"; only cotal's
+  EP_UNANSWERED marker on the `ps` is silence); a pending revive list keeps the manager and revives through it; a
+  despawn whose ps refuses reads the seats off the process table — only this home's manager tree + the space's tmux
+  panes; a seat the stop spared is said, never revived over.
+  `check:smart-restart`, `scripts/e2e-restart-race.ts`. → [lifecycle.md#smart-restart](docs/notes/lifecycle.md#smart-restart)
 - `src/seat-runtime.ts` — persona `runtime: pty|tmux` = ONE agent on another runtime than its space's manager
   (cotal ≥0.107 spawn `runtime`, feature `seat-runtime`); every pane reader asks `seatRuntimeOf` (persona over
   the space's runtime — ps rows carry none). `check:seat-runtime` (+ `PAW_SEAT_RUNTIME_LIVE=1`).
@@ -365,7 +371,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   name or a down mesh is waited for (`src/dm-wait.ts`, `--wait-for`/`PAW_DM_WAIT`, 20s, one budget), unknown fails at
   once; publish retries keep one msg id. ONE deadline owns the verb: gate, ensure()'s lock queue + manager wait
   (`EnsureOpts.deadline`), the broker guard's backoff/dial timeout (`setBrokerDeadline`), publish (no 6-try floor;
-  `not confirmed` vs `nothing was sent`); `check:dm-deadline`. → [messaging.md#paw-dm](docs/notes/messaging.md#paw-dm)
+  `not confirmed` vs `nothing was sent`); `check:dm-deadline`. The gate (`dmGate`) reads the roster with NO lock first: a
+  live agent (or a registered one whose seat runs here) gets no ensure() — it runs only before a wake — and the send rides
+  the gate's endpoint; `REJOIN_WAIT_MS` (60s) for a seat that redials; e2e-dm-wait 8. → [messaging.md#paw-dm](docs/notes/messaging.md#paw-dm)
 - `src/mailbox.ts` — the "you" presence beacon daemon (consume:false); also hosts the sleep host; on a remote space it
   keeps the peer ledger (`src/ledger-recorder.ts`: roster + one DM-backlog seed) — chat-peers reads by every id an agent had. → [messaging.md#paw-mailbox](docs/notes/messaging.md#paw-mailbox)
 - `src/artil-relay.ts` — in the mailbox: each artil-linked agent's (`artil link` in its folder) new email/texts/Telegram/
@@ -421,7 +429,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/chat-away.ts` — chat to ANOTHER machine's agent that is offline (teleported, or roster/ledger host elsewhere):
   ONE `○ offline — what you type sends when it's back · start it: <cmd>` note, never the teleport history; lines are
   HELD and sent to its new id when its presence appears; quit prints them. Gate refusal = typed `AwayOfflineError`.
-  No cross-machine wake exists. → [chat.md#offline-on-another-machine-2026-11-11](docs/notes/chat.md#offline-on-another-machine-2026-11-11)
+  No cross-machine wake exists. The same hold covers a LOCAL target whose incarnation went offline mid-chat
+  (`targetDown`: a restart's bounce, a stop) — never drafted to a dead id; queued unpublished lines are re-addressed
+  (`Outbox.retarget`). → [chat.md#offline-on-another-machine-2026-11-11](docs/notes/chat.md#offline-on-another-machine-2026-11-11), [chat.md#a-target-that-restarts-mid-chat-2026-12-05](docs/notes/chat.md#a-target-that-restarts-mid-chat-2026-12-05)
 - `src/chat-own.ts` — chat's echo tap + earlier block's read + the messages view's other-peer reads; remote: narrow creds
   only, never the space wildcard — `chat-echo`/`chat-history` for "you"'s own subjects, operator-only `chat-peers` (5 min,
   per read + one renewed live tap) for the TARGET's own DM subjects (every id) + its channel posts.
@@ -515,7 +525,15 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   as shipped (fake `claude` on PATH, independent observer peer, toxiproxy/nats faults); 10 behaviour oracles read only
   the event log (CLI output, observer, stub receipts, process table); `.github/workflows/chaos.yml` on dispatch — the
   weekly schedule stays off until a recorded all-PASS baseline; proven by src mutants (table in the note). First full
-  ci runs (2026-12-05, seeds 123/4242/1010885373): not all-PASS — fixed + still-red list in testing.md's Baseline. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  ci runs (2026-12-05, seeds 123/4242/1010885373): not all-PASS — fixed + still-red list in testing.md's Baseline;
+  round 2 (`fix/chaos-round2`): the double bounce, dead-incarnation DMs/chat lines, slow ghost dms, slow links, sleep
+  re-forwards and the hang report fixed, B2 un-quarantined; paw-host 6g without swap; round 3: the nats.js abandoned
+  dial (the CLI that never exited), retired stand-ins / waking names in the forwarder, /quit's unsent list, the boot
+  reconcile spawn refusal and a dm's link drop fixed, the plan re-laid; round 4 (review of PR #171: part of round 3's
+  "3 seeds all-PASS" was bought by plan shields + oracles widened after reds): a dm to a live agent takes no lifecycle
+  lock (the open weakness, fixed in paw), the shields removed, B3's three fault kinds back, B4 off B9's starts, B2
+  needs all three replies, B1's link allowances measured (scripts/measure-dm-link.ts), B10 groups cron fires by their
+  `due` stamp; the honest bar (≥3 unseen seeds, one head) is not met yet. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).
