@@ -274,6 +274,17 @@ console.log("judgeManager");
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "silent" && w.elapsed() >= MANAGER_REJOIN_MS, "still off the mesh after the rejoin window → silent", { v, t: w.elapsed() });
 
+  // round 2's 840s burst: after B10's 75s outage the manager was still redialling; its describe went unanswered, the
+  // restart read "silent" after 21s and bounced a fleet the manager then despawned seconds later
+  const NODESCRIBE = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: no describe reply from manager within 10000ms on the ep rail)", code: "deadline-exceeded" };
+  ok(classifyPsMiss(NODESCRIBE).kind === "absent", "classifyPsMiss: an unanswered DESCRIBE is a manager not serving its endpoint (redialling), not a hung ps");
+  w = world(["connection refused", 3], [...Array(60).fill(NODESCRIBE), ANSWER], 500);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "answered", "after a mesh it waited out, a manager that takes 40s+ to rejoin is waited for (the rejoin window), not bounced at 21s", { v, t: w.elapsed() });
+  w = world([3], [{ ok: false, error: "ps got no reply in 10000ms", code: "deadline-exceeded" }], 10_000);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "silent" && w.elapsed() < MANAGER_REJOIN_MS, "a manager that resolved but leaves `ps` unanswered on a steady link is silent after the readiness window", { v, t: w.elapsed() });
+
   w = world([3], [{ ok: false, error: "Permissions Violation for Publish to \"$SRV.x\"" }]);
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "unknown" && /refused/.test(v.why), "a probe the broker refuses (credentials) → unknown, never hung", v);

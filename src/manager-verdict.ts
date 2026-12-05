@@ -61,12 +61,16 @@ export interface JudgeOpts {
 /** Words about the way to the broker: a `ps` that failed with one of these says nothing about the manager. */
 const TRANSPORT = new Set(["connection refused", "no route", "dns failed", "hung up", "reconnecting"]);
 
-/** A failed `ps` reply as a miss. `absent` = no responder on the manager's rails (cotal's no-responders
- *  `unavailable`): the manager isn't on the mesh right now. Pure. */
+/** A failed `ps` reply as a miss. `absent` = the manager isn't serving its endpoint at all: no responder on its rails
+ *  (cotal's no-responders `unavailable`), or no answer to the DESCRIBE — a manager still redialling after a broker
+ *  restart answers neither, and cotal reports a describe it retried to its deadline as `no describe reply` (round 2's
+ *  840s burst: judged "silent" after 21s, the manager answered the despawn seconds later). Only a `ps` the manager
+ *  resolved and then left unanswered is `silent`. Pure. */
 export function classifyPsMiss(r: { error?: string; code?: string }): { kind: "absent" | "silent" | "transport" | "refused"; why: string } {
   const text = (r.error ?? "").trim();
   if (!text) return { kind: "silent", why: "a refusal with no reason" };
   if (r.code === "unavailable" && /no manager answered/i.test(text)) return { kind: "absent", why: "no responder on the manager's rails" };
+  if (/no describe reply/i.test(text)) return { kind: "absent", why: "no answer to the describe" };
   const word = reasonWord(text);
   if (word === "rejected credentials") return { kind: "refused", why: word };
   if (word && TRANSPORT.has(word)) return { kind: "transport", why: word };
@@ -81,6 +85,7 @@ const slow = (ms: number): ManagerVerdict => ({
 /** The verdict, under `o`'s bounds. Throws {@link MeshUnreachableError} when the mesh stays down past `meshWaitMs`. */
 export async function judgeManager(space: string, server: string, o: JudgeOpts, d: JudgeDeps = realJudgeDeps): Promise<ManagerVerdict> {
   let link = await d.link(server);
+  const waited = !link.ok;
   if (!link.ok) {
     const until = d.now() + o.meshWaitMs;
     o.say(`paw: the mesh of space ${space} (${server}) isn't answering (${link.why}) — waiting up to ${secsText(o.meshWaitMs)} for it before judging its manager…`);
@@ -96,7 +101,9 @@ export async function judgeManager(space: string, server: string, o: JudgeOpts, 
   }
   let slowest = link.ms;
   const start = d.now();
-  let windowMs = o.readyMs ?? MANAGER_JUDGE_MS;
+  // A mesh that was down took the manager's connection with it: it redials on the broker guard's backoff (up to 60s
+  // after a long outage), so it gets the rejoin window from the start.
+  let windowMs = waited ? Math.max(o.readyMs ?? MANAGER_JUDGE_MS, o.rejoinMs ?? MANAGER_REJOIN_MS) : (o.readyMs ?? MANAGER_JUDGE_MS);
   let tries = 0;
   let last = "";
   for (;;) {

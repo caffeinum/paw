@@ -269,9 +269,11 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   - "is it hung" is `judgeManager` (src/manager-verdict.ts): the broker first (raw TCP + INFO, no creds) — a mesh
     that doesn't answer is waited out up to `RESTART_MESH_WAIT_MS` (90s), still down ⇒ `mesh unreachable … nothing
     was restarted` (exit 1); a greeting ≥ `SLOW_LINK_MS` (500ms) ⇒ `unknown`; then `ps` (resolve narrowed to
-    `ps`, 10s + 10s) for the readiness window (20s), stretched to 80s while the manager has NO responder (still
-    redialling after an outage — the broker guard holds a redial up to 60s); a link that drops or slows mid-ask, or a
-    refused credential ⇒ `unknown`. Only silence on a fast, steady link for the whole window is `silent` → full;
+    `ps`, 10s + 10s) for the readiness window (20s), stretched to 80s while the manager isn't serving its endpoint
+    at all — no responder on its rails, or no answer to the DESCRIBE — and from the start when the mesh had to be
+    waited out (it took the manager's connection with it; the broker guard holds a redial up to 60s: round 2's 840s
+    burst read a redialling manager as "silent" after 21s and bounced 14 agents it then despawned seconds later); a
+    link that drops or slows mid-ask, or a refused credential ⇒ `unknown`. Only silence on a fast, steady link for the whole window is `silent` → full;
     `unknown` KEEPS the manager and says so (`⚠ the manager was kept without a verdict: … \`paw restart --full\` if
     it's hung`) — `--full` stays the hang remedy (the keeper's hang watch names it);
   - a pending revive list no longer forces a full bounce: a kept manager revives it (`keepManager`, ensure()'s own
