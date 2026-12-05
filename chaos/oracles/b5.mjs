@@ -32,7 +32,9 @@ export function b5(ix) {
     const st = ix.clis.find((s) => s.argv[0] === "status" && s.restart === restartName && s.phase === "after" && s.exit === 0 && s.start >= after - 5_000);
     const rows = st && statusRows(st);
     const liveSt = rows ? new Set(rows.filter((r) => r.live === true).map((r) => r.name)) : null;
-    const roster = [...ix.roster].reverse().find((r) => r.space === "beta" && r.t <= after + BOUND && r.t >= after);
+    // The last reading in the bound that SAW the space: an empty roster is the observer blind (the B10 broker outage
+    // can start inside r1's 3-min bound once the restart waits out its own transient fault), never "nobody is live".
+    const roster = [...ix.roster].reverse().find((r) => r.space === "beta" && r.t <= after + BOUND && r.t >= after && r.peers.length > 0);
     const liveRoster = roster ? new Set(roster.peers.filter((p) => p.kind === "agent" && p.status !== "offline").map((p) => p.name)) : null;
     for (const [what, set] of [["`paw status --json`", liveSt], ["the observer's roster", liveRoster]]) {
       if (!set) {
