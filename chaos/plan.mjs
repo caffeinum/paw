@@ -244,7 +244,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   const chaosTo = D;
 
   // B5: two full restarts (one transient fault, one held past its retries then recovered)
-  const B5_TAIL = 90 * S;
+  const B5_TAIL = 10 * S;
   let restarts = [];
   if (want("B5")) {
     const want2 = [
@@ -256,8 +256,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     const anchors = full ? [Math.max(chaosFrom, b9End) + 45 * S + R.int(0, 10) * S, D - 40 * S + R.int(0, 10) * S] : [chaosFrom + 20 * S, chaosFrom + 20 * S + 4 * M + 30 * S];
     want2.forEach((r, i) => {
       let at = anchors[i];
-      // a 90s tail past the judging window stays clear of network faults too: under memory pressure r1 took 195s, not
-      // 49s, and its judging ran into B10's broker outage (round 2) — the restart is judged, not the outage after it
+      // the judging window's last probes stay clear of network faults (B10's broker outage starts at 815s: r1 ends
+      // before it). A longer tail pushed r1 past the outage into a 15-minute-old JetStream store: its own 8s broker
+      // restart then kept the revived seats' presence writes held 70s+ and the revival took 319s (round 2 validation)
       while (full && at + r.len <= D + settleBase && !(tl.clear(at - 40 * S, at + r.len, "restart") && tl.clear(at - 40 * S, at + r.len + B5_TAIL, "net"))) at += 5 * S;
       if (at + r.len > (full ? D + settleBase : chaosTo + settleBase) || !tl.clear(at - 40 * S, at + r.len, "restart")) return;
       restarts.push({ ...r, at });
@@ -343,15 +344,17 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   // B1/B2/B6 fault lane: one of every class, then seeded repeats, placed (first fit) after B4's rounds,
   // skipping exclusive windows
   const lane = [];
-  const B2_REPLY_FAULTS = new Set(["nats-down", "mailbox-kill", "mailbox-stop"]);
+  // (not nats-down: two of them carry an outage reply each, and holding both 45s off every restart window left seeds
+  // 123 and 31337 no slot for B1's nats-down class)
+  const B2_REPLY_FAULTS = new Set(["mailbox-kill", "mailbox-stop"]);
   // B6's bursts every 3 min run two smart restarts and a cold start each: a mailbox fault while they run is their
   // restarts (and every ensure()) racing B2's dead mailbox — round 2's first kill at 905s, inside the 840s burst's
-  // restarts that had waited out B10's outage, every seed. A mailbox fault starts 90s+ after a burst and ends 10s+
+  // restarts that had waited out B10's outage, every seed. A mailbox fault starts 60s+ after a burst and ends 10s+
   // before the next (smart restarts on a working link take seconds; ones that met a fault are kept away by the "net"
-  // tag around B10's outage).
+  // tag around B10's outage). 90s left seeds 123 and 31337 no slot for B1's nats-down.
   const burstTimes = want("B6") ? Array.from({ length: Math.max(0, Math.ceil((chaosTo - 30 * S - (chaosFrom + 90 * S)) / (3 * M))) }, (_, k) => chaosFrom + 90 * S + k * 3 * M) : [];
   const MAILBOX_FAULTS = new Set(["mailbox-kill", "mailbox-stop"]);
-  const clearOfBursts = (c, at, len) => !MAILBOX_FAULTS.has(c.fault) || !burstTimes.some((b) => b > at - 90 * S && b < at + len + 10 * S);
+  const clearOfBursts = (c, at, len) => !MAILBOX_FAULTS.has(c.fault) || !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S);
   const laneFrom = chaosFrom + 15 * S;
   // first fit: each fault takes the earliest slot clear of exclusive windows and of the other lane faults
   // (a gap between them), so one long fault can't push every later class off the end of the window
@@ -385,8 +388,10 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       { fault: "mailbox-kill", len: () => 15 * S },
       { fault: "mailbox-stop", len: () => 30 * S, sigstop: true },
     ]);
-    // B2's dead-mailbox window hangs off the first mailbox kill: it goes first, so a short run still has one
-    classes.sort((a, b) => (b.fault === "mailbox-kill") - (a.fault === "mailbox-kill"));
+    // B2's dead-mailbox window hangs off the first mailbox kill: it goes first, so a short run still has one. A full
+    // run places the network classes first instead — the mailbox faults keep clear of B6's bursts, so placed first they
+    // took the few net-clear slots B1's classes need (73 of 300 seeds then couldn't schedule B1; 2 before)
+    classes.sort((a, b) => (full ? MAILBOX_FAULTS.has(a.fault) - MAILBOX_FAULTS.has(b.fault) : (b.fault === "mailbox-kill") - (a.fault === "mailbox-kill")));
     laneRepeats = R.shuffle([...classes.map((c) => (c.fault === "nats-down" ? { ...c, len: () => R.int(10, 45) * S } : c)), { fault: "partition", len: () => R.int(30, 90) * S, net: true }, { fault: "stub-stop", len: () => 90 * S, sigstop: true }, { fault: "toxic-latency4", len: () => 40 * S, net: true }]);
     laneFirst = classes;
   }
@@ -637,7 +642,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     status.B6 = "run";
     const burstSize = small ? 6 : R.int(8, 12);
     for (let t = chaosFrom + 90 * S, b = 0; t < chaosTo - 30 * S; t += 3 * M, b++) {
-      if (restarts.some((r) => t > r.at - 40 * S && t < r.at + r.len + B5_TAIL)) continue;
+      if (restarts.some((r) => t > r.at - 40 * S && t < r.at + r.len)) continue;
       const cmds = [
         { argv: ["dm", "s7", `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", "s7"], action: { intent: "wake", space: "beta", agent: "s7" } },
         { argv: ["start", "--space", "beta"], intent: "start", action: { intent: "start", space: "beta", agent: "*" }, killAfterMs: 2 * S },
