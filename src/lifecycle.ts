@@ -2234,6 +2234,21 @@ export function ensureMailbox(space: string, running?: MailboxScan): void {
   }
 }
 
+/**
+ * The "you" beacon WITHOUT queuing on the lifecycle lock — for a verb that skipped ensure() (`paw dm` to a live agent,
+ * src/dm.ts dmGate): running → nothing to do; else started under the lock if it is free this instant. A holder is mid
+ * ensure()/restart, and every one of those ends by starting the beacon itself.
+ */
+export async function ensureMailboxIfFree(space: string): Promise<void> {
+  if (adoptRunningMailbox(space)) return;
+  try {
+    await withFileLockAsync(lockPath(space), async () => ensureMailbox(space), { ...LIFECYCLE_LOCK_OPTS, maxWaitMs: 0 });
+  } catch (e) {
+    if (e instanceof LockTimeoutError && e.lockPath === lockPath(space)) return;
+    throw e;
+  }
+}
+
 function hubLogPath(space: string): string {
   return join(pawDir(space), "hub.log");
 }

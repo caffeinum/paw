@@ -210,7 +210,16 @@ export async function cronSweep(now = Date.now(), log: (line: string) => void = 
     const { ensure } = await import("../lifecycle.ts");
     const { sendAsYou } = await import("../dm.ts");
     const { pawServer } = await import("../server.ts");
-    let meshUp: string | undefined;
+    // ensure() (the lifecycle lock + manager) runs only when a fire must wake its agent or the mesh won't connect: a fire
+    // to a live agent publishes without it. After a broker outage the lock queues behind restarts and ticks waiting for
+    // a manager still redialling, and every fire waited there. Once per space per sweep; its failure is each fire's.
+    let ensured: Promise<void> | undefined;
+    const ensureSpace = (): Promise<void> => (ensured ??= ensure({ needMesh: true, needManager: true, space }).then(
+      () => undefined,
+      (e: Error) => {
+        throw new Error(`paw: mesh/manager for "${space}" not up: ${e.message.replace(/^paw: /, "")}`, { cause: e });
+      },
+    ));
     for (const job of claimed) {
       let error = unfireable(space, job.agent);
       let text = fireText(job);
@@ -232,18 +241,9 @@ export async function cronSweep(now = Date.now(), log: (line: string) => void = 
         }
         text = said;
       }
-      if (!error && meshUp === undefined) {
-        try {
-          await ensure({ needMesh: true, needManager: true, space });
-          meshUp = "";
-        } catch (e) {
-          meshUp = `mesh/manager for "${space}" not up: ${(e as Error).message}`;
-        }
-      }
-      if (!error && meshUp) error = meshUp;
       if (!error) {
         try {
-          await sendAsYou({ space, server: pawServer(space), target: job.agent, text, byName: true, sender: CRON_SENDER });
+          await sendAsYou({ space, server: pawServer(space), target: job.agent, text, byName: true, sender: CRON_SENDER, ensure: ensureSpace });
         } catch (e) {
           error = (e as Error).message;
         }

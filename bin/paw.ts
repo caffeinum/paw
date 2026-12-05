@@ -99,17 +99,22 @@ async function gateDm(ensureFn: (deadline: number) => Promise<unknown>, args: st
   const deadline = dmDeadline(waitMs);
   setBrokerDeadline(deadline);
   const server = pawServer(space);
-  // A never-seen bare name is answered from the roster before the lock and the manager wait (src/dm.ts).
-  await (await import("../src/dm.ts")).refuseUnknownName(args, space, server, deadline);
-  await retryUntil(() => ensureFn(deadline), {
-    deadline,
-    retryable: (e) => e instanceof MeshUnreachableError,
-    onWait: () => process.stderr.write(`${process.stderr.isTTY ? "\x1b[2m" : ""}${waitingForMeshLine(space, server)}${process.stderr.isTTY ? "\x1b[0m" : ""}\n`),
-    expired: (e) => new Error(waitExpiredMessage({ space, server, budgetMs: waitMs, meshUp: false, lastError: e }), { cause: e }),
-  }).catch((e: unknown) => {
-    if (e instanceof DeadlineError) throw new Error(deadlineSpentMessage(e), { cause: e });
-    throw e;
-  });
+  const ensureNow = (): Promise<void> =>
+    retryUntil(() => ensureFn(deadline), {
+      deadline,
+      retryable: (e) => e instanceof MeshUnreachableError,
+      onWait: () => process.stderr.write(`${process.stderr.isTTY ? "\x1b[2m" : ""}${waitingForMeshLine(space, server)}${process.stderr.isTTY ? "\x1b[0m" : ""}\n`),
+      expired: (e) => new Error(waitExpiredMessage({ space, server, budgetMs: waitMs, meshUp: false, lastError: e }), { cause: e }),
+    }).then(
+      () => undefined,
+      (e: unknown) => {
+        if (e instanceof DeadlineError) throw new Error(deadlineSpentMessage(e), { cause: e });
+        throw e;
+      },
+    );
+  // The roster decides, with no lock: a never-seen name is refused now, a live agent needs no ensure() at all (the send
+  // runs it only to wake one), everything else ensures here as before (src/dm.ts dmGate).
+  await (await import("../src/dm.ts")).dmGate(args, space, server, deadline, ensureNow);
 }
 const { serverFlagFor } = await import("../src/server-flag.ts");
 
