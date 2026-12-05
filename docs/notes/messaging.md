@@ -68,6 +68,15 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   the budget: the stage in flight (≤ a 2s dial or one manager probe) + one publish ack (≤5s).
   `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
   a live pid, manager SIGSTOPped: each dm ends at its budget).
+- **A never-seen name answers at once** (2026-12-05, chaos round 2 B1 `4-unknown-slow`, every seed): the gate queued
+  EVERY dm on the space's lifecycle lock and the manager wait before the name was looked up — 18-25s behind a burst of
+  restarts (or a 107s keeper tick), then `space beta is busy … nothing was sent`, never "no agent". `refuseUnknownName`
+  (src/dm.ts, called by bin/paw.ts' gate before ensure()): a BARE name (`bareDmName`: not a folder here, not a handle,
+  no `--name`) registered nowhere in the space and absent from the peer ledger is looked up on the presence roster
+  first, inside the deadline (≤4s) and with no lock — a complete snapshot without it → `no agent "x" present or known`
+  + `the DM to "x" was NOT sent`; on the roster in any status → today's path; a roster that can't be read in time
+  gives no verdict (the gate's mesh wait owns a down mesh). check:dm (`bareDmName`, the gate order), e2e-dm-wait 5b
+  (lifecycle lock held by a live pid: 0.2s and "no agent"; 21.6s and "busy" on 8fdf8c3; a known name still waits).
 - **A live-looking record is not proof of life** (2026-12-05, chaos round 2 B4 `1-exit0-lost`, reproduced at 3g
   and 6g): a seat SIGKILLed 2s before `paw dm` still read `idle` (cotal ages a silent peer out one 6s presence TTL
   after its last beat), so the dm sent to the dead id and exited 0 in 0.35s. `resolveByName` now takes the NEWEST

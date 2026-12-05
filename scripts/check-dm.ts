@@ -46,6 +46,19 @@ assert(beatVerdict(undefined, 1000) === "gone", "dropped from the roster → gon
   assert(/\.sort\(\(a, b\) => b\.ts - a\.ts\)\[0\]/.test(src), "resolveByName takes the NEWEST live record of the name");
 }
 
+// ── a never-seen name skips the gate's lock (chaos round 2, B1 `4-unknown-slow`) ──────────────────────
+{
+  const { bareDmName } = await import("../src/dm.ts");
+  assert(bareDmName(["ghost-abc", "hello"]) === "ghost-abc" && bareDmName(["@ghost-abc", "hi"]) === "ghost-abc", "a bare name (or @name) is a name the roster can answer for");
+  assert(bareDmName(["ghost-abc", "hi", "--wait-for", "25", "--space", "beta"]) === "ghost-abc", "…flags after it don't change that");
+  assert(bareDmName(["./x", "hi"]) === undefined && bareDmName(["/tmp", "hi"]) === undefined, "a path is a folder target, never looked up as a name");
+  assert(bareDmName(["github:o/r", "hi"]) === undefined && bareDmName(["o/r@main", "hi"]) === undefined, "an address handle is not a bare name");
+  assert(bareDmName([".", "hi", "--name", "extra"]) === undefined && bareDmName(["x", "hi", "--name", "extra"]) === undefined, "--name addresses an extra instance at a folder");
+  assert(bareDmName(["scripts", "hi"]) === undefined, "a word that names a folder here is that folder's agent");
+  const gate = (await import("node:fs")).readFileSync(new URL("../bin/paw.ts", import.meta.url), "utf8");
+  assert(/refuseUnknownName\(args, space, server, deadline\);\s*await retryUntil\(\(\) => ensureFn\(deadline\)/.test(gate), "bin/paw.ts answers a never-seen name BEFORE ensure()'s lock queue and manager wait");
+}
+
 // ── "seen recently" ────────────────────────────────────────────────────────────────────────────
 const now = 1_800_000_000_000;
 const ledger: Ledger = {

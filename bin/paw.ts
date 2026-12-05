@@ -99,6 +99,8 @@ async function gateDm(ensureFn: (deadline: number) => Promise<unknown>, args: st
   const deadline = dmDeadline(waitMs);
   setBrokerDeadline(deadline);
   const server = pawServer(space);
+  // A never-seen bare name is answered from the roster before the lock and the manager wait (src/dm.ts).
+  await (await import("../src/dm.ts")).refuseUnknownName(args, space, server, deadline);
   await retryUntil(() => ensureFn(deadline), {
     deadline,
     retryable: (e) => e instanceof MeshUnreachableError,

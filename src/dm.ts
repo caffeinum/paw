@@ -18,7 +18,7 @@
  * combined with a bare agent NAME (a name already IS one agent; an extra is minted against a directory).
  * Mirrors `paw chat`/`paw open` so the same handle form addresses the extra you created there.
  */
-import { CotalEndpoint, registry, type Command } from "@cotal-ai/core";
+import { CotalEndpoint, registry, type Command, type Presence } from "@cotal-ai/core";
 import {
   assertUnambiguousTarget,
   canonicalDir,
@@ -102,6 +102,60 @@ function parseArgs(argv: string[]): Args {
   out.target = words.shift();
   out.words = words;
   return out;
+}
+
+/** The bare agent name a `paw dm` argv addresses, or undefined when it addresses anything else (a folder, a handle,
+ *  an extra instance via `--name`). Pure but for the filesystem probe of a folder. */
+export function bareDmName(argv: string[]): string | undefined {
+  const a = parseArgs(argv);
+  const target = a.target?.startsWith("@") ? a.target.slice(1) : a.target;
+  if (!target || a.name !== undefined || !/^[A-Za-z0-9_.-]+$/.test(target) || isAddressHandle(target)) return undefined;
+  try {
+    canonicalDir(target);
+    return undefined; // a folder here: the folder's agent, spawned if absent
+  } catch {
+    return target;
+  }
+}
+
+/** How long the unknown-name roster read may take before it gives up without a verdict. */
+export const UNKNOWN_READ_MS = 4_000;
+
+/**
+ * A dm to a name never seen anywhere answers at once (chaos round 2, B1 `4-unknown-slow`, every seed): bin/paw.ts' gate
+ * queued EVERY dm on the space's lifecycle lock and the manager wait before the name was looked up — 18-25s behind a
+ * burst of restarts holding the lock, then "space beta is busy … nothing was sent", never "no agent". A BARE name
+ * registered nowhere in this space and absent from the peer ledger is looked up on the presence roster FIRST, inside
+ * dm's deadline and with no lock: not there (a complete snapshot) → `no agent … NOT sent` now; there (a peer paw never
+ * registered) → today's path. A roster that can't be read in time gives no verdict — the gate's mesh wait owns that.
+ */
+export async function refuseUnknownName(argv: string[], space: string, server: string, deadline: number): Promise<void> {
+  const name = bareDmName(argv);
+  if (!name || folderForName(space, name) || seenInLedger(readLedger(space), name, Date.now())) return;
+  const ms = Math.min(UNKNOWN_READ_MS, Math.max(0, deadline - Date.now()));
+  if (ms <= 0) return;
+  const auth = await humanEndpointAuth(space, "operator");
+  const card = auth.creds ? { name: humanPeer(space), kind: "endpoint" as const } : { name: humanPeer(space), kind: "endpoint" as const, id: stableHumanId(space) };
+  const ep = new CotalEndpoint({ space, servers: server, ...auth, card, registerPresence: false, consume: false, watchPresence: true });
+  ep.on("error", () => {});
+  ep.on("warning", () => {});
+  let timer: NodeJS.Timeout | undefined;
+  const read = (async () => {
+    await ep.start();
+    return (await ep.waitForPresenceSnapshot(ms)) === "snapshot" ? ep.getRoster() : undefined;
+  })();
+  read.catch(() => {}); // a rejection after the timer won must not become an unhandled one
+  let roster: Presence[] | undefined;
+  try {
+    roster = await Promise.race([read, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)))]).catch(() => undefined);
+  } finally {
+    clearTimeout(timer);
+    void ep.stop().catch(() => {});
+  }
+  if (!roster) return;
+  const want = name.toLowerCase();
+  if (roster.some((p) => p.card.name.toLowerCase() === want)) return;
+  throw new Error(`${unknownAgentMessage(name)}\npaw: the DM to "${name}" was NOT sent`);
 }
 
 /** Resolve the target to a present agent id, spawning/waking it if it's a known folder or an
