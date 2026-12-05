@@ -550,15 +550,19 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const wait = variant === "never-join" ? 0 : drawn;
       const drawnK = R.int(1, 3);
       const k = triple ? 3 : variant === "never-join" ? 1 : drawnK; // one never-join wake: a second raced the first's spawn
+      // never-join's cleanup stop and recovery dm run only after its dm has said no (the driver chains a group's `after`
+      // steps): a dm that queued on a held lock (B10's aftermath) still waited when the stop came, and the recovery wake
+      // delivered it (455188487 round 3 final, B4 vacuous)
+      const chain = variant === "never-join" ? { markGroup: `nj${i}` } : {};
       for (let j = 0; j < k; j++)
-        step({ at: t + 2 * S + wait + (triple ? 0 : j * 3 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, variant, method, triple, timeoutMs: 5 * M });
+        step({ at: t + 2 * S + wait + (triple ? 0 : j * 3 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, variant, method, triple, timeoutMs: 5 * M, ...chain });
       obs({ at: t + 2 * S + Math.floor(wait / 2), op: "dm-name", space: "beta", target: a, nonce: nonce(), behaviour: "B4", round: i, whileDown: true });
       step({ at: t + 25 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i });
       if (variant === "exit1" || variant === "blocker") step({ at: t + 120 * S, kind: "cli", lane: "probe", behaviour: "B4", argv: ["status", "--space", "beta", "--json"], intent: "read", round: i, deadRead: true });
       if (variant === "normal") obs({ at: t + 50 * S + wait, op: "probe", space: "beta", target: a, nonce: nonce(), recall: true, behaviour: "B4", round: i, phase: "after" });
-      if (variant === "never-join" || variant === "blocker") step({ at: t + (variant === "never-join" ? NEVER_JOIN.cleanup : 130 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["stop", a, "--space", "beta"], intent: "stop", target: ["beta", a], action: { intent: "stop", space: "beta", agent: a }, round: i, cleanup: true });
+      if (variant === "never-join" || variant === "blocker") step({ at: t + (variant === "never-join" ? NEVER_JOIN.cleanup : 130 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["stop", a, "--space", "beta"], intent: "stop", target: ["beta", a], action: { intent: "stop", space: "beta", agent: a }, round: i, cleanup: true, ...(variant === "never-join" ? { ...chain, after: true } : {}) });
       // the recovery dm is cleanup (no rule judges it): it waits out a lane fault rather than leave the agent down
-      if (variant !== "normal") step({ at: t + (variant === "never-join" ? NEVER_JOIN.recovery : 140 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta", "--wait-for", "120"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M });
+      if (variant !== "normal") step({ at: t + (variant === "never-join" ? NEVER_JOIN.recovery : 140 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta", "--wait-for", "120"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, recovery: true, timeoutMs: 5 * M, ...(variant === "never-join" ? { ...chain, after: true } : {}) });
     }
     setup.wakeRounds = rounds;
   } else notRun("B4", "filtered out");
