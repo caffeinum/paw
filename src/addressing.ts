@@ -1867,6 +1867,9 @@ export const RETIREMENT_STEP_MAX_MS = 1_000;
 /** The retirement window of the one re-drive (below): it runs after the manager logged the accepted
  *  uid's final teardown, so the name is already free; this only absorbs a teardown still settling. */
 export const REDRIVE_RETIRE_MS = 10_000;
+/** How long a spawn the manager refused because it is still reconciling its accepted goals at boot is tried again. */
+export const BOOT_RECONCILE_WAIT_MS = 20_000;
+
 /**
  * What the one re-drive of an accepted-then-retired spawn adds to a lock holder's time. Attempt 1's
  * readiness wait: no pid was ever seen, so its budget never grew past {@link SPAWN_READY_MS}, and the
@@ -1888,10 +1891,16 @@ export const RETIREMENT_REDRIVE_MS = SPAWN_READY_MS + SEAT_WITNESS_EVERY_MS + RE
  */
 export const SPAWN_LOCK_HOLD_MS =
   STARTING_GRACE_MS + SESSION_RELEASE_MS + SESSION_RELEASE_MS + RETIREMENT_RETRY_MS + 2 * SPAWN_ACCEPT_MS + FIRST_SPAWN_READY_MS + PRESENCE_PROBE_MS + 20_000 +
-  RETIREMENT_REDRIVE_MS;
+  RETIREMENT_REDRIVE_MS + BOOT_RECONCILE_WAIT_MS;
 
 /** Lock timeouts for every holder of {@link spawnLockPath}. */
 export const SPAWN_LOCK_OPTS: LockOpts = { maxWaitMs: SPAWN_LOCK_HOLD_MS, staleMs: SPAWN_LOCK_HOLD_MS };
+
+/** The manager's refusal while it reconciles its accepted goals at boot — cotal's `unavailable`, `not-executed`, "retry
+ *  shortly" (SPEC 13.6): nothing ran, so trying again is safe. Matched on cotal's own wording. */
+export function isBootReconcileRefusal(error: string | undefined): boolean {
+  return !!error && /still reconciling accepted goals at boot/.test(error);
+}
 
 /** The manager's refusal for a hard-pinned name that a live incarnation still holds. */
 export function isNameHeldRefusal(error: string | undefined): boolean {
@@ -1961,8 +1970,15 @@ async function spawnPinned(
   // teardown into the whole 45s bound. Each refused try is also cotal's nudge (it re-drives the teardown).
   let step = retire.retireStepMs ?? RETIREMENT_STEP_MS;
   let told = false;
+  // A manager just (re)started refuses every spawn until it has reconciled the goals it accepted before: a `paw restart
+  // --full` whose transient faults slowed that reconcile revived 0/14 and exited 1 (chaos 4242 round 3b, B5).
+  const reconcileDeadline = Date.now() + BOOT_RECONCILE_WAIT_MS;
   for (;;) {
     const reply = await ctl.spawn(args, SPAWN_ACCEPT_MS); // a claude cold-start can take a while
+    if (!reply.ok && isBootReconcileRefusal(reply.error) && Date.now() < reconcileDeadline) {
+      await sleep(Math.min(2000, Math.max(0, reconcileDeadline - Date.now())));
+      continue;
+    }
     if (isRetirementRefusal(reply)) {
       const left = retireDeadline - Date.now();
       if (left <= 0) return reply;

@@ -212,6 +212,14 @@ the full bound — that one is the broker, not paw.
   ~23s for vercel) + those 10s + a spawn call → 578s, under the sleep host's 600s wake deadline (doctor's
   `SPAWN_LOCK_STALE_MS` follows). check:wake-gate walks the worst holder as a timeline, independent of the
   constant's addends, and asserts the wake-deadline margin ("retirement race", "spawn lands", "lock:").
+- **A manager still reconciling at boot** (chaos 4242 round 3b, 2026-12-05): a `paw restart --full` under B5's
+  latency/timeout toxics brought up a manager that registered its service (so it answered the readiness ps) but
+  refused every spawn with cotal's `unavailable`, `not-executed` "the manager is still reconciling accepted goals at
+  boot; retry shortly (SPEC 13.6)" — paw read it as final: revived 0/14, and three `--wait-for 120` dms failed at once.
+  spawnPinned now re-sends a spawn refused that way every 2s for `BOOT_RECONCILE_WAIT_MS` (20s; matched on cotal's
+  wording, `isBootReconcileRefusal`); `SPAWN_LOCK_HOLD_MS` gains it → 598s, still under the 600s wake deadline.
+  check:wake-gate "boot reconcile". (That manager then died of a startup timeout; the next one came up 108s later
+  and the pending-revive list brought the fleet back — the restart's exit 1 was honest.)
 
 ## restarting a live process needs consent (2026-10-23)
 - The gate's zombie restart (running process, off the mesh, transcript stale) killed live agents with
