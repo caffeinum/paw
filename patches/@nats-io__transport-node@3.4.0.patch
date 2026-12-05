@@ -1,7 +1,36 @@
 diff --git a/lib/node_transport.js b/lib/node_transport.js
+index e02c9aae20794358a5f3dd04de3e9b1d2dedfea8..5685b61fa184d4ffeca663254dd00050a72c4616 100644
 --- a/lib/node_transport.js
 +++ b/lib/node_transport.js
-@@ -407,13 +407,22 @@
+@@ -89,6 +89,8 @@ class NodeTransport {
+             d.resolve(socket);
+             socket.removeAllListeners();
+         });
++        // paw patch: remember the socket still dialing, so a dial abandoned before it connects can destroy it.
++        this.dialing = socket;
+         socket.on("error", (err) => {
+             dialError = err;
+         });
+@@ -396,9 +398,16 @@ class NodeTransport {
+         });
+     }
+     async _closed(err, internal = true) {
+-        // if this connection didn't succeed, then ignore it.
+-        if (!this.connected)
++        // paw patch: a dial abandoned before it connected (the client's connect timeout fired while the TCP dial or the
++        // INFO greeting hung — a link that holds data and never closes) used to return here and leave its socket open,
++        // so a CLI that had printed its result never exited until the peer hung up (chaos B5: `paw restart --full`
++        // lived 200s past its last line). Destroy whatever this transport opened. docs/notes/sandbox.md#mesh-reconnect
++        if (!this.connected) {
++            this.done = true;
++            this.dialing?.destroy();
++            this.socket?.destroy();
+             return;
++        }
+         if (this.done) {
+             this.socket?.destroy();
+             return;
+@@ -407,13 +416,22 @@ class NodeTransport {
          // only try to flush the outbound buffer if we got no error and
          // the close is internal, if the transport closed, we are done.
          if (!err && this.socket && internal) {

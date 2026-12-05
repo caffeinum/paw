@@ -5,6 +5,10 @@
  * socket's write buffer. The client's PING timeout must still close that connection and redial — unpatched,
  * the close awaited a goodbye write that never drains and the client sat on the dead link (the sandboxed
  * agents' 15-minute mesh outages). → docs/notes/sandbox.md#mesh-reconnect
+ *
+ * And the abandoned dial: a server that accepts and never greets (toxiproxy's `timeout` toxic). The client's
+ * connect timeout must reject AND close the socket — unpatched, the transport skipped its close for a connection
+ * that never finished, and the socket held the process open until the peer hung up (chaos B5, round 3).
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -55,8 +59,40 @@ async function blackholedClientRedials(): Promise<boolean> {
 
 ok("a stale connection with a backed-up write buffer is closed and redialed", await blackholedClientRedials());
 
+async function silentGreetingIsClosed(): Promise<{ rejected: boolean; peerSawClose: boolean }> {
+  let peer: net.Socket | undefined;
+  let markRejected!: (v: boolean) => void;
+  const rejectedP = new Promise<boolean>((r) => (markRejected = r));
+  const closed = new Promise<void>((r) => {
+    const server = net.createServer((s) => {
+      peer = s;
+      s.on("error", () => {});
+      s.on("close", () => {
+        server.close();
+        r();
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as net.AddressInfo;
+      void connect({ servers: `127.0.0.1:${port}`, timeout: 500, reconnect: false, maxReconnectAttempts: 0 }).then(
+        (nc) => nc.close(),
+        () => markRejected(true),
+      );
+    });
+  });
+  const rejected = await Promise.race([rejectedP, new Promise<boolean>((r) => setTimeout(() => r(false), 3000).unref())]);
+  const peerSawClose = await Promise.race([closed.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000).unref())]);
+  peer?.destroy();
+  return { rejected, peerSawClose };
+}
+
+const silent = await silentGreetingIsClosed();
+ok("a connect to a server that never greets rejects at its timeout", silent.rejected);
+ok("that abandoned dial's socket is closed, not left holding the process open", silent.peerSawClose);
+
 const mcp = readFileSync(createRequire(import.meta.url).resolve("@cotal-ai/connector-claude-code/mcp"), "utf8");
 ok("the cotal MCP server's bundled transport bounds its goodbye flush", mcp.includes("paw patch: bound the goodbye flush"));
+ok("the cotal MCP server's bundled transport destroys an abandoned dial", mcp.includes("if(!this.connected){/* paw patch: destroy an abandoned dial */"));
 ok(
   "the cotal MCP server's bundled transport no longer awaits an unbounded goodbye write",
   !/await this\._send\(new TextEncoder\(\)\.encode\(""\)\)/.test(mcp),
