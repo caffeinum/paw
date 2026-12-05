@@ -219,6 +219,8 @@ try {
   await sleep(3000);
   const r8 = await pawDm("evals", "DM-7 once the manager answers again", "--wait-for", "20");
   ok("the thawed manager serves the next dm", r8.code === 0 && (await until(() => copies("DM-7") === 1, 10_000)), `exit ${r8.code}: ${r8.err.trim()}`);
+  const r0 = await pawDm("evals", "DM-8 with no waiting", "--wait-for", "0");
+  ok("8. --wait-for 0 (no waiting) still sends to a live agent: one try", r0.code === 0 && (await until(() => copies("DM-8") === 1, 10_000)), `exit ${r0.code} in ${r0.ms}ms: ${r0.err.trim()}`);
 
   // ── 6. the broker restarts (the Fly redeploy) mid-send ─────────────────────────────────────────
   nats.kill("SIGTERM");

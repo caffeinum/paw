@@ -122,6 +122,8 @@ export function bareDmName(argv: string[]): string | undefined {
 
 /** The pause between two roster reads of the dm gate (a read a reset cut, a broker briefly down). */
 const READ_RETRY_MS = 500;
+/** The least time the gate's first roster read gets, whatever the budget left. */
+const READ_FLOOR_MS = 1_000;
 
 /** How long a send waits for a seat that runs here but is off the mesh to rejoin before it wakes it: the broker guard's
  *  longest redial wait (src/broker-guard.ts, 60s) — a seat redialling after an outage is back within it. */
@@ -209,9 +211,11 @@ export async function dmGate(argv: string[], space: string, server: string, dead
   // A read a link reset cut, or a broker briefly down, is read again within the budget — still with no lock: falling
   // back to ensure() at the first cut put the dm back in the lock queue it skips. A mesh that is paw's to start (the
   // default local one) goes to ensure() at once — it boots it; any other that never reads is said here, as the mesh.
+  // The first read always gets a floor (`--wait-for 0` = no waiting, still one try — the send's own snapshot wait has the
+  // same 1s floor).
   let read: { ep: CotalEndpoint; roster: Presence[] } | undefined;
-  for (;;) {
-    read = await readRoster(space, server, Math.max(0, deadline - Date.now()));
+  for (let first = true; ; first = false) {
+    read = await readRoster(space, server, Math.max(first ? READ_FLOOR_MS : 0, deadline - Date.now()));
     if (read || pawStartsMesh(space) || Date.now() + READ_RETRY_MS >= deadline) break;
     await sleep(READ_RETRY_MS);
   }
