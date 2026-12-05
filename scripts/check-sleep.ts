@@ -427,6 +427,9 @@ const res = await S.sweepOtherSpaces("k1", {
 ok("G5 the primary space is left to the tick's own sweep", !handles.includes("k1"));
 ok("G5 another space is swept on its own manager handle", handles.join() === "k2,dr" && sleptBy.k2?.join() === "a2", JSON.stringify({ handles, sleptBy }));
 ok("G5 a space whose manager isn't running here is skipped, nothing started", res.find((r) => r.space === "k3")?.skipped === "no manager of this machine runs it");
+const hungHandles: string[] = [];
+const hungRes = await S.sweepOtherSpaces("k1", { spaces: () => ["k1", "k2"], managerUp: () => true, withCtl: async (s, fn) => (hungHandles.push(s), fn({ space: s } as unknown as Parameters<typeof S.sleepSweep>[1])), sweep: async () => ({ slept: [] }) as unknown as Awaited<ReturnType<typeof S.sleepSweep>>, log: () => {}, skip: new Set(["k2"]) });
+ok("G5 a space the hang watch just found silent is not asked this tick, and says why", !hungHandles.length && hungRes.find((r) => r.space === "k2")?.skipped === "its manager didn't answer the hang watch this tick", JSON.stringify(hungRes));
 ok("G5 one space failing is logged and does not stop the others", res.find((r) => r.space === "dr")?.error === "broker down" && logs.some((l) => /sleep sweep of dr failed: broker down/.test(l)) && logs.some((l) => /put to sleep in k2: a2/.test(l)), logs.join(" | "));
 
 // remote space: an opted-in agent this machine doesn't host is skipped, named (never slept)

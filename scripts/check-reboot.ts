@@ -103,6 +103,9 @@ console.log("the keeper records every other space whose manager runs HERE");
   console.error = origErr;
   assert(!asked.includes(PRIMARY) && !asked.includes("down"), "skips its own space (recorded in-tick) and spaces with no manager here (never starts one)");
   assert(done.join(",") === REMOTE && errs.some((e) => e.includes(QUIET) && e.includes("broker stall")), "a failing space is logged, the others still recorded, the tick never fails");
+  const hungAsked: string[] = [];
+  const hungDone = await live.recordLiveElsewhere(PRIMARY, { spaces: () => [REMOTE, QUIET], managerUp: () => true, ps: async (s) => (hungAsked.push(s), { ok: true, data: [] }), skip: new Set([QUIET]) });
+  assert(hungAsked.join() === REMOTE && hungDone.join() === REMOTE, "a space the hang watch just found silent is not asked this tick — its last record stands");
 }
 
 console.log("who comes back in a space (planSpace)");

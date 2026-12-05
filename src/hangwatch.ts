@@ -275,6 +275,11 @@ export interface SweepResult {
   skipped?: true;
 }
 
+/** The spaces whose manager this sweep found `silent` (the broker answered, the manager didn't), with why. Pure. */
+export function silentSpaces(results: SweepResult[]): Map<string, string> {
+  return new Map(results.flatMap((r) => (r.verdict?.kind === "silent" ? [[r.space, r.verdict.why] as const] : [])));
+}
+
 const CHANNEL_TEXT: Record<TellChannel, string> = { desktop: "the desktop notification", mesh: "the mesh report" };
 
 /**

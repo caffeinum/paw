@@ -293,8 +293,11 @@ try {
       },
     });
     assert(loud.join() === "a,b" && revived.includes("b"), "one space failing doesn't stop the next");
+    const hungRevived: string[] = [];
+    const hungDone = await revive.revivePendingElsewhere("global", { spaces: () => ["alpha", "team2027"], managerUp: () => true, revive: async (s) => void hungRevived.push(s), skip: new Set(["alpha"]) });
+    assert(hungRevived.join() === "team2027" && hungDone.join() === "team2027", `a space the hang watch just found silent is not revived this tick — its list stands (${hungRevived.join()})`);
     const g = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "global.ts"), "utf8");
-    assert(/othersAfter[\s\S]{0,200}revivePendingElsewhere\(space\)/.test(g), "the keeper tick runs it for the other spaces");
+    assert(/const othersAfter[\s\S]{0,500}revivePendingElsewhere\(space, \{ skip \}\)/.test(g), "the keeper tick runs it for the other spaces, skipping the ones the hang watch found silent");
   }
 } finally {
   rmSync(HOME, { recursive: true, force: true });

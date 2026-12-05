@@ -260,6 +260,9 @@ console.log("sweep");
   assert(res.find((x) => x.space === "c")?.error === "paw: a bad server" && logs.some((l) => l === "paw keeper: hang watch of c failed: a bad server"), "a failing space is its own log line; the others still ran", logs);
   assert(logs.some((l) => l === "paw keeper: not watching a's manager pid 999 — can't tell which PAW_HOME"), "a manager whose home can't be told is said, never watched");
   assert(H.readHangState("a")?.misses === 1 && logs.some((l) => /a's manager \(pid 111\) didn't answer/.test(l)), "a: the first miss is recorded and logged");
+  const sil = W.silentSpaces(res);
+  assert(sil.size === 1 && sil.get("a") === "no answer", "silentSpaces: only the space whose manager was silent (not gone, not failed) — the tick's other-space sweeps skip it", [...sil]);
+  assert(W.silentSpaces([{ space: "u", verdict: { kind: "unreachable", why: "no route" }, events: [] }, { space: "k", verdict: { kind: "answered", ms: 3 }, events: [] }, { space: "s", events: [], skipped: true }]).size === 0, "silentSpaces: an unreachable broker, an answer or a skipped sweep is never silent");
   const n0 = notes.length;
   for (let i = 1; i <= 15; i++) {
     clock = T0 + i * MIN;

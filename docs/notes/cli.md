@@ -490,6 +490,11 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   would go unreported until this clears"), one line when it sees again. A record that doesn't read (truncated,
   wrong shape) is moved to `<file>.corrupt-<ms>`, said once (log + notification), and the watch starts fresh.
 - NEVER restarts, stops or signals anything — the keeper's auto-unstick was removed for exactly that.
+- **The rest of the tick doesn't re-ask a silent manager** (2026-12-04, chaos B8): `silentSpaces` hands
+  `paw global` the spaces the sweep just judged `silent`; the other-space duties (`revivePendingElsewhere`,
+  `sweepOtherSpaces`, `recordLiveElsewhere`) skip them this tick with one log line naming the space and why
+  (their revive list and live record stand), instead of each waiting out another resolve timeout against
+  the same hung manager. Cron still runs its own honest `ensure()` (docs/notes/cron.md).
 - Tests: `check:hangwatch` (streak rules, the cap against a fake manager that never answers / answers late /
   after the cap, a fake broker socket, the sweep, retried delivery, a failed ps/pgrep, two concurrent sweeps, a corrupt record, a blind watch, `humanPeers`, the readers), `check:doctor`,
   isolated e2e `scripts/e2e-hangwatch.ts` (SIGSTOPs its OWN test manager, reads the real `keeper` DM back with

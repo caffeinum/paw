@@ -64,7 +64,9 @@ async function globalUp(argv: string[]): Promise<void> {
   // The hang watch (src/hangwatch.ts) goes FIRST: everything after it may itself wait on a hung manager —
   // this space's own ensure() included. Every manager of this home, probed with a hard cap; a sustained
   // silence is reported once, never acted on. A failure is logged, never fails the tick.
-  await import("./hangwatch.ts").then((m) => m.hangwatchSweep()).catch((e: Error) => console.error(`paw keeper: hang watch failed: ${e.message}`));
+  const silent = await import("./hangwatch.ts")
+    .then(async (m) => m.silentSpaces(await m.hangwatchSweep()))
+    .catch((e: Error) => (console.error(`paw keeper: hang watch failed: ${e.message}`), new Map<string, string>()));
   // `paw cron` fires next (every space), BEFORE global's bring-up and the other spaces' sweeps: a scheduled
   // wake-up must not wait on the wake authority's ensure() or on another space's manager answering (B10: a fire
   // queued behind them slid into a broker outage and missed its period). Cron keeps its own ensure() of the
@@ -77,12 +79,17 @@ async function globalUp(argv: string[]): Promise<void> {
   // The hibernation sweep of every OTHER space with opted-in agents (team2027, a remote mesh…): each on its own
   // manager handle, only where this machine's manager already runs, failures isolated per space — and
   // regardless of whether bringing global up worked.
+  // A space whose manager the hang watch just found silent is not asked again this tick: each ask would wait
+  // out the same timeout against the same hung manager (B8: two 10s resolves per tick) and slow every duty
+  // after it. Its revive list and live record stand until it answers; the hang watch reports it.
   const othersAfter = async () => {
-    await revivePendingElsewhere(space).catch((e: Error) => console.error(`paw keeper: reviving other spaces failed: ${e.message}`));
-    await sweepOtherSpaces(space).catch((e: Error) => console.error(`paw keeper: sleep sweep of other spaces failed: ${e.message}`));
+    const skip = new Set([...silent.keys()].filter((s) => s !== space));
+    for (const s of skip) console.error(`paw keeper: ${s}'s manager didn't answer the hang watch (${silent.get(s)}) — not reviving, sleep-sweeping or recording it this tick`);
+    await revivePendingElsewhere(space, { skip }).catch((e: Error) => console.error(`paw keeper: reviving other spaces failed: ${e.message}`));
+    await sweepOtherSpaces(space, { skip }).catch((e: Error) => console.error(`paw keeper: sleep sweep of other spaces failed: ${e.message}`));
     // Who is live in every other space this machine's manager runs — what the login fleet job brings back
     // after a reboot (src/boot-live.ts). After the sleep sweep, so a sleeper is never recorded live.
-    await recordLiveElsewhere(space).catch((e: Error) => console.error(`paw keeper: recording other spaces' live agents failed: ${e.message}`));
+    await recordLiveElsewhere(space, { skip }).catch((e: Error) => console.error(`paw keeper: recording other spaces' live agents failed: ${e.message}`));
   };
   // The duties above run whatever becomes of global: a throw anywhere in bringing it up (its persona held on
   // `cwd:` by an older daemon included) must not end the GitHub relay or the other spaces' sweeps.

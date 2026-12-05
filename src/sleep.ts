@@ -624,6 +624,8 @@ export interface KeeperSleepDeps {
   withCtl?: <T>(space: string, fn: (ctl: ManagerControl) => Promise<T>) => Promise<T>;
   sweep?: (space: string, ctl: ManagerControl) => Promise<SweepResult>;
   log?: (line: string) => void;
+  /** Spaces whose manager the hang watch just found silent: not asked this tick (the caller says so once). */
+  skip?: ReadonlySet<string>;
 }
 
 /**
@@ -642,6 +644,10 @@ export async function sweepOtherSpaces(primary: string, deps: KeeperSleepDeps = 
   const out: Array<{ space: string; slept?: string[]; skipped?: string; error?: string }> = [];
   for (const space of spaces) {
     if (space === primary) continue;
+    if (deps.skip?.has(space)) {
+      out.push({ space, skipped: "its manager didn't answer the hang watch this tick" });
+      continue;
+    }
     if (!managerUp(space)) {
       out.push({ space, skipped: "no manager of this machine runs it" });
       continue;
