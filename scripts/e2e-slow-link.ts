@@ -111,7 +111,7 @@ try {
   console.log("the link turns slow: 1500ms on everything the broker sends");
   const slow = await pawAsync("status", "--space", space, "--json");
   ok(!/mesh unreachable/.test(slow.out), "a slow broker is never \"mesh unreachable\"", slow.out);
-  ok(!/isn't answering/.test(slow.out), "a slow link is never a hung manager (\"isn't answering\")", slow.out);
+  ok(!/isn't answering — paw won't start a second one/.test(slow.out), "a slow link is never reported as a hung manager", slow.out);
   ok(slow.code === 0, `\`paw status --json\` answers through it (${slow.ms}ms)`, slow.out);
 } catch (e) {
   fails++;

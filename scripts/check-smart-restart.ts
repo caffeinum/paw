@@ -303,7 +303,14 @@ console.log("slow links read as slow, not dead (chaos round 2, item 10)");
   const lc = readFileSync(join(REPO, "src", "lifecycle.ts"), "utf8");
   ok(/const link = await checkLink\(server\);\s*const slow = link\.ok && link\.ms >= SLOW_LINK_MS;\s*if \(await managerReady\(space, server, readyMs, probeTimeouts\(slow \? link\.ms : 0\)\)\)/.test(lc), "ensure(): the readiness wait for a running manager measures the link first and probes with timeouts that fit it");
   ok(/resolveMs: t\.resolveMs, only: \["ps"\]/.test(lc), "the readiness probe resolves only `ps` (the one command it sends)");
-  ok(/didn't answer through a slow link — the broker's greeting took/.test(lc), "…a slow link that still doesn't carry an answer is said as a slow link, never as a hung manager");
+  ok(/isn't answering through a slow link — the broker's greeting took \$\{link\.ms\}ms, so this says nothing about a hang/.test(lc), "…a slow link that still doesn't carry an answer is said as a slow link, never as a hung manager");
+  {
+    // the refusal vocabulary the chaos oracles hold every non-zero exit to (round 2's second validation: B1 3-no-reason
+    // on "didn't answer through a slow link", which used none of its words)
+    const { refusalReason } = await import("../chaos/oracles/vocab.mjs");
+    const line = "paw: beta's manager (pid 19255) isn't answering through a slow link — the broker's greeting took 2131ms, so this says nothing about a hang — and paw won't start a second one · retry once the link settles";
+    ok(refusalReason(line, "s1"), "…in the CLI's refusal vocabulary (a refusal word + it names the manager)");
+  }
   ok(/isReachable\(server, \{ \.\.\.\(creds \? \{ creds \} : \{\}\), timeoutMs: LINK_STEP_MS \}\)/.test(lc), "ensureMesh probes the broker with the 5s link step, not cotal's 1s (a 1.5s greeting is a broker that answers)");
 }
 

@@ -2022,7 +2022,7 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
       if (await managerReady(space, server, readyMs, probeTimeouts(slow ? link.ms : 0))) return undefined;
       if (slow)
         throw new Error(
-          `paw: ${space}'s manager (pid ${running.join(", ")}) didn't answer through a slow link — the broker's greeting took ${link.ms}ms — and paw won't start a second one · it is likely fine: retry once the link settles` +
+          `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering through a slow link — the broker's greeting took ${link.ms}ms, so this says nothing about a hang — and paw won't start a second one · retry once the link settles` +
             keeperHangNote(space, running, Date.now()),
         );
       // Load is named only when it IS high: "load 3" on 18 cores offered as a cause was a guess.

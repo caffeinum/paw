@@ -11,8 +11,9 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   and called a healthy manager "isn't answering". Now `ensureMesh` probes with the 5s link step (a refused port still
   answers at once), and the running-manager wait measures the link first (`checkLink`, src/connect-diag.ts: raw
   TCP+INFO, no creds): on a slow one (≥ `SLOW_LINK_MS`, 500ms) it probes with `probeTimeouts(linkMs)` (resolve 12×,
-  ps 4× the greeting; the resolve narrowed to `ps`) and, if that still gets no answer, says `didn't answer through a
-  slow link — the broker's greeting took Nms`, never "isn't answering". A working link keeps the fast probe.
+  ps 4× the greeting; the resolve narrowed to `ps`) and, if that still gets no answer, says `isn't answering through a
+  slow link — the broker's greeting took Nms, so this says nothing about a hang` (still the refusal vocabulary's "isn't
+  answering": a bare "didn't answer" failed chaos B1 `3-no-reason`). A working link keeps the fast probe.
   `scripts/e2e-slow-link.ts` (own nats-server behind an in-process 1.5s proxy): `paw status --json` answers in ~60s;
   on 8fdf8c3 `mesh unreachable` in 1.3s. check:smart-restart pins it.
 - `src/lifecycle.ts` — paw owns the cotal daemon lifecycle: `ensure({needMesh,needManager,space})`
