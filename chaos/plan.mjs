@@ -192,10 +192,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     step({ at: 30 * S, kind: "cli", lane: "setup", behaviour: "B10", argv: ["cron", "add", "s2#beta", "* * * * *", `CRON-R ${tag}`], intent: "cron-add" });
     const oneTag = nonce();
     // `--in` is minutes from the moment the command runs
-    step({ at: due - 14 * M, kind: "cli", lane: "setup", behaviour: "B10", argv: ["cron", "add", "s3#beta", "--in", "14m", `CRON-1 ${oneTag}`], intent: "cron-add" });
+    // the one-shot goes to s2 (B10's own agent), not s3: s3 is in B4's wake pool, and a never-join round on it at 915s
+    // left CRON-1 undelivered through the whole retry window (4242 round 3b)
+    step({ at: due - 14 * M, kind: "cli", lane: "setup", behaviour: "B10", argv: ["cron", "add", "s2#beta", "--in", "14m", `CRON-1 ${oneTag}`], intent: "cron-add" });
     for (let t = 2 * M; t < D + settleBase; t += 2 * M) step({ at: t, kind: "cli", lane: "probe", behaviour: "B10", argv: ["cron", "ls", "--all", "--space", "beta"], intent: "read" });
     status.B10 = "run";
-    Object.assign(setup, { cron: { recurring: { agent: "s2", tag }, oneShot: { agent: "s3", tag: oneTag, dueAt: due } } });
+    Object.assign(setup, { cron: { recurring: { agent: "s2", tag }, oneShot: { agent: "s2", tag: oneTag, dueAt: due } } });
   }
   if (full && want("B8")) {
     status.B8 = "run";
