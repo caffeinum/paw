@@ -422,7 +422,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const n = nonce();
       // stopped for sure (a `paw start` may have woken it), then the wake, the cut, and the cleanup stop
       step({ at: at - 9 * S, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["stop", "w1", "--space", "beta"], intent: "stop", target: ["beta", "w1"], action: { intent: "stop", space: "beta", agent: "w1" } });
-      const dm = step({ at, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["dm", "w1", `${n} echo`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "w1"], forced: "link-cut", action: { intent: "wake", space: "beta", agent: "w1" }, timeoutMs: 3 * M });
+      // --wait-for 45: the trial is a wake (w1 joins ~10s after boot), then 15s black-holed, then a redial — 20s can't
+      // hold it since one deadline owns the dm; round 3 "passed" only because the dm sent at once to w1's dead id
+      const dm = step({ at, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["dm", "w1", `${n} echo`, "--space", "beta", "--wait-for", "45"], nonce: n, intent: "dm", target: ["beta", "w1"], forced: "link-cut", action: { intent: "wake", space: "beta", agent: "w1" }, waitFor: 45, timeoutMs: 3 * M });
       step({ at, kind: "link-cut", behaviour: "B1", agent: "w1", space: "beta", dmStep: dm.id, nonce: n, resetAfterMs: 15 * S, fid: `link-cut-${k}` });
       step({ at: at + 42 * S, kind: "cli", lane: "b1cut", behaviour: "B1", argv: ["stop", "w1", "--space", "beta"], intent: "stop", target: ["beta", "w1"], action: { intent: "stop", space: "beta", agent: "w1" }, cleanup: true });
       (stubs["beta/w1"] ??= {}).bootModes = [...(stubs["beta/w1"].bootModes ?? []), { after: at - 1 * S, mode: "late" }];
