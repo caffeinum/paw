@@ -266,6 +266,11 @@ async function chat(step) {
   let coin = step.seed;
   const flip = () => ((coin = (coin * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) < step.retryP;
   let screenAt = 0;
+  const flushScreen = () => {
+    if (raw.length === screenAt) return;
+    wl("pty.screen", { session: step.session, text: cap(raw.slice(screenAt).replace(ANSI, "")) });
+    screenAt = raw.length;
+  };
   p.onData((d) => {
     raw += d;
     const text = raw.replace(ANSI, "");
@@ -273,6 +278,9 @@ async function chat(step) {
     if (n > seenNotSent) {
       seenNotSent = n;
       if (flip()) {
+        // The screen that said `✕ not sent` is logged BEFORE the retry it caused: the 1s sampler logged it after,
+        // and B3 rule 2 (a verdict, then /retry) read a retried line as reordered (seed 4242, 2026-12-05).
+        flushScreen();
         wl("chat.retry", { session: step.session });
         p.write("/retry\r");
       }
@@ -280,12 +288,7 @@ async function chat(step) {
   });
   let exited = null;
   p.onExit(({ exitCode, signal }) => (exited = { exitCode, signal, t: Date.now() }));
-  const flush = setInterval(() => {
-    if (raw.length !== screenAt) {
-      wl("pty.screen", { session: step.session, text: cap(raw.slice(screenAt).replace(ANSI, "")) });
-      screenAt = raw.length;
-    }
-  }, 1000);
+  const flush = setInterval(flushScreen, 1000);
   for (const l of step.lines) {
     if (!l.early) await sleep(Math.max(0, t + l.dt - Date.now()));
     if (exited) break;
