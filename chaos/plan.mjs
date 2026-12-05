@@ -251,11 +251,14 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
 
   // B5: two full restarts (one transient fault, one held past its retries then recovered)
   const B5_TAIL = 10 * S;
+  // r2's held outage outlasts every wait the restart makes (its despawn's timeouts + a 90s mesh wait per step): at 150s
+  // the restart waited it out and exited 0, so the failure path never ran (1010885373 round 3b, B5 vacuous)
+  const FAILURE_OUTAGE_S = 240;
   let restarts = [];
   if (want("B5")) {
     const want2 = [
       { name: "r1", len: 3 * M, variant: "transient" },
-      { name: "r2", len: 5 * M, variant: "failure" },
+      { name: "r2", len: 390 * S, variant: "failure" },
     ];
     // the full run: r1 at the first slot past B7's quiet window and B9's beta verbs, clear of the B10 broker
     // outage; r2 at the end of the beta window, running into the settle phase — the lanes get the middle
@@ -269,7 +272,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       if (at + r.len > (full ? D + settleBase : chaosTo + settleBase) || !tl.clear(at - 40 * S, at + r.len, "restart")) return;
       restarts.push({ ...r, at });
       tl.add(r.name, at - 40 * S, at + r.len, ["chat", "restart", "net", "fault"]);
-      tl.add(`${r.name}-toxi`, at - 2 * S, at + (r.variant === "transient" ? 45 : 155) * S, ["toxi"]);
+      tl.add(`${r.name}-toxi`, at - 2 * S, at + (r.variant === "transient" ? 45 : FAILURE_OUTAGE_S + 5) * S, ["toxi"]);
     });
     if (restarts.length < 2) {
       notRun("B5", "the chaos window can't fit both restart variants (transient + held failure)");
@@ -291,8 +294,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       hostFault({ at: r.at + 3 * S, fault: "toxic", toxic: { type: "timeout", attributes: { timeout: 0 } }, durationMs: 20 * S, behaviour: "B5" });
       hostFault({ at: r.at + 5 * S, fault: "nats-down", downMs: 8 * S, behaviour: "B5" });
     } else {
-      hostFault({ at: r.at + 1 * S, fault: "proxy-disable", durationMs: 150 * S, behaviour: "B5", held: true });
-      step({ at: r.at + 170 * S, kind: "cli", lane: "b5", behaviour: "B5", argv: ["restart", "--full", "--space", "beta"], intent: "restart", space: "beta", action: { intent: "restart", space: "beta", agent: "*" }, timeoutMs: 6 * M, restart: `${r.name}-recover`, recoverOf: restartStep.id });
+      hostFault({ at: r.at + 1 * S, fault: "proxy-disable", durationMs: FAILURE_OUTAGE_S * S, behaviour: "B5", held: true });
+      step({ at: r.at + (FAILURE_OUTAGE_S + 20) * S, kind: "cli", lane: "b5", behaviour: "B5", argv: ["restart", "--full", "--space", "beta"], intent: "restart", space: "beta", action: { intent: "restart", space: "beta", agent: "*" }, timeoutMs: 6 * M, restart: `${r.name}-recover`, recoverOf: restartStep.id });
     }
     // during the bounce: DMs to running stubs by name, and to s1's OLD id
     for (let k = 0; k < 3; k++) {
@@ -301,7 +304,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
     obs({ at: r.at + 12 * S, op: "dm-marked", space: "beta", label: `${r.name}-s1`, target: "s1", nonce: nonce(), behaviour: "B5", oldId: true });
     // after: status + probes + RECALLs within the 3 min bound
-    const after = r.variant === "transient" ? r.at + 150 * S : r.at + 290 * S;
+    const after = r.variant === "transient" ? r.at + 150 * S : r.at + (FAILURE_OUTAGE_S + 140) * S;
     step({ at: after, kind: "cli", lane: "probe", behaviour: "B5", argv: ["status", "--space", "beta", "--json"], intent: "read", restart: r.name, phase: "after" });
     for (const a of running) obs({ at: after + 2 * S + running.indexOf(a) * 500, op: "probe", space: "beta", target: a, nonce: nonce(), recall: true, behaviour: "B5", restart: r.name, phase: "after" });
     for (const a of ["s7", "s8"]) step({ at: after + 5 * S, kind: "note", behaviour: "B5", note: "stays-down", target: ["beta", a] });
@@ -481,7 +484,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     // 125s the cleanup stop and recovery wake satisfied the waiting dm, and "said no" never ran (1010885373, round 2).
     const NEVER_JOIN = { until: 205 * S, cleanup: 210 * S, recovery: 220 * S };
     const holdOf = (tr) => (tr.variant === "normal" ? 100 * S : tr.variant === "never-join" ? NEVER_JOIN.recovery + 30 * S : 170 * S);
-    const shieldOf = (tr) => (tr.variant === "normal" ? 75 * S : 110 * S);
+    // never-join's shield covers its dms' whole honest wait: a proxy-disable 199s in held the wait up and the dm said no
+    // after 246s (455188487 round 3b, B4 1-slow-no)
+    const shieldOf = (tr) => (tr.variant === "normal" ? 75 * S : tr.variant === "never-join" ? NEVER_JOIN.until : 110 * S);
     const clearOfRestarts = (t, hold) => !restarts.some((r) => t + hold > r.at - 40 * S && t - 10 * S < r.at + r.len);
     const freeAt = Object.fromEntries(pool.map((a) => [a, 0]));
     let rounds = [];
@@ -540,7 +545,8 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       (stubs[`beta/${a}`] ??= {}).bootModes = [...(stubs[`beta/${a}`].bootModes ?? []), knob];
       const drawn = R.int(0, 30) * S;
       const wait = variant === "never-join" ? 0 : drawn;
-      const k = triple ? 3 : R.int(1, 3);
+      const drawnK = R.int(1, 3);
+      const k = triple ? 3 : variant === "never-join" ? 1 : drawnK; // one never-join wake: a second raced the first's spawn
       for (let j = 0; j < k; j++)
         step({ at: t + 2 * S + wait + (triple ? 0 : j * 3 * S), kind: "cli", lane: "b4", behaviour: "B4", argv: ["dm", a, `${nonce()} echo`, "--space", "beta"], nonceFromArgv: 2, intent: "dm", target: ["beta", a], action: { intent: "wake", space: "beta", agent: a }, round: i, variant, method, triple, timeoutMs: 5 * M });
       obs({ at: t + 2 * S + Math.floor(wait / 2), op: "dm-name", space: "beta", target: a, nonce: nonce(), behaviour: "B4", round: i, whileDown: true });
