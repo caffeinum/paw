@@ -241,7 +241,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   the VM process is SIGKILLed (`bin/paw-sandbox-kill.mjs`), the launcher exits 75 and the seat ends loud; the wake gate revives
   it (`paw dm`, sleep host, `paw start`). NO spawn op carries cotal's `supervise`: 0.192 refuses it on pty ("cannot prove prior
   local work ended" — every sandboxed spawn on team2027, 2026-12-04). `check:sandbox-wedge`, `scripts/e2e-sandbox-wake.ts`
-  (real VM, authed broker: spawn/start/sleep/wake). → [sandbox.md#a-wedged-vm](docs/notes/sandbox.md#a-wedged-vm),
+  (real VM, authed broker: spawn/start/sleep/wake). The VM's claude starts the cotal plugin only with claude's install
+  record: paw writes `installed_plugins.json` + a whole, patched cache (staged, swapped in) every launch and refuses —
+  launch and launcher both — a cache without its seat (2026-12-04 plugin-cache-miss; `scripts/e2e-sandbox-claude.ts`).
+  → [sandbox.md#the-plugin-seat-that-never-started-claude-21304-2026-12-04](docs/notes/sandbox.md#the-plugin-seat-that-never-started-claude-21304-2026-12-04), [sandbox.md#a-wedged-vm](docs/notes/sandbox.md#a-wedged-vm),
   [sandbox.md#the-supervise-refusal-cotal-0192-2026-12-04](docs/notes/sandbox.md#the-supervise-refusal-cotal-0192-2026-12-04)
   `bin/paw-container-root.mjs`: the apiserver plist's `CONTAINER_INSTALL_ROOT` without `libexec/container/plugins/container-network-vmnet`
   (a `system start` through a symlink — the mini's 30h crash loop) fails loud naming the bad root, the realpath root and the

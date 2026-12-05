@@ -35,7 +35,7 @@ import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import { claudeDirs } from "./claude-dirs.ts";
-import { assertCotalPlugin, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, preparePluginCache } from "./cotal-plugin.ts";
+import { assertCotalPlugin, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, COTAL_PLUGIN_ID, type PluginState, pluginCacheDir, pluginCacheProblems, preparePluginCache } from "./cotal-plugin.ts";
 import { BROKER_GUARD_ENV, DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
 import { collectSandboxSkills, readSandboxSkills, SANDBOX_SKILLS_MOUNT, type SandboxSkillSet, type SkillSelection } from "./sandbox-skills.ts";
 
@@ -437,6 +437,54 @@ export function seedSandboxClaude(dir: string, cwd: string, opts: { ownMcp?: boo
   }
 }
 
+/** The VM's own path of its cached cotal plugin: claude's install record must name it, never the host's. */
+export function sandboxPluginInstallPath(version: string): string {
+  return pluginCacheDir(SANDBOX_CLAUDE_MOUNT, version);
+}
+
+/**
+ * Record the cotal plugin as installed in the agent's own claude config, in claude's own shape (`installed_plugins.json`
+ * v2, user scope, at the VM path of the cache paw prepared). claude loads an enabled marketplace plugin only through
+ * its install record: with none it logs `Plugin "cotal" not cached at /paw/cotal-mesh` (plugin-cache-miss), starts no
+ * `plugin:cotal:cotal` server, and only THEN writes the record — so every first launch of a VM config (and any after
+ * the record went) was a claude with no mesh seat (claude 2.1.304, 2026-12-04: vercel, betterstack). Other plugins'
+ * entries are kept; written only when the cotal entry differs.
+ */
+export function recordSandboxPluginInstall(claudeDir: string, plugin: PluginState): void {
+  const file = join(claudeDir, "plugins", "installed_plugins.json");
+  const o = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; plugins?: unknown }) : { version: 2, plugins: {} };
+  if (o.version !== 2 || !o.plugins || typeof o.plugins !== "object" || Array.isArray(o.plugins))
+    throw new Error(`paw: ${file} is not claude's installed_plugins.json v2 ({version: 2, plugins: {…}}) — paw can't record the cotal plugin in it; move it aside and relaunch`);
+  const plugins = o.plugins as Record<string, unknown>;
+  const installPath = sandboxPluginInstallPath(plugin.version);
+  const prev = Array.isArray(plugins[COTAL_PLUGIN_ID]) ? (plugins[COTAL_PLUGIN_ID] as Array<Record<string, unknown>>) : [];
+  const same = prev.length === 1 && prev[0]!.scope === "user" && prev[0]!.installPath === installPath && prev[0]!.version === plugin.version && prev[0]!.gitCommitSha === plugin.sha;
+  if (same) return;
+  const now = new Date().toISOString();
+  plugins[COTAL_PLUGIN_ID] = [{ scope: "user", installPath, version: plugin.version, installedAt: now, lastUpdated: now, gitCommitSha: plugin.sha }];
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(o, null, 2)}\n`, { mode: 0o644 });
+  renameSync(tmp, file);
+}
+
+/** Throw — the launch is refused, never a VM claude with no mesh seat — unless the agent's claude config holds a
+ *  complete, patched cotal plugin cache (its `.mcp.json` naming `dist/seat.cjs`) and the install record naming it. */
+export function assertSandboxPluginReady(name: string, claudeDir: string, plugin: PluginState): void {
+  const cacheDir = pluginCacheDir(claudeDir, plugin.version);
+  const problems = pluginCacheProblems(cacheDir, plugin);
+  const seat = join(cacheDir, "dist", "seat.cjs");
+  if (!existsSync(seat)) problems.push(`${seat} is missing — claude would start no plugin:cotal:cotal server`);
+  const mcp = join(cacheDir, ".mcp.json");
+  const server = existsSync(mcp) ? (JSON.parse(readFileSync(mcp, "utf8")) as { mcpServers?: Record<string, { args?: unknown }> }).mcpServers?.cotal : undefined;
+  if (!Array.isArray(server?.args) || !server.args.some((a) => typeof a === "string" && a.endsWith("/dist/seat.cjs"))) problems.push(`${mcp} declares no cotal server running dist/seat.cjs`);
+  const file = join(claudeDir, "plugins", "installed_plugins.json");
+  const rec = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { plugins?: Record<string, Array<{ installPath?: string }>> }).plugins?.[COTAL_PLUGIN_ID] : undefined;
+  if (!rec?.some((e) => e.installPath === sandboxPluginInstallPath(plugin.version))) problems.push(`${file} records no ${COTAL_PLUGIN_ID} at ${sandboxPluginInstallPath(plugin.version)} — claude would skip the plugin as not cached`);
+  if (problems.length)
+    throw new Error(`paw: sandboxed "${name}" refused — its VM's claude would start without the cotal plugin's seat and never reach the mesh:\n  - ${problems.join("\n  - ")}`);
+}
+
 /** Env the VM gets, by NAME only (`-e KEY` inherits the launcher's value — no value is ever on argv). */
 const PASS_ENV = ["TERM", "COLORTERM", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CLAUDE_CONFIG_DIR", "IS_SANDBOX", "CLAUDE_CODE_OAUTH_TOKEN"];
 /** cotal vars that name HOST-only state and must not reach the VM. */
@@ -469,8 +517,11 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
     throw new Error(`paw: "${o.name}" sets sandboxOwnMcp: false, which meant --strict-mcp-config — under it claude connects no plugin server, and the seat is the cotal plugin's; drop the key`);
   const plugin = assertCotalPlugin(claudeDirs(env));
   seedSandboxClaude(claudeDir, cwd, { ownMcp, cotalPin: plugin.sha });
-  // The VM's claude runs the plugin from its own cache (/paw/claude): paw's patched runtime goes there too.
+  // The VM's claude runs the plugin from its own cache (/paw/claude): paw's patched runtime goes there too, and its
+  // install record, without which claude never loads it (assertSandboxPluginReady).
   preparePluginCache(claudeDir, plugin);
+  recordSandboxPluginInstall(claudeDir, plugin);
+  assertSandboxPluginReady(o.name, claudeDir, plugin);
   const home = claimSandboxHome(o.space, o.name, env);
 
   const args = [...spec.args];
@@ -577,7 +628,7 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
   return {
     ...spec,
     command: process.execPath,
-    args: [SANDBOX_RUNNER, "--container", bin, "--token-file", tokenFile, "--name", name, "--space", o.space, "--agent", o.name, "--log", join(sandboxStateDir(configPath), "launcher.log"), "--forward", readSandboxForward(configPath) ? "on" : "off", "--mirror-src", creds, "--mirror-dst", join(credsMirror, basename(creds)), "--", ...run],
+    args: [SANDBOX_RUNNER, "--container", bin, "--token-file", tokenFile, "--plugin-cache", pluginCacheDir(claudeDir, plugin.version), "--name", name, "--space", o.space, "--agent", o.name, "--log", join(sandboxStateDir(configPath), "launcher.log"), "--forward", readSandboxForward(configPath) ? "on" : "off", "--mirror-src", creds, "--mirror-dst", join(credsMirror, basename(creds)), "--", ...run],
     env: seatEnv,
   };
 }
