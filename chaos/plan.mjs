@@ -177,11 +177,11 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   if (full && (want("B8") || want("B10"))) {
     // a broker outage across the cron one-shot's due time: total broker-unreachable time inside the freeze ≤ 90s
     hostFault({ at: 820 * S, fault: "nats-down", downMs: 75 * S, behaviour: "B10" });
-    tl.add("b10-broker", 815 * S, 905 * S, ["net", "fault"]);
-    // and its aftermath: B6's 840s burst runs its restarts inside the outage, they wait it out and hold beta's lifecycle
-    // lock until ~1030s (round 3: 1028s), while every client redials at the broker guard's 60s cap — a B1 class placed
-    // there met "space beta is busy" on every dm and no dm could deliver (123/4242, round 3)
-    tl.add("b10-aftermath", 905 * S, 1035 * S, ["settle"]);
+    // Its aftermath (905-1035s: B6's 840s burst waits the outage out, every client redials at the broker guard's 60s
+    // cap) takes lane faults like any other window. Round 3 kept the lane out of it ("settle", 8c00d35/0d3a55d) because
+    // every dm there met "space beta is busy" — paw's weakness, fixed in paw since (a dm to a live agent takes no lock);
+    // shielding it bought green (review of PR #171).
+    tl.add("b10-broker", 815 * S, 905 * S, ["net", "fault", "hard"]);
     // two ticks at the same moment, and one SIGKILLed mid-run
     step({ at: 960 * S, kind: "keeper-burst", behaviour: "B10" });
     step({ at: 1020 * S, kind: "keeper-kill", afterMs: 3 * S, behaviour: "B10" });
@@ -339,11 +339,11 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
         { fault: "toxic", toxic: { type: "timeout", attributes: { timeout: 0 } }, durationMs: 20 * S },
       ];
       // each fault slides to the first clear slot inside the session (fixed offsets left every session faultless once
-      // B10's aftermath went "net": round 3b, B3 vacuous on 4242); a fault with no slot is left out
+      // B10's outage went "net": round 3b, B3 vacuous on 4242), in a seeded order, as many as fit with 20s between; a
+      // fault with no slot is left out. Round 3 kept one per session in a full run, the shortest — every seed got the
+      // same 20s timeout toxic at 905s and latency / reset-bursts never reached chat (review of PR #171).
       let ft = c.at + 30 * S;
-      const order = R.shuffle(faults);
-      if (full) order.sort((x, y) => x.durationMs - y.durationMs); // the one it gets is the shortest
-      for (const f of order) {
+      for (const f of R.shuffle(faults)) {
         const clearAt = (x) => tl.clear(x, x + f.durationMs, "net") && tl.clear(x - 2 * S, x + f.durationMs + 5 * S, "sigstop");
         let at = ft;
         while (at + f.durationMs <= c.at + len - 30 * S && !clearAt(at)) at += 5 * S;
@@ -352,7 +352,6 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
         tl.add(`chatfault-${at}`, at, at + f.durationMs, ["fault"]);
         tl.add(`chatfault-toxi-${at}`, at - 2 * S, at + f.durationMs + 5 * S, ["toxi"]);
         ft = at + f.durationMs + 20 * S;
-        if (full) break; // one per session in a full run: B4's long trials and B1's lane need the rest of the window
       }
     });
   } else notRun("B3", "filtered out");
@@ -370,12 +369,13 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   // tag around B10's outage). 90s left seeds 123 and 31337 no slot for B1's nats-down.
   const burstTimes = want("B6") ? Array.from({ length: Math.max(0, Math.ceil((chaosTo - 30 * S - (chaosFrom + 90 * S)) / (3 * M))) }, (_, k) => chaosFrom + 90 * S + k * 3 * M) : [];
   const MAILBOX_FAULTS = new Set(["mailbox-kill", "mailbox-stop"]);
-  // A proxy-disable's forced dm waits the outage out (120s): a burst there queues two restarts, a cold start and a chat on
-  // the lifecycle lock while the manager still redials, and the dm spends its budget behind them ("space beta is busy",
-  // 123/4242 round 3b). It starts 50s+ after a burst (a burst 30s before met a nats-down and held the lock 100s, 123
-  // round 3 final) and the next comes 80s+ after it ends (the redial cap + a margin; bursts come every 180s).
-  const clearOfBursts = (c, at, len) =>
-    MAILBOX_FAULTS.has(c.fault) ? !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S) : c.fault !== "proxy-disable" || !burstTimes.some((b) => b > at - 50 * S && b < at + len + 80 * S);
+  // Network faults may meet a burst: a proxy-disable kept 50s/80s clear of them (0c4e3be, fdac015) only because its dms
+  // met "space beta is busy" behind the burst's restarts — paw's weakness, fixed in paw (review of PR #171).
+  const clearOfBursts = (c, at, len) => !MAILBOX_FAULTS.has(c.fault) || !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S);
+  // The outages no dm outlives inside its budget. B2's outage reply rides a dm sent 40s before each nats-down, which must
+  // reach s1 first: no other hard outage covers that lead (latency and reset-bursts may — a dm outlasts them, and paw has
+  // to). It is stimulus validity, not a shield: round 3's lead also kept every lane fault and a busy lock away from it.
+  const HARD = new Set(["nats-down", "proxy-disable", "partition"]);
   const laneFrom = chaosFrom + 15 * S;
   // first fit: each fault takes the earliest slot clear of exclusive windows and of the other lane faults
   // (a gap between them), so one long fault can't push every later class off the end of the window
@@ -390,19 +390,16 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const apart = () => (c.net && c.fault !== "nats-down" ? tl.clear(at - 2 * S, at + len + 5 * S, "sigstop") : c.sigstop ? tl.clear(at - 2 * S, at + len + 20 * S, "toxi") : true);
       // a fault B2 hangs a reply on (the reply dm goes out up to 40s ahead): the replying stub must live through it
       const replyClear = () => !B2_REPLY_FAULTS.has(c.fault) || tl.clear(at - 45 * S, at + len, "restart");
-      // a nats-down carries B2's outage reply, whose dm goes 40s ahead: that dm needs a working link (4242 round 3: it
-      // ran inside the proxy-disable before, "space beta is busy", and B2 was vacuous)
-      // nor over a B4 failing variant's cleanup stop + recovery dm (4242 round 3b: a proxy-disable at 1115s failed
-      // never-join's cleanup stop, the recovery waited out its budget behind the lock, and s3 stayed down)
-      // and every lane fault keeps off B10's aftermath: a mailbox kill at 905s met the same held lock — B2's dead-mailbox
-      // reply and B1's mailbox-kill dms all said "busy" (123/4242 round 3c)
-      const recClear = () => tl.clear(at - 10 * S, at + len, "settle") && (!c.net || tl.clear(at - 5 * S, at + len + 30 * S, "b4rec"));
-      const leadClear = () => c.fault !== "nats-down" || (tl.clear(at - 45 * S, at, "net") && tl.clear(at - 45 * S, at, "lane"));
+      // network faults keep off a B4 failing variant's cleanup stop + recovery dm (4242 round 3b: a proxy-disable at 1115s
+      // failed never-join's cleanup stop and s3 stayed down for the next trial — f9466c2, 672f43a)
+      const recClear = () => !c.net || tl.clear(at - 5 * S, at + len + 30 * S, "b4rec");
+      // a nats-down's 45s lead (B2's outage-reply dm) holds no other hard outage, and no hard outage lands in one
+      const leadClear = () => (c.fault !== "nats-down" || tl.clear(at - 45 * S, at, "hard")) && (!HARD.has(c.fault) || tl.clear(at, at + len, "hardlead"));
       while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && leadClear() && recClear() && clearOfBursts(c, at, len))) at += 5 * S;
       if (at + len >= chaosTo) continue;
       lane.push({ ...c, at, len });
-      tl.add(`lane-${c.fault}-${at}`, at, at + len, c.net ? ["lane", "fault"] : ["lane"]);
-      if (c.fault === "nats-down") tl.add(`lane-lead-${at}`, at - 45 * S, at, ["lane"]);
+      tl.add(`lane-${c.fault}-${at}`, at, at + len, [...(c.net ? ["lane", "fault"] : ["lane"]), ...(HARD.has(c.fault) ? ["hard"] : [])]);
+      if (c.fault === "nats-down") tl.add(`lane-lead-${at}`, at - 45 * S, at, ["hardlead"]);
       if (c.net && c.fault !== "nats-down") tl.add(`lane-toxi-${at}`, at - 2 * S, at + len + 5 * S, ["toxi"]);
       if (c.sigstop) tl.add(`lane-sigstop-${at}`, at - 2 * S, at + len + 20 * S, ["sigstop"]);
     }
@@ -491,6 +488,12 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     // after 246s (455188487 round 3b, B4 1-slow-no)
     const shieldOf = (tr) => (tr.variant === "normal" ? 75 * S : tr.variant === "never-join" ? NEVER_JOIN.until : 110 * S);
     const clearOfRestarts = (t, hold) => !restarts.some((r) => t + hold > r.at - 40 * S && t - 10 * S < r.at + r.len);
+    // B9's `paw start --space beta` starts every registered agent that is down and waits for each boot: a B4 trial whose
+    // boots are sabotaged (slow, never-join, exit1, blocker) must not hold its agent down while one runs. Every plan had
+    // one there (B4's first rounds at 360s/~398s, B9's second start at ~418s), so f195c27 grew B9's 90s promise for
+    // `start` by the sabotaged boots instead (review of PR #171) — the plan keeps them apart, the promise stays 90s.
+    const b9Starts = steps.filter((x) => x.behaviour === "B9" && x.argv?.[0] === "start").map((x) => [x.at - 5 * S, x.at + 90 * S]);
+    const clearOfB9Start = (t, tr) => tr.variant === "normal" || !b9Starts.some(([a, b]) => t - 5 * S < b && t + holdOf(tr) > a);
     const freeAt = Object.fromEntries(pool.map((a) => [a, 0]));
     let rounds = [];
     // tentative until every trial fits: a window that can't hold all of them can't meet B4's liveness pair,
@@ -511,7 +514,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       // round 3 — a harness error)
       const recoveryOf = (tr) => (tr.variant === "normal" || tr.variant === "slow" ? undefined : tr.variant === "never-join" ? [NEVER_JOIN.cleanup - 5 * S, NEVER_JOIN.recovery + 40 * S] : [125 * S, 180 * S]);
       const recoveryClear = (tr) => !recoveryOf(tr) || clearOf(t + recoveryOf(tr)[0], t + recoveryOf(tr)[1], "fault");
-      const fits = (tr) => clearOfRestarts(t, holdOf(tr)) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || (clearOf(t, t + 60 * S, "net") && clearOf(t, t + 60 * S, "b4rec"))) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop")) && recoveryClear(tr);
+      const fits = (tr) => clearOfRestarts(t, holdOf(tr)) && clearOfB9Start(t, tr) && clearOf(t, t + holdOf(tr), "b7") && clearOf(t - 5 * S, t + shieldOf(tr), "fault") && (!tr.fault || (clearOf(t, t + 60 * S, "net") && clearOf(t, t + 60 * S, "b4rec"))) && (tr.fault !== "latency" || clearOf(t - 1 * S, t + 46 * S, "sigstop")) && recoveryClear(tr);
       const k = a ? trials.findIndex((tr, i) => !placed.has(i) && fits(tr)) : -1;
       if (k === -1) {
         t += 10 * S;
@@ -568,10 +571,13 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   } else notRun("B4", "filtered out");
   if (hang) setup.hang = { ...hang, judgedBy: status.B4 === "run" ? "B4" : "B6" };
 
-  // the lane (first fit) takes what B4's protected rounds left: one of every class, then the repeats
+  // the lane (first fit) takes what B4's protected rounds left: one of every class, then the repeats — a class the first
+  // pass couldn't place goes first among them (B2 needs its mailbox-stop: 64 of 304 plans had none in round 3, and B2
+  // then passed with one reply fewer than it promises)
   placeLane(laneFirst);
   placeCut(laneFrom);
-  placeLane(laneRepeats);
+  const unplaced = laneFirst.filter((c) => !lane.some((f) => f.fault === c.fault));
+  placeLane([...unplaced, ...laneRepeats]);
   // B6's temptation (a live seat that stops answering while its operator pokes it) comes from a stub-stop; a window
   // too short for the lane's repeats gets a shorter one of its own (four pokes), first fit clear of restarts, B7 and
   // the toxiproxy API (which a stopped client stalls)
@@ -620,7 +626,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     delete stubs["beta/w1"];
   }
   if (want("B2")) {
-    if (!placed.has("mailbox-kill")) notRun("B2", "the chaos window can't fit a mailbox kill clear of the other faults (e.g. --only B2 --minutes 7)");
+    // B2 promises a reply across a mailbox death AND a freeze: a plan with no mailbox-stop can't keep the second half
+    const b2Missing = ["mailbox-kill", "mailbox-stop"].filter((c) => !placed.has(c));
+    if (b2Missing.length) notRun("B2", `the chaos window can't fit ${b2Missing.join(" and ")} clear of the other faults (e.g. --only B2 --minutes 7)`);
     else status.B2 = "run";
   }
   // B1: Poisson dm stream to the beta stubs; forced dms inside each fault window
@@ -668,9 +676,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   if (status.B2 === "run") {
     for (const f of host.filter((h) => h.fault === "nats-down" && h.behaviour === "B1")) {
       const n = nonce();
-      // --wait-for 35: it may meet the lock held by restarts still waiting out an earlier outage (123 round 3b: "space beta
-      // is busy" at its 20s); 35s still lands it before the outage it is aimed across
-      step({ at: f.at - 40 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta", "--wait-for", "35"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
+      // the default 20s budget: round 3 gave it 35s (0c4e3be) to outwait restarts holding the lifecycle lock after an
+      // earlier outage ("space beta is busy") — a dm to the live s1 no longer takes that lock
+      step({ at: f.at - 40 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
     }
     // a reply sent while the mailbox is SIGSTOPped (8s into the stop): the liveness had no stimulus of its own and rode
     // on whatever dm happened to answer then — none did in a 30s window behind 54-60s dms (round 2's srand)
