@@ -224,7 +224,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   (`$PAW_HOME/bin/linux-arm64/kit`, cross-built from KIT_SRC) runs in the VM, `/paw/kit` ro; ONE provider's ACCESS token
   mirrored ro at `/paw/kit-auth` (`~/.kit/auth.json` symlink; never a refresh token; the launcher refreshes kit's own
   HOST login via the host kit and re-mirrors); `storage: claude` appends in the sandbox claude store; nothing named
-  → refused. The operator's skills mount ro at `/paw/claude/skills/<n>` as for claude (no plugins: they need `--plugin-dir`). A swap of a sandboxed agent refuses BEFORE writing (`assertSwapLaunchable`); manager feature `sandbox-kit`.
+  → refused. A `*.kit.lock` left in the store by a gone VM (pid 2 of ITS namespace — the next kit is pid 2 too and exits 1)
+  is removed by the launcher after the leftover containers. The operator's skills mount ro at `/paw/claude/skills/<n>` as for claude (no plugins: they need `--plugin-dir`). A swap of a sandboxed agent refuses BEFORE writing (`assertSwapLaunchable`); manager feature `sandbox-kit`.
   acp/hermes/codex stay refused. `check:sandbox-kit`, `scripts/e2e-sandbox-kit.ts` (real VM). → [sandbox.md#kit-in-the-vm](docs/notes/sandbox.md#kit-in-the-vm)
 - `src/sandbox.ts` + `bin/paw-sandbox-run.mjs` + `src/commands/sandbox.ts` — persona `sandbox: container`: the claude
   launch runs in an Apple `container` VM (folder rw; own claude store at /paw/claude; node_modules + launch dirs ro;
@@ -237,8 +238,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `--plugin-dir` (hooks/MCP/LSP/channel plugins excluded, logged), never `~/.claude` itself; `sandboxSkills: false|[…]`. No `--strict-mcp-config`
   in the VM (its own user/project MCP load; `--mcp-config` stays cotal-only; `sandboxOwnMcp: false` restores). → [sandbox.md](docs/notes/sandbox.md)
   A wedged guest (out of memory, every `container exec`/`stop`/`delete` hangs) is caught by the launcher's watchdog:
-  the VM process is SIGKILLed (`bin/paw-sandbox-kill.mjs`), the launcher exits 75, and the spawn's `supervise` policy restarts
-  the seat in place, keeping its queued DMs. `check:sandbox-wedge`. → [sandbox.md#a-wedged-vm](docs/notes/sandbox.md#a-wedged-vm)
+  the VM process is SIGKILLed (`bin/paw-sandbox-kill.mjs`), the launcher exits 75 and the seat ends loud; the wake gate revives
+  it (`paw dm`, sleep host, `paw start`). NO spawn op carries cotal's `supervise`: 0.192 refuses it on pty ("cannot prove prior
+  local work ended" — every sandboxed spawn on team2027, 2026-12-04). `check:sandbox-wedge`, `scripts/e2e-sandbox-wake.ts`
+  (real VM, authed broker: spawn/start/sleep/wake). → [sandbox.md#a-wedged-vm](docs/notes/sandbox.md#a-wedged-vm),
+  [sandbox.md#the-supervise-refusal-cotal-0192-2026-12-04](docs/notes/sandbox.md#the-supervise-refusal-cotal-0192-2026-12-04)
   `bin/paw-container-root.mjs`: the apiserver plist's `CONTAINER_INSTALL_ROOT` without `libexec/container/plugins/container-network-vmnet`
   (a `system start` through a symlink — the mini's 30h crash loop) fails loud naming the bad root, the realpath root and the
   `<root>/bin/container system start --install-root <root>` / plutil fix; diagnose only, runs over ssh too; paw's own hints use

@@ -460,13 +460,51 @@ launcher and `container run` on the host were alive. When the operator restarted
 - The launcher's guest watchdog runs `container exec <id> true` every 30s (20s timeout). After the VM has answered once,
   4 failures in a row mean wedged: it logs `WEDGED … out of memory? raise its sandboxMemory`, kills the VM, and exits **75**.
   Knobs for tests: `PAW_SANDBOX_PROBE_MS`, `PAW_SANDBOX_PROBE_TIMEOUT_MS`, `PAW_SANDBOX_PROBE_FAILS`.
-- A sandboxed spawn carries cotal's `supervise` policy (`SANDBOX_SUPERVISE`: 3 restarts per 30 min). When a seat exits on its
-  own, the manager relaunches it in place: same principal, lifecycle and DM durable, so the queued DMs are delivered, and
-  the persona's pin makes it `--resume`. A despawn (`stop`/`sleep`/`restart`) is never restarted. When the budget runs out, the seat is
-  retired loud.
+- The launcher's exit 75 ends the seat, loud: `WEDGED … Killing the VM` in `launcher.log`, the seat's exit in the
+  manager log, the agent down in `paw status`. It comes back through the wake gate like any seat that died: a `paw dm`
+  (or the sleep host's wake, for a sleeper), `paw start`, the boot fleet job. The resume pin makes that `--resume`.
+  Until 2026-12-04 the spawn carried cotal's `supervise` restart policy instead (relaunch in place, queued DMs kept) —
+  see [the supervise refusal](#the-supervise-refusal-cotal-0192-2026-12-04) for why it is gone.
 
 The memory itself is the persona's call: a wedge says so in `launcher.log`. `check:sandbox-wedge` uses a fake
 `container` whose guest wedges on cue.
+
+## The supervise refusal (cotal 0.192, 2026-12-04)
+
+**Incident (team2027, after the cotal 0.192 migration).** Every `sandbox: container` persona the manager had to (re)spawn
+was refused at accept, so no sandboxed agent could start, restart or wake:
+
+    spawn request … for persona "vercel" refused (failed-precondition): supervise is a restart policy this host
+    cannot enforce: runtime "pty" cannot prove prior local work ended
+
+(betterstack too; vercel's sleep wake failed 16×.) fly and neon looked fine only because they were never respawned:
+their VMs had outlived the previous manager (`container ls` still listed them with no launcher behind them).
+
+**Root cause.** paw put cotal's `supervise` restart policy (`SANDBOX_SUPERVISE`, 3 restarts / 30 min) on every
+sandboxed spawn op (src/sandbox.ts `sandboxSpawnFields`, src/addressing.ts `ensureAgentSpawned`). cotal 0.192's
+manager refuses a restart policy at accept unless the seat's runtime declares `supportsWorkClosure` — every handle
+proves, through `waitForWorkExit`, that all of the previous incarnation's local work (detached descendants too) ended
+before a restart (`@cotal-ai/manager` `dist/seat-start.js`; `Runtime.supportsWorkClosure` in `@cotal-ai/core`
+`dist/runtime.d.ts`: "Built-in PTY does not provide descendant containment and must not declare this"). The built-in pty
+runtime never declares it, and the other runtimes are refused earlier ("cannot respawn a name in place"), so no spawn op
+carrying `supervise` can be accepted by any paw manager on 0.192. Host seats never carried it, which is why only
+sandboxed personas broke.
+
+**Fix.** paw asks for no restart policy at all: `sandboxSpawnFields`/`SANDBOX_SUPERVISE` are gone and a sandboxed
+seat is spawned exactly like a host seat. A wedged VM (above) ends the seat and the wake gate brings it back.
+`check:sandbox-wedge` step 6 fails if any src file puts `supervise` on a spawn op again;
+`scripts/e2e-sandbox-wake.ts` (real VM, kit's fake provider, authed broker at the pin) proves the refusal is live for an
+op that still carries it, and that a sandboxed agent spawns, `paw start`s, sleeps and wakes by a roster DM and by
+`paw dm` without it.
+
+**Found on the way: a stale kit lock.** With the refusal gone, the e2e's `paw stop` → `paw start` of a kit seat still
+failed: kit exited 1 at launch. kit's single-writer lock (`<transcript>.kit.lock`, in the agent's store at
+`sandbox/<n>/claude/projects/<slug>/`) records kit's pid, which inside a VM is a low pid of the VM's own namespace
+(`2`). A VM that goes down without kit's clean exit leaves the lock, the next VM's kit is pid 2 again, `kill(2, 0)`
+succeeds (on itself), and kit refuses "transcript is held by kit pid 2". The launcher now removes every `*.kit.lock` in
+the store right after removing the agent's leftover containers (every writer of that store runs in this agent's VM, and
+none is left), one `launcher.log` line each. `check:sandbox-wedge` step 4c. (team2027's `neon` holds such a lock while
+its orphan VM runs; kit itself could also treat its own pid as a stale holder — a kit follow-up.)
 
 ## A wrong install root
 

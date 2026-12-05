@@ -9,10 +9,11 @@
  * VM's host process (`container-runtime-linux … --uuid <id>`) takes it down. Asserted:
  *   1. the VM-process lookup matches the exact `--uuid` token;
  *   2. forceRemoveContainers removes a wedged VM by SIGKILL, bounded, and throws when it can't (never "gone");
- *   3. the launcher's watchdog notices a guest that stopped answering, kills the VM and exits 75 (→ supervise);
+ *   3. the launcher's watchdog notices a guest that stopped answering, kills the VM and exits 75 (the seat ends, loud);
  *   4. a leftover that can't be removed fails the launch loud and fast, not via a missing startup prompt;
+ *   4c. a kit lock a gone VM left in the agent's store is removed before the next VM starts;
  *   5. SIGTERM's detached reaper removes a wedged VM;
- *   6. a sandboxed spawn carries the supervise policy, a host spawn none.
+ *   6. no spawn op carries a restart policy: cotal ≥0.192 refuses `supervise` on a pty runtime (the 2026-12-04 incident).
  * Run: pnpm check:sandbox-wedge
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -21,7 +22,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const kill = await import("../bin/paw-sandbox-kill.mjs");
-const { sandboxSpawnFields, SANDBOX_SUPERVISE, SANDBOX_RUNNER } = await import("../src/sandbox.ts");
+const sandbox = await import("../src/sandbox.ts");
+const { SANDBOX_RUNNER } = sandbox;
 
 let failures = 0;
 const ok = (label: string, cond: boolean, detail = "") => {
@@ -92,8 +94,8 @@ const startVm = (id: string) => {
 const listed = (id: string) => kill.stillListed(fake, [id]).length > 0;
 const tokenFile = join(S, "token");
 writeFileSync(tokenFile, "sk-test\n", { mode: 0o600 });
-const launcher = (id: string, log: string, env: Record<string, string> = {}): ChildProcess =>
-  spawn(process.execPath, [SANDBOX_RUNNER, "--container", fake, "--token-file", tokenFile, "--name", id, "--space", "wsp", "--agent", "wag", "--log", log, "--forward", "off", "--", "run", "--name", id, "img"], {
+const launcher = (id: string, log: string, env: Record<string, string> = {}, runArgs: string[] = []): ChildProcess =>
+  spawn(process.execPath, [SANDBOX_RUNNER, "--container", fake, "--token-file", tokenFile, "--name", id, "--space", "wsp", "--agent", "wag", "--log", log, "--forward", "off", "--", "run", "--name", id, ...runArgs, "img"], {
     stdio: "ignore",
     env: { ...process.env, ...env },
   });
@@ -140,7 +142,7 @@ console.log("3. the launcher's watchdog kills a wedged VM and exits 75");
   wedge();
   const code = await Promise.race([exited(c), new Promise<null>((r) => setTimeout(() => r(null), 30_000))]);
   const text = existsSync(log) ? readFileSync(log, "utf8") : "";
-  ok("the launcher exits 75 (a seat exit the manager's supervise restarts)", code === 75, `code ${code}`);
+  ok("the launcher exits 75 (the seat ends; the wake gate revives it)", code === 75, `code ${code}`);
   ok("it logged the wedge with the memory hint", /WEDGED — 2 probes in a row failed.*out of memory\? raise its sandboxMemory/.test(text));
   ok("the wedged VM is gone (its process SIGKILLed)", !alive(pid) && !listed("w3"));
   unwedge();
@@ -191,6 +193,27 @@ console.log("4b. a wedged leftover with a VM process is killed and the launch go
   await exited(c);
 }
 
+console.log("4c. a kit lock left by a gone VM is removed before the next one starts");
+{
+  // The 2026-12-04 e2e: a VM stopped mid-kit leaves `<transcript>.kit.lock` = "2"; the next VM's kit is pid 2 again,
+  // reads the lock as held by a live process and exits 1 at launch.
+  const store = join(S, "store4c");
+  const proj = join(store, "projects", "-x-agent");
+  mkdirSync(proj, { recursive: true });
+  const lock = join(proj, "pin.jsonl.kit.lock");
+  writeFileSync(lock, "2\n");
+  writeFileSync(join(proj, "pin.jsonl"), "{}\n");
+  const old = startVm("w4c-old");
+  const log = join(S, "l4c.log");
+  const c = launcher("w4c", log, {}, ["-v", `${store}:/paw/claude`]);
+  ok("the leftover goes first", await until(() => !alive(old), 12_000));
+  ok("…then the stale lock is removed and the new VM starts", (await until(() => listed("w4c"), 8000)) && !existsSync(lock));
+  ok("…logged with its pid", /removed the stale kit lock .*pin\.jsonl\.kit\.lock \(pid 2 of a VM that no longer runs\)/.test(readFileSync(log, "utf8")));
+  ok("…and the transcript is untouched", readFileSync(join(proj, "pin.jsonl"), "utf8") === "{}\n");
+  c.kill("SIGTERM");
+  await exited(c);
+}
+
 console.log("5. SIGTERM's detached reaper removes a wedged VM");
 {
   const log = join(S, "l5.log");
@@ -205,16 +228,14 @@ console.log("5. SIGTERM's detached reaper removes a wedged VM");
   unwedge();
 }
 
-console.log("6. the spawn policy");
+console.log("6. no restart policy on any spawn op");
 {
-  const personas = join(S, "personas");
-  mkdirSync(personas);
-  writeFileSync(join(personas, "box.md"), "---\nname: box\nsandbox: container\n---\n");
-  writeFileSync(join(personas, "host.md"), "---\nname: host\n---\n");
-  ok("a sandboxed spawn carries supervise", JSON.stringify(sandboxSpawnFields(join(personas, "box.md"))) === JSON.stringify({ supervise: { ...SANDBOX_SUPERVISE } }));
-  ok("a host spawn carries none", JSON.stringify(sandboxSpawnFields(join(personas, "host.md"))) === "{}");
-  const addressing = readFileSync(join(import.meta.dirname, "..", "src", "addressing.ts"), "utf8");
-  ok("ensureAgentSpawned puts it on the spawn op", /Object\.assign\(args, sandboxSpawnFields\(config\)\)/.test(addressing));
+  // cotal ≥0.192 refuses `supervise` at accept unless the runtime proves the previous incarnation's work ended, which
+  // the built-in pty runtime never does: every sandboxed (re)spawn on team2027 was refused (2026-12-04).
+  ok("src/sandbox.ts exports no spawn fields", !("sandboxSpawnFields" in sandbox) && !("SANDBOX_SUPERVISE" in sandbox));
+  const src = join(import.meta.dirname, "..", "src");
+  const offenders = spawnSync("grep", ["-rnE", "supervise *: *\\{|args\\.supervise|sandboxSpawnFields", src], { encoding: "utf8" }).stdout.trim();
+  ok("no src file puts `supervise` on a spawn op", offenders === "", offenders);
 }
 
 rmSync(S, { recursive: true, force: true });

@@ -53,7 +53,7 @@ import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, r
 import { PERSONA_CWD_KEY, personaLockPath } from "./persona-cwd.ts";
 import { assertNotHeld } from "./persona-cwd-gate.ts";
 import { pawHome } from "./chat-lookup.ts";
-import { assertSandboxable, assertSandboxHostReady, sandboxSpawnFields } from "./sandbox.ts";
+import { assertSandboxable, assertSandboxHostReady } from "./sandbox.ts";
 import { assertSandboxKitReady } from "./sandbox-kit.ts";
 import { defaultTmuxEnv, managerLogPath, readRuntimeMarker } from "./lifecycle.ts";
 import { logOffset, seatDiagnostic, seatExit, seatRetirement } from "./manager-log.ts";
@@ -1354,9 +1354,8 @@ export async function ensureAgentSpawned(
     // Without it a restart whose old presence hadn't expired yet came back as `queue-ea_2` — alive,
     // resumed, and unreachable under its own name (2026-09-16: eight restarts, eight `_2` agents).
     const args: Record<string, unknown> = { name: opts.name, config, cwd, identity: opts.name };
-    // A sandboxed seat is restarted in place when its launcher exits on its own (a wedged VM, killed by the
-    // launcher's watchdog) — docs/notes/sandbox.md#a-wedged-vm.
-    Object.assign(args, sandboxSpawnFields(config));
+    // No restart policy (`supervise`), sandboxed or not: cotal ≥0.192 refuses it on a pty runtime, which cannot prove the
+    // previous incarnation's work ended — docs/notes/sandbox.md#the-supervise-refusal-cotal-0192-2026-12-04.
     const kit = agentType === KIT_AGENT;
     const hermes = agentType === HERMES_AGENT;
     const acp = agentType === ACP_AGENT;

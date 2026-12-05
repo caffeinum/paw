@@ -609,20 +609,6 @@ export function mountSandboxSkills(claudeDir: string, stateDir: string, select: 
 }
 
 /**
- * The manager's restart policy for a sandboxed seat (cotal spawn `supervise`): a seat whose process exits on
- * its own is relaunched IN PLACE — same principal, lifecycle and DM durable, so DMs queued while it was down
- * are delivered — at most `restarts` times per `windowMs`, then retired loud. The launcher exits on purpose
- * when its VM is wedged (bin/paw-sandbox-run.mjs watchdog); without this the seat would just be gone.
- * A despawn (`paw stop`/`sleep`/`restart`) is never restarted (cotal: terminalizing).
- */
-export const SANDBOX_SUPERVISE = { restarts: 3, windowMs: 30 * 60_000 } as const;
-
-/** The spawn-op fields a persona's sandbox adds (`supervise` for a sandboxed one, nothing for a host seat). */
-export function sandboxSpawnFields(configPath: string): { supervise?: { restarts: number; windowMs: number } } {
-  return readSandbox(configPath) ? { supervise: { ...SANDBOX_SUPERVISE } } : {};
-}
-
-/**
  * After a stop: wait (bounded) for the agent's VM to be gone — the launcher's detached `container stop` takes a
  * second or two after the seat's SIGTERM — then force-delete whatever remains, so `paw stop` returning means no
  * container is left. Returns the ids it had to force-delete.
