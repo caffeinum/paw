@@ -159,6 +159,13 @@ try {
     throws(() => lc.ensureMailbox(SPACE), /from another PAW_HOME/, "…and on a legacy beacon of the default ~/.paw (no PAW_HOME in its env)");
     await kill(legacyDefault);
   }
+  // Every mailbox start runs under the lifecycle lock: restartMailbox (smart restart, `paw restart --mailbox`) did
+  // not, and two concurrent smart restarts left two beta mailboxes running for 4 min (chaos B2 5-two-mailboxes).
+  {
+    const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "lifecycle.ts"), "utf8");
+    const body = src.slice(src.indexOf("export async function restartMailbox("), src.indexOf("export async function restartKeepingManager("));
+    assert(/^export async function restartMailbox\([^)]*\): Promise<number\[\]> \{[\s\S]*?return withLock\(space, async \(\) => \{[\s\S]*?await stopMailbox\(space\);[\s\S]*?ensureMailbox\(space\);/.test(body), "restartMailbox stops and starts the beacon inside withLock");
+  }
 } finally {
   await Promise.all(kids.map(kill));
   rmSync(base, { recursive: true, force: true });

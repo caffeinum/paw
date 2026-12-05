@@ -1827,12 +1827,16 @@ async function stopMailbox(space: string): Promise<void> {
  * Returns the pids it stopped.
  */
 export async function restartMailbox(space: string): Promise<number[]> {
-  adoptRunningMailbox(space); // throws on a foreign-home beacon BEFORE anything is signalled
-  const was = mailboxProcs(space);
-  await stopMailbox(space);
-  if (mailboxProcs(space).length) throw new Error(`paw: the "${space}" mailbox (pid ${mailboxProcs(space).join(", ")}) survived SIGKILL — not starting a second one`);
-  ensureMailbox(space);
-  return was;
+  // Under the lifecycle lock, like every other mailbox start: two concurrent smart restarts each stopped the
+  // beacon and each started one, and two beta mailboxes ran side by side for 4 min (chaos B2 `5-two-mailboxes`).
+  return withLock(space, async () => {
+    adoptRunningMailbox(space); // throws on a foreign-home beacon BEFORE anything is signalled
+    const was = mailboxProcs(space);
+    await stopMailbox(space);
+    if (mailboxProcs(space).length) throw new Error(`paw: the "${space}" mailbox (pid ${mailboxProcs(space).join(", ")}) survived SIGKILL — not starting a second one`);
+    ensureMailbox(space);
+    return was;
+  });
 }
 
 /**
