@@ -114,7 +114,7 @@ async function gateDm(ensureFn: (deadline: number) => Promise<unknown>, args: st
     );
   // The roster decides, with no lock: a never-seen name is refused now, a live agent needs no ensure() at all (the send
   // runs it only to wake one), everything else ensures here as before (src/dm.ts dmGate).
-  await (await import("../src/dm.ts")).dmGate(args, space, server, deadline, ensureNow);
+  await (await import("../src/dm.ts")).dmGate(args, space, server, deadline, waitMs, ensureNow);
 }
 const { serverFlagFor } = await import("../src/server-flag.ts");
 

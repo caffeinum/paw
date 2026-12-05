@@ -2234,6 +2234,12 @@ export function ensureMailbox(space: string, running?: MailboxScan): void {
   }
 }
 
+/** Is this space's broker paw's to start — the default local mesh (no remote record, no PAW_SERVER)? Everywhere else a
+ *  down broker is waited out, never booted. */
+export function pawStartsMesh(space: string): boolean {
+  return !isRemoteSpace(space) && !customServer();
+}
+
 /**
  * The "you" beacon WITHOUT queuing on the lifecycle lock — for a verb that skipped ensure() (`paw dm` to a live agent,
  * src/dm.ts dmGate): running → nothing to do; else started under the lock if it is free this instant. A holder is mid

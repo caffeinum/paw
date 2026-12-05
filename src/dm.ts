@@ -47,7 +47,7 @@ import { readLedger } from "./peer-ledger.ts";
 import { withManagerControl } from "./control.ts";
 import { attachedPlaceholders, composeMessage, peelWords, stageAttachment } from "./images.ts";
 import { elsewhereFiles, runsElsewhere } from "./hosted.ts";
-import { ensureMailboxIfFree, resolveSpace } from "./lifecycle.ts";
+import { ensureMailboxIfFree, pawStartsMesh, resolveSpace } from "./lifecycle.ts";
 import { humanPeer } from "./names.ts";
 import { ROSTER_FRESH_MS } from "./roster.ts";
 import { seatPids } from "./seat-witness.ts";
@@ -120,12 +120,8 @@ export function bareDmName(argv: string[]): string | undefined {
   }
 }
 
-/** How long the unknown-name roster read may take before it gives up without a verdict (within dm's deadline). A
- *  working link answers in well under a second; the read is ~5 round trips (connect, INFO, the presence watch, its
- *  snapshot), so through a link jittering to 2.5s it needs ~12.5s — at 4s, then 12s, it gave up and the dm queued
- *  behind the lifecycle lock instead (round 2's two validation rounds, s123). Within the default 20s budget this
- *  still leaves the gate its mesh wait and its "mesh unreachable". */
-export const UNKNOWN_READ_MS = 16_000;
+/** The pause between two roster reads of the dm gate (a read a reset cut, a broker briefly down). */
+const READ_RETRY_MS = 500;
 
 /** How long a send waits for a seat that runs here but is off the mesh to rejoin before it wakes it: the broker guard's
  *  longest redial wait (src/broker-guard.ts, 60s) — a seat redialling after an outage is back within it. */
@@ -137,9 +133,11 @@ function once(fn: () => Promise<void>): () => Promise<void> {
   return () => (p ??= fn());
 }
 
-/** The space's presence roster, read with NO lock and no manager within `ms`: undefined when it can't be read in time
- *  (a down or slow mesh — no verdict). */
-async function readRoster(space: string, server: string, ms: number): Promise<Presence[] | undefined> {
+/** A "you" sender endpoint, started, with the space's presence roster read — with NO lock and no manager — within `ms`;
+ *  undefined (and the endpoint stopped) when it can't be read in time (a down or slow mesh: no verdict). The dm gate
+ *  hands a read that answered to the send ({@link takeDeferred}), so a dm to a live agent connects and snapshots once:
+ *  each of those is ~8 round trips (scripts/measure-dm-link.ts). */
+async function readRoster(space: string, server: string, ms: number): Promise<{ ep: CotalEndpoint; roster: Presence[] } | undefined> {
   if (ms <= 0) return undefined;
   const auth = await humanEndpointAuth(space, "operator");
   const card = auth.creds ? { name: humanPeer(space), kind: "endpoint" as const } : { name: humanPeer(space), kind: "endpoint" as const, id: stableHumanId(space) };
@@ -152,12 +150,15 @@ async function readRoster(space: string, server: string, ms: number): Promise<Pr
     return (await ep.waitForPresenceSnapshot(ms)) === "snapshot" ? ep.getRoster() : undefined;
   })();
   read.catch(() => {}); // a rejection after the timer won must not become an unhandled one
+  let roster: Presence[] | undefined;
   try {
-    return await Promise.race([read, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)))]).catch(() => undefined);
+    roster = await Promise.race([read, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), ms)))]).catch(() => undefined);
   } finally {
     clearTimeout(timer);
-    void ep.stop().catch(() => {});
   }
+  if (roster) return { ep, roster };
+  void ep.stop().catch(() => {});
+  return undefined;
 }
 
 /** The bare name's live record on a roster: a live status with a heartbeat inside the roster's freshness window. A record
@@ -177,14 +178,15 @@ function seatRunsHere(space: string, name: string): number[] {
   }
 }
 
-/** The gate's ensure() (the lifecycle lock + mesh + manager) when {@link dmGate} skipped it: the dm runs it only if it
- *  must wake its agent. bin/paw.ts and this module run in one process. */
-let deferredEnsure: (() => Promise<void>) | undefined;
-/** Take the ensure() the gate deferred (once). */
-export function takeDeferredEnsure(): (() => Promise<void>) | undefined {
-  const fn = deferredEnsure;
-  deferredEnsure = undefined;
-  return fn;
+/** What {@link dmGate} hands the send when it skipped ensure(): the ensure() (the lifecycle lock + mesh + manager) the
+ *  dm runs only if it must wake its agent, and the started endpoint whose roster it read. bin/paw.ts and this module run
+ *  in one process. */
+let deferred: { ensure: () => Promise<void>; ep: CotalEndpoint } | undefined;
+/** Take what the gate deferred (once). */
+export function takeDeferred(): { ensure: () => Promise<void>; ep: CotalEndpoint } | undefined {
+  const d = deferred;
+  deferred = undefined;
+  return d;
 }
 
 /**
@@ -201,16 +203,30 @@ export function takeDeferredEnsure(): (() => Promise<void>) | undefined {
  *    the "you" beacon every ensure() keeps up is started now only if the lock is free (a holder's ensure() starts it);
  *  - anything else (a registered agent that is down, a roster that can't be read in time) → `ensureNow()`.
  */
-export async function dmGate(argv: string[], space: string, server: string, deadline: number, ensureNow: () => Promise<void>): Promise<void> {
+export async function dmGate(argv: string[], space: string, server: string, deadline: number, budgetMs: number, ensureNow: () => Promise<void>): Promise<void> {
   const name = bareDmName(argv);
   if (!name) return ensureNow();
-  const roster = await readRoster(space, server, Math.min(UNKNOWN_READ_MS, Math.max(0, deadline - Date.now())));
-  if (!roster) return ensureNow(); // the gate's mesh wait owns a mesh that can't be read
+  // A read a link reset cut, or a broker briefly down, is read again within the budget — still with no lock: falling
+  // back to ensure() at the first cut put the dm back in the lock queue it skips. A mesh that is paw's to start (the
+  // default local one) goes to ensure() at once — it boots it; any other that never reads is said here, as the mesh.
+  let read: { ep: CotalEndpoint; roster: Presence[] } | undefined;
+  for (;;) {
+    read = await readRoster(space, server, Math.max(0, deadline - Date.now()));
+    if (read || pawStartsMesh(space) || Date.now() + READ_RETRY_MS >= deadline) break;
+    await sleep(READ_RETRY_MS);
+  }
+  if (!read) {
+    if (pawStartsMesh(space)) return ensureNow();
+    throw new Error(waitExpiredMessage({ name, space, server, budgetMs, meshUp: false }));
+  }
+  const { ep, roster } = read;
   const want = name.toLowerCase();
   const known = folderForName(space, name) !== undefined || seenInLedger(readLedger(space), name, Date.now()) || roster.some((p) => p.card.name.toLowerCase() === want);
+  const fast = known && (liveRecordOf(roster, name, Date.now()) !== undefined || (folderForName(space, name) !== undefined && seatRunsHere(space, name).length > 0));
+  if (!fast) void ep.stop().catch(() => {});
   if (!known) throw new Error(`${unknownAgentMessage(name)}\npaw: the DM to "${name}" was NOT sent`);
-  if (!liveRecordOf(roster, name, Date.now()) && !(folderForName(space, name) && seatRunsHere(space, name).length)) return ensureNow();
-  deferredEnsure = ensureNow;
+  if (!fast) return ensureNow();
+  deferred = { ensure: ensureNow, ep };
   await ensureMailboxIfFree(space);
 }
 
@@ -529,6 +545,8 @@ export async function sendAsYou(opts: {
   /** ensure() the mesh + manager (the lifecycle lock), run only when the send needs it: before a spawn or a wake, and once
    *  if the mesh won't connect (it may be paw's to start). Absent: the caller ensured already, or never needs to. */
   ensure?: () => Promise<void>;
+  /** A started "you" endpoint whose roster is read (the dm gate's): the send rides it and stops it. */
+  ep?: CotalEndpoint;
 }): Promise<{ name: string; from: string }> {
   const { space, server, target, text, model, name: nameFlag, restartLive, byName = false, sender } = opts;
   const ensure = opts.ensure ? once(opts.ensure) : undefined;
@@ -544,10 +562,10 @@ export async function sendAsYou(opts: {
   const card = creds
     ? { name: peerName, kind: "endpoint" as const }
     : { name: peerName, kind: "endpoint" as const, id: sender ? stableSenderId(space, sender) : stableHumanId(space) };
-  const ep = new CotalEndpoint({ space, servers: server, ...humanAuth, card, registerPresence: false, consume: false, watchPresence: true });
+  const ep = opts.ep ?? new CotalEndpoint({ space, servers: server, ...humanAuth, card, registerPresence: false, consume: false, watchPresence: true });
   ep.on("error", (e: Error) => console.error(c.red("! " + e.message)));
   try {
-    await startWithin(ep, budget, ensure);
+    if (!opts.ep) await startWithin(ep, budget, ensure);
     // A link that drops under the wake's first manager call (its ps, before anything was spawned) is the budget's to wait
     // out: a --wait-for 25 dm inside B1's reset-bursts gave up at 7.8s on `manager isn't answering (read ECONNRESET)`
     // (chaos 1010885373 round 3 final, B1 4-budget).
@@ -643,8 +661,8 @@ async function dm(argv: string[]): Promise<void> {
 
   // Send AS the stable "you" so the reply is addressed to your durable inbox — through the SHARED
   // sender, so the web composer and this command cannot drift apart.
-  const deferred = takeDeferredEnsure();
-  const { name } = await sendAsYou({ space, server, target, text, model, name: nameFlag, restartLive: cliRestartConsent(restart), waitMs, ...(deferred ? { ensure: deferred } : {}) });
+  const gate = takeDeferred();
+  const { name } = await sendAsYou({ space, server, target, text, model, name: nameFlag, restartLive: cliRestartConsent(restart), waitMs, ...(gate ? { ensure: gate.ensure, ep: gate.ep } : {}) });
   console.log(`${c.cyan("→ " + name)}${c.dim(":")} ${text}`);
   console.log(c.dim("sent → read replies with `paw inbox`"));
 }

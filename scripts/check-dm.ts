@@ -56,7 +56,7 @@ assert(beatVerdict(undefined, 1000) === "gone", "dropped from the roster → gon
   assert(bareDmName([".", "hi", "--name", "extra"]) === undefined && bareDmName(["x", "hi", "--name", "extra"]) === undefined, "--name addresses an extra instance at a folder");
   assert(bareDmName(["scripts", "hi"]) === undefined, "a word that names a folder here is that folder's agent");
   const gate = (await import("node:fs")).readFileSync(new URL("../bin/paw.ts", import.meta.url), "utf8");
-  assert(/const ensureNow = \(\): Promise<void> =>\s*retryUntil\(\(\) => ensureFn\(deadline\)[\s\S]{0,1200}\.dmGate\(args, space, server, deadline, ensureNow\)/.test(gate), "bin/paw.ts hands ensure() to the roster gate instead of running it first (src/dm.ts dmGate)");
+  assert(/const ensureNow = \(\): Promise<void> =>\s*retryUntil\(\(\) => ensureFn\(deadline\)[\s\S]{0,1200}\.dmGate\(args, space, server, deadline, waitMs, ensureNow\)/.test(gate), "bin/paw.ts hands ensure() to the roster gate instead of running it first (src/dm.ts dmGate)");
 }
 
 // ── a dm to a live agent needs no lifecycle lock (chaos round 3: "space beta is busy" behind a redialling manager) ───
@@ -69,7 +69,10 @@ assert(beatVerdict(undefined, 1000) === "gone", "dropped from the roster → gon
   assert(liveRecordOf([rec("s1", "idle", 20_000)], "s1", at) === undefined, "a live status whose beat is older than the roster's freshness window is not");
   assert(REJOIN_WAIT_MS === 60_000, "a seat that runs but is off the mesh is waited for up to the broker guard's redial cap (60s), named");
   const src = (await import("node:fs")).readFileSync(new URL("../src/dm.ts", import.meta.url), "utf8");
-  assert(/if \(!liveRecordOf\(roster, name, Date\.now\(\)\) && !\(folderForName\(space, name\) && seatRunsHere\(space, name\)\.length\)\) return ensureNow\(\);\s*deferredEnsure = ensureNow;\s*await ensureMailboxIfFree\(space\);/.test(src), "dmGate: a live record or a seat running here defers ensure(); the beacon is started only if the lock is free");
+  assert(/const fast = known && \(liveRecordOf\(roster, name, Date\.now\(\)\) !== undefined \|\| \(folderForName\(space, name\) !== undefined && seatRunsHere\(space, name\)\.length > 0\)\);[\s\S]{0,300}if \(!fast\) return ensureNow\(\);\s*deferred = \{ ensure: ensureNow, ep \};\s*await ensureMailboxIfFree\(space\);/.test(src), "dmGate: a live record or a seat running here defers ensure() and hands its read endpoint to the send; the beacon is started only if the lock is free");
+  assert(/read = await readRoster\(space, server, Math\.max\(0, deadline - Date\.now\(\)\)\);\s*if \(read \|\| pawStartsMesh\(space\) \|\| Date\.now\(\) \+ READ_RETRY_MS >= deadline\) break;/.test(src), "dmGate: a cut read is read again within the budget, no lock (a local mesh paw starts goes to ensure())");
+  assert(/if \(!read\) \{\s*if \(pawStartsMesh\(space\)\) return ensureNow\(\);\s*throw new Error\(waitExpiredMessage\(\{ name, space, server, budgetMs, meshUp: false \}\)\);/.test(src), "dmGate: a mesh paw doesn't start that never reads is said as the mesh — never a lock queue at the deadline (\"busy\")");
+  assert(/const ep = opts\.ep \?\? new CotalEndpoint\(/.test(src) && /if \(!opts\.ep\) await startWithin\(ep, budget, ensure\);/.test(src), "sendAsYou rides the gate's started endpoint (one connect + snapshot per dm, ~8 round trips saved)");
   assert(/const pids = restartLive === undefined \? seatRunsHere\(space, target\) : \[\];[\s\S]{0,700}waitForPeerId\(ep, target, ms\);[\s\S]{0,200}await ensure\?\.\(\);\s*const r = await withManagerControl/.test(src), "resolveByName: a seat running here is waited for (no lock, no manager) before the deferred ensure() and the wake");
   assert(/await ensure\?\.\(\);\s*const r = await withManagerControl\(space, server, \(ctl\) => ensureAgentSpawned\(ctl, \{ space, name, cwd: folder/.test(src), "a folder target still ensures before its spawn");
   const cron = (await import("node:fs")).readFileSync(new URL("../src/commands/cron.ts", import.meta.url), "utf8");
