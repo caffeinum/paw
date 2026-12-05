@@ -50,8 +50,10 @@ export function b7(ix) {
     if (!acked.length || acked[0].t > healed + BOUND) v.push({ rule: "2-agent-silent", msg: `${n} did not answer an observer probe within 6 min of the link coming back`, refs: [ref(drop)] });
   }
   // (2c) a reply sent after the heal reaches `paw inbox`, within the bound
+  // only a read of the reply's own space can show it (an alpha read once stood in for beta's: a "missing" reply)
   const healDm = ix.clis.find((c) => c.healReply && c.end !== null);
-  const healReads = ix.clis.filter((c) => c.argv[0] === "inbox" && c.argv.includes("--json") && c.exit === 0 && c.start <= healed + BOUND && healDm && c.start > healDm.end);
+  const spaceOf = (c) => c.argv[c.argv.indexOf("--space") + 1];
+  const healReads = ix.clis.filter((c) => c.argv[0] === "inbox" && c.argv.includes("--json") && c.exit === 0 && c.start <= healed + BOUND && healDm && c.start > healDm.end && c.argv.includes("--space") && spaceOf(c) === healDm.target[0]);
   const healReply = healDm && ix.send.find((s) => s.to === "you" && s.ok && s.nonce === healDm.nonce);
   let healReplyRead = false;
   if (healDm && healDm.exit === 0 && healReply) {
