@@ -181,7 +181,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     // and its aftermath: B6's 840s burst runs its restarts inside the outage, they wait it out and hold beta's lifecycle
     // lock until ~1030s (round 3: 1028s), while every client redials at the broker guard's 60s cap — a B1 class placed
     // there met "space beta is busy" on every dm and no dm could deliver (123/4242, round 3)
-    tl.add("b10-aftermath", 905 * S, 1035 * S, ["net"]);
+    tl.add("b10-aftermath", 905 * S, 1035 * S, ["settle"]);
     // two ticks at the same moment, and one SIGKILLed mid-run
     step({ at: 960 * S, kind: "keeper-burst", behaviour: "B10" });
     step({ at: 1020 * S, kind: "keeper-kill", afterMs: 3 * S, behaviour: "B10" });
@@ -335,14 +335,21 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
         { fault: "reset-bursts", everyMs: 15 * S, durationMs: 60 * S },
         { fault: "toxic", toxic: { type: "timeout", attributes: { timeout: 0 } }, durationMs: 20 * S },
       ];
+      // each fault slides to the first clear slot inside the session (fixed offsets left every session faultless once
+      // B10's aftermath went "net": round 3b, B3 vacuous on 4242); a fault with no slot is left out
       let ft = c.at + 30 * S;
-      for (const f of R.shuffle(faults)) {
-        if (tl.clear(ft, ft + f.durationMs, "net") && tl.clear(ft - 2 * S, ft + f.durationMs + 5 * S, "sigstop")) {
-          hostFault({ at: ft, ...f, behaviour: "B3" });
-          tl.add(`chatfault-${ft}`, ft, ft + f.durationMs, ["fault"]);
-          tl.add(`chatfault-toxi-${ft}`, ft - 2 * S, ft + f.durationMs + 5 * S, ["toxi"]);
-        }
-        ft += f.durationMs + 20 * S;
+      const order = R.shuffle(faults);
+      if (full) order.sort((x, y) => x.durationMs - y.durationMs); // the one it gets is the shortest
+      for (const f of order) {
+        const clearAt = (x) => tl.clear(x, x + f.durationMs, "net") && tl.clear(x - 2 * S, x + f.durationMs + 5 * S, "sigstop");
+        let at = ft;
+        while (at + f.durationMs <= c.at + len - 30 * S && !clearAt(at)) at += 5 * S;
+        if (at + f.durationMs > c.at + len - 30 * S) continue;
+        hostFault({ at, ...f, behaviour: "B3" });
+        tl.add(`chatfault-${at}`, at, at + f.durationMs, ["fault"]);
+        tl.add(`chatfault-toxi-${at}`, at - 2 * S, at + f.durationMs + 5 * S, ["toxi"]);
+        ft = at + f.durationMs + 20 * S;
+        if (full) break; // one per session in a full run: B4's long trials and B1's lane need the rest of the window
       }
     });
   } else notRun("B3", "filtered out");
@@ -383,7 +390,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       // ran inside the proxy-disable before, "space beta is busy", and B2 was vacuous)
       // nor over a B4 failing variant's cleanup stop + recovery dm (4242 round 3b: a proxy-disable at 1115s failed
       // never-join's cleanup stop, the recovery waited out its budget behind the lock, and s3 stayed down)
-      const recClear = () => !c.net || tl.clear(at - 5 * S, at + len + 30 * S, "b4rec");
+      const recClear = () => !c.net || (tl.clear(at - 5 * S, at + len + 30 * S, "b4rec") && tl.clear(at, at + len, "settle"));
       const leadClear = () => c.fault !== "nats-down" || (tl.clear(at - 45 * S, at, "net") && tl.clear(at - 45 * S, at, "lane"));
       while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && leadClear() && recClear() && clearOfBursts(c, at, len))) at += 5 * S;
       if (at + len >= chaosTo) continue;
