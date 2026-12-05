@@ -405,6 +405,10 @@ async function resolveByName(
       console.error(errDim(`paw: "${target}" runs (pid ${pids.join(", ")}) but isn't on the mesh — waiting up to ${Math.round(ms / 1000)}s for it to rejoin (a seat redials on the broker guard's backoff, up to ${Math.round(REJOIN_WAIT_MS / 1000)}s)…`));
       const back = await waitForPeerId(ep, target, ms);
       if (back) return { id: back, name: target };
+      // the budget went on the wait: a wake (the lock, the manager) has no time left — said as what happened, never as
+      // the lock queue that would answer at the deadline ("busy", chaos round 4's first run)
+      if (left(budget) <= 0)
+        throw new NotJoinedError(`paw: "${target}" runs (pid ${pids.join(", ")}) but didn't rejoin the mesh within ${Math.round(ms / 1000)}s — the DM was NOT sent (a seat redials on the broker guard's backoff, up to ${Math.round(REJOIN_WAIT_MS / 1000)}s)`, target);
     }
     await ensure?.();
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive }));
