@@ -66,6 +66,9 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   agent "s3" (timeout)` (B1/B4 `no-reason`); it is now `couldn't start agent "s3" — space beta's manager didn't
   answer the spawn request in time …` + `the DM to "s3" was NOT sent`. Overrun past
   the budget: the stage in flight (≤ a 2s dial or one manager probe) + one publish ack (≤5s).
+  A wake whose first manager call (its ps) meets a dropped or timed-out link is re-run within the budget
+  (`isManagerLinkDrop`; 2026-12-05, chaos round 3 B1 `4-budget`: a `--wait-for 25` dm inside B1's reset-bursts gave
+  up at 7.8s on `manager isn't answering (read ECONNRESET)`); nothing was spawned yet, so the re-run is safe.
   `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
   a live pid, manager SIGSTOPped: each dm ends at its budget).
 - **A never-seen name answers at once** (2026-12-05, chaos round 2 B1 `4-unknown-slow`, every seed): the gate queued

@@ -360,6 +360,13 @@ export function unresolvedMessage(e: Error, target: string): string {
   return /\b(?:not sent|nothing was sent)\b/i.test(e.message) ? e.message : `${e.message}\npaw: the DM to "${target}" was NOT sent`;
 }
 
+/** The wake's first manager call (ps) failed on a dropped or timed-out link — nothing was spawned yet, so the resolve
+ *  can run again. Matched on paw's own wording plus the endpoint classifier; "no manager answered" (none on the mesh)
+ *  stays the gate's to judge. Pure; exported for check:dm-deadline. */
+export function isManagerLinkDrop(e: Error): boolean {
+  return /^paw: manager isn't answering \(/.test(e.message) && classifyEndpointError(e) === "transient";
+}
+
 /** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */
 export function notJoinedMessage(e: NotJoinedError, space: string, text: string): string {
   return `${e.message}\npaw: retry once it's live: paw dm ${e.agent}#${space} ${shellQuote(text)}`;
@@ -456,7 +463,15 @@ export async function sendAsYou(opts: {
   ep.on("error", (e: Error) => console.error(c.red("! " + e.message)));
   try {
     await startWithin(ep, budget);
-    const tgt = await resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget).catch((e: unknown) => {
+    // A link that drops under the wake's first manager call (its ps, before anything was spawned) is the budget's to wait
+    // out: a --wait-for 25 dm inside B1's reset-bursts gave up at 7.8s on `manager isn't answering (read ECONNRESET)`
+    // (chaos 1010885373 round 3 final, B1 4-budget).
+    const tgt = await retryUntil(() => resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget), {
+      deadline: budget.deadline,
+      retryable: isManagerLinkDrop,
+      onWait: () => console.error(errDim(`paw: ${space}'s manager link dropped before the wake — retrying within the dm's ${Math.round(budget.ms / 1000)}s…`)),
+      expired: (e) => e,
+    }).catch((e: unknown) => {
       if (e instanceof SeatAliveError) throw new Error(notSentMessage(e, text));
       if (e instanceof NotJoinedError) throw new Error(notJoinedMessage(e, space, text), { cause: e });
       if (!(e instanceof Error)) throw e;

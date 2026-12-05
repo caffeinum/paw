@@ -166,6 +166,14 @@ try {
   ok("R2 a reused seat that never shows up waits its liveMs, then says the DM was NOT sent", r2.ms >= 250 && /did not come up on the mesh within .* the DM was NOT sent/.test(r2.error?.message ?? "") && refusalReason(r2.error?.message ?? "", "evals"), `${secs(r2.ms)}: ${r2.error?.message}`);
   const spawnTimeout = unresolvedMessage(new Error(`paw: couldn't start agent "s3" — space ${space}'s manager didn't answer the spawn request in time`), "s3");
   ok("R3 a failure resolving the target says the DM was NOT sent, in the refusal vocabulary", /the DM to "s3" was NOT sent$/.test(spawnTimeout) && refusalReason(spawnTimeout, "s3"), spawnTimeout);
+  const { isManagerLinkDrop } = await import("../src/dm.ts");
+  ok(
+    "R4 a wake whose first ps met a dropped link is retried within the budget; no manager on the mesh, a spawn timeout and others are not",
+    isManagerLinkDrop(new Error("paw: manager isn't answering (read ECONNRESET)")) &&
+      isManagerLinkDrop(new Error("paw: manager isn't answering (timeout)")) &&
+      !isManagerLinkDrop(new Error("paw: manager isn't answering (no manager answered)")) &&
+      !isManagerLinkDrop(new Error(`paw: couldn't start agent "s3" — space ${space}'s manager didn't answer the spawn request in time`)),
+  );
   const said = "paw: nothing was sent to \"s3\" — x";
   ok("R3 …once: a line that already says so is left as is", unresolvedMessage(new Error(said), "s3") === said);
 
