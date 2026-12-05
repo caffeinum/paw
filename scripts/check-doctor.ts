@@ -1026,10 +1026,11 @@ console.log("safety guard");
 // cotald supervise and restartManager once no older daemon reads them, and read by readCwd — a full restart
 // is the point (docs/notes/cotal-dependency.md#persona-pawcwd).
 // Step 3: src/remote-mesh.ts gains the record's `flyApp` (doctor's broker.creds reads it); the cotal 0.192 bump restarts
-// every manager anyway.
+// every manager anyway. The sandbox plugin cache fix (2026-12-04): bin/paw-sandbox-run.mjs re-checks the VM's cotal plugin
+// cache before `container run` — the manager runs the launcher, so the fix reaches a seat only after a restart.
 const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
   bead: "beads-mz792",
-  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts", "src/cotal-plugin.ts", "src/plugin-launch.ts"],
+  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts", "src/cotal-plugin.ts", "src/plugin-launch.ts", "bin/paw-sandbox-run.mjs"],
   decls: [],
 };
 console.log("restart-free (A1)");

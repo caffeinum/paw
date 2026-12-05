@@ -13,7 +13,7 @@
  * `extraKnownMarketplaces["cotal-mesh"].source = {git, url, ref: <sha>}` in claude's user settings and re-clones
  * at the commit; it enables nothing and adds no hook. The plugin is enabled PER LAUNCH only (src/launch-settings.ts).
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ClaudeDirs, claudeDirs } from "./claude-dirs.ts";
@@ -146,7 +146,7 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
   if (pluginVersion !== version)
     problems.push(`the cotal plugin in ${pluginDir} is ${JSON.stringify(pluginVersion ?? "missing")}, paw's connector is ${version} — the seat and the launcher refuse each other across releases. ${pinFix}`);
 
-  const cacheRoot = join(plugins, "cache", COTAL_MARKETPLACE, "cotal");
+  const cacheRoot = dirname(pluginCacheDir(dirs.config, version));
   // claude writes a user-scope install record itself the first time a launch's --settings enables the plugin (seen
   // 2026-12-03, claude 2.1.336): harmless, nothing is enabled by it. One naming another copy than this release's is not.
   const installedFile = join(plugins, "installed_plugins.json");
@@ -184,30 +184,88 @@ function runtimeStates(cacheDir: string, pluginDir: string): Array<[string, Runt
   });
 }
 
+/** claude's cached copy of cotal `version` under the claude config dir `config` (what `${CLAUDE_PLUGIN_ROOT}` names). */
+export function pluginCacheDir(config: string, version: string): string {
+  return join(config, "plugins", "cache", COTAL_MARKETPLACE, "cotal", version);
+}
+
+/** Every regular file under `dir`, relative to it. */
+function filesUnder(dir: string, rel = ""): string[] {
+  return readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+    const r = join(rel, e.name);
+    return e.isDirectory() ? filesUnder(dir, r) : e.isFile() ? [r] : [];
+  });
+}
+
 /**
- * Make claude's cached copy of the plugin (`<config>/plugins/cache/cotal-mesh/cotal/<ver>`, what
- * `${CLAUDE_PLUGIN_ROOT}` names) run paw's patched runtime: created from the pinned clone when claude has none yet,
- * and every file still the clone's, or another paw release's patched one, replaced (atomically) with paw's connector's. Throws on a file that is neither,
- * and unless every runtime file is paw's afterwards. Called right before each claude launch; claude re-copying the
- * cache from the clone is undone at the next one. Returns the files it wrote.
+ * Everything that keeps a cached copy from serving the seat; [] = claude can start the plugin's server from it:
+ * every file of the pinned clone's plugin is there (the runtime bundles as paw's patched ones, the rest as the clone
+ * has them), so the manifest, `.mcp.json` (which names `dist/seat.cjs`) and the hooks are all claude would read.
+ */
+export function pluginCacheProblems(cacheDir: string, state: PluginState): string[] {
+  if (!existsSync(cacheDir)) return [`${cacheDir} does not exist`];
+  const runtime = new Set(PLUGIN_RUNTIME);
+  const problems: string[] = [];
+  const missing = filesUnder(state.pluginDir).filter((f) => !runtime.has(f) && (!existsSync(join(cacheDir, f)) || statSync(join(cacheDir, f)).size !== statSync(join(state.pluginDir, f)).size));
+  if (missing.length) problems.push(`${cacheDir} lacks the pinned clone's ${missing.slice(0, 6).join(", ")}${missing.length > 6 ? ` (+${missing.length - 6} more)` : ""}`);
+  const off = runtimeStates(cacheDir, state.pluginDir).filter(([, st]) => st !== "patched");
+  if (off.length) problems.push(`${cacheDir} runs ${off.map(([f, st]) => `${f} (${st})`).join(", ")}, not paw's patched runtime`);
+  return problems;
+}
+
+/**
+ * Make claude's cached copy of the plugin ({@link pluginCacheDir}) complete and running paw's patched runtime. A copy
+ * missing any of the pinned clone's files (none yet, or one left half-deleted — the 2026-12-04 VM caches holding only
+ * LICENSE) is rebuilt whole in a staging dir beside it and swapped in by rename, so claude never meets a half-written
+ * one; a complete copy only has each runtime bundle still the clone's, or another paw release's patched one, replaced (atomically) with paw's connector's.
+ * Throws on a bundle that is neither, and unless the copy is complete and patched afterwards. Called right before each
+ * claude launch; claude re-copying the cache from the clone is undone at the next one. Returns the paths it wrote.
  */
 export function preparePluginCache(config: string, state: PluginState): string[] {
-  const cacheDir = join(config, "plugins", "cache", COTAL_MARKETPLACE, "cotal", state.version);
-  if (!existsSync(cacheDir)) cpSync(state.pluginDir, cacheDir, { recursive: true });
+  const cacheDir = pluginCacheDir(config, state.version);
   const connector = connectorRoot();
   const written: string[] = [];
-  for (const [f, st] of runtimeStates(cacheDir, state.pluginDir)) {
-    if (st === "patched") continue;
-    if (st === "foreign") throw new Error(`paw: ${join(cacheDir, f)} is neither the pinned cotal ${state.version} clone's nor paw's patched copy — remove ${cacheDir}; the next launch writes it again`);
-    const target = join(cacheDir, f);
-    const tmp = `${target}.paw-${process.pid}.tmp`;
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(tmp, readFileSync(join(connector, f)), { mode: 0o644 });
-    renameSync(tmp, target);
-    written.push(target);
+  const incomplete = !existsSync(cacheDir) || pluginCacheProblems(cacheDir, state).some((p) => p.includes(" lacks "));
+  if (incomplete) {
+    const staging = `${cacheDir}.paw-${process.pid}.staging`;
+    rmSync(staging, { recursive: true, force: true });
+    cpSync(state.pluginDir, staging, { recursive: true });
+    for (const f of PLUGIN_RUNTIME) {
+      mkdirSync(dirname(join(staging, f)), { recursive: true });
+      writeFileSync(join(staging, f), readFileSync(join(connector, f)), { mode: 0o644 });
+    }
+    const old = `${cacheDir}.paw-${process.pid}.old`;
+    if (existsSync(cacheDir)) renameSync(cacheDir, old);
+    try {
+      renameSync(staging, cacheDir);
+    } catch (e) {
+      // Another launch swapped its own complete copy in between: keep that one (checked below), drop ours.
+      rmSync(staging, { recursive: true, force: true });
+      if (!existsSync(cacheDir)) {
+        rmSync(old, { recursive: true, force: true });
+        throw new Error(`paw: could not put claude's cotal plugin cache in place at ${cacheDir}: ${(e as Error).message}`);
+      }
+    }
+    rmSync(old, { recursive: true, force: true });
+    written.push(cacheDir);
+  } else {
+    for (const [f, st] of runtimeStates(cacheDir, state.pluginDir)) {
+      if (st === "patched") continue;
+      if (st === "foreign") throw new Error(`paw: ${join(cacheDir, f)} is neither the pinned cotal ${state.version} clone's nor paw's patched copy — remove ${cacheDir}; the next launch writes it again`);
+      const target = join(cacheDir, f);
+      const tmp = `${target}.paw-${process.pid}.tmp`;
+      try {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(tmp, readFileSync(join(connector, f)), { mode: 0o644 });
+        renameSync(tmp, target);
+      } catch (e) {
+        throw new Error(`paw: could not write paw's patched ${f} into claude's cotal plugin cache ${cacheDir} (did something remove it meanwhile?): ${(e as Error).message}`);
+      }
+      written.push(target);
+    }
   }
-  const off = runtimeStates(cacheDir, state.pluginDir).filter(([, st]) => st !== "patched");
-  if (off.length) throw new Error(`paw: claude's cotal plugin cache ${cacheDir} still runs unpatched ${off.map(([f]) => f).join(", ")} after paw wrote its copy`);
+  const problems = pluginCacheProblems(cacheDir, state);
+  if (problems.length) throw new Error(`paw: claude's cotal plugin cache can't serve the seat after paw wrote it — claude would start no mesh seat:\n  - ${problems.join("\n  - ")}`);
   return written;
 }
 

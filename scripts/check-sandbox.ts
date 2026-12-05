@@ -483,6 +483,62 @@ console.log("the launcher (bin/paw-sandbox-run.mjs) against a fake container");
   assert(bad.status === 2 && /can't read the Claude OAuth token file/.test(bad.stderr), "an unreadable token file fails the launch loud");
 }
 
+console.log("the VM's cotal plugin: a complete patched cache + claude's install record, or no launch (2026-12-04)");
+{
+  const { assertCotalPlugin, pluginCacheDir } = await import("../src/cotal-plugin.ts");
+  const { claudeDirs } = await import("../src/claude-dirs.ts");
+  const plugin = assertCotalPlugin(claudeDirs());
+  const claudeDir = sandboxClaudeDir(configPath);
+  const cache = pluginCacheDir(claudeDir, plugin.version);
+  const patched = (f: string) => readFileSync(join(cache, f)).equals(readFileSync(new URL(`../node_modules/@cotal-ai/connector-claude-code/${f}`, import.meta.url)));
+  const installed = () => JSON.parse(readFileSync(join(claudeDir, "plugins", "installed_plugins.json"), "utf8")).plugins["cotal@cotal-mesh"];
+  const rec = installed();
+  assert(
+    Array.isArray(rec) && rec.length === 1 && rec[0].scope === "user" && rec[0].installPath === `/paw/claude/plugins/cache/cotal-mesh/cotal/${plugin.version}` && rec[0].version === plugin.version && rec[0].gitCommitSha === plugin.sha,
+    "the launch records cotal@cotal-mesh as installed at its VM cache path (claude 2.1.304 skips an unrecorded plugin: plugin-cache-miss)",
+  );
+  assert(existsSync(join(cache, ".mcp.json")) && existsSync(join(cache, "hooks", "hooks.json")) && existsSync(join(cache, ".claude-plugin", "plugin.json")) && patched("dist/seat.cjs") && patched("dist/mcp.cjs"), "…and its cache is the whole plugin, runtime patched");
+  assert(spec.args.includes("--plugin-cache") && spec.args[spec.args.indexOf("--plugin-cache") + 1] === cache, "the launcher is told the cache to re-check right before `container run`");
+
+  const relaunch = () => pawConnector.buildLaunch({ space: SPACE, name: "smoke", configPath, workspaceRoot: root, servers: "tls://192.168.64.1:4222", creds: agentCreds });
+  // Another plugin claude recorded itself survives; a stale cotal entry is replaced.
+  const file = join(claudeDir, "plugins", "installed_plugins.json");
+  const o = JSON.parse(readFileSync(file, "utf8"));
+  o.plugins["other@mk"] = [{ scope: "user", installPath: "/paw/claude/plugins/cache/mk/other/1" }];
+  o.plugins["cotal@cotal-mesh"] = [{ scope: "user", installPath: "/elsewhere" }];
+  writeFileSync(file, JSON.stringify(o));
+  relaunch();
+  const after = JSON.parse(readFileSync(file, "utf8")).plugins;
+  assert(after["other@mk"]?.[0]?.installPath === "/paw/claude/plugins/cache/mk/other/1" && after["cotal@cotal-mesh"][0].installPath === rec[0].installPath, "a stale cotal record is rewritten, other plugins' records kept");
+
+  // The live VMs' cache held only LICENSE: a half-gone copy is rebuilt whole, never patched around.
+  for (const e of readdirSync(cache)) if (e !== "LICENSE") rmSync(join(cache, e), { recursive: true, force: true });
+  writeFileSync(join(cache, "LICENSE"), "x");
+  relaunch();
+  assert(existsSync(join(cache, ".mcp.json")) && existsSync(join(cache, ".claude-plugin", "plugin.json")) && patched("dist/seat.cjs") && !existsSync(`${cache}.paw-${process.pid}.staging`) && !existsSync(`${cache}.paw-${process.pid}.old`), "a cache holding only LICENSE is rebuilt whole (staged + swapped in, nothing left beside it)");
+
+  // A runtime bundle that is neither the clone's nor paw's: refused, and the launch with it.
+  writeFileSync(join(cache, "dist", "seat.cjs"), "// someone else's seat");
+  assert(throwsLike(relaunch, /neither the pinned cotal .* clone's nor paw's patched copy/), "a foreign dist/seat.cjs refuses the launch");
+  rmSync(cache, { recursive: true });
+  relaunch();
+  assert(patched("dist/seat.cjs"), "with that cache removed, the next launch writes it again");
+
+  // A record paw can't parse as claude's v2 file: refused, never overwritten blind.
+  writeFileSync(file, JSON.stringify({ version: 1, plugins: [] }));
+  assert(throwsLike(relaunch, /not claude's installed_plugins.json v2/), "an installed_plugins.json that is not claude's v2 shape refuses the launch");
+  rmSync(file);
+  relaunch();
+  assert(installed()?.[0]?.installPath === rec[0].installPath, "…and with none at all, the launch writes it");
+
+  // The last gate: the launcher itself refuses a cache that lost its seat between the build and `container run`.
+  const bare = join(home, "bare-cache");
+  mkdirSync(join(bare, "dist"), { recursive: true });
+  writeFileSync(join(bare, "LICENSE"), "x");
+  const lacking = spawnSync(process.execPath, [sbx.SANDBOX_RUNNER, "--container", fake, "--token-file", tokenFile, "--plugin-cache", bare, "--name", "n", "--space", "s", "--agent", "a", "--log", join(home, "pc.log"), "--", "run"], { encoding: "utf8" });
+  assert(lacking.status === 2 && /cotal plugin cache .* lacks .*dist\/seat\.cjs.*would start no mesh seat/.test(lacking.stderr) && /FAILED: .*dist\/seat\.cjs/.test(readFileSync(join(home, "pc.log"), "utf8")), "the launcher refuses `container run` when the cache lacks dist/seat.cjs (FAILED line, exit 2)");
+}
+
 console.log("paw stop's reap");
 {
   const row = { configuration: { id: "paw-sbxremote-smoke-zzz111", labels: { "paw.space": SPACE, "paw.agent": "smoke" } }, status: { state: "running" } };
