@@ -176,7 +176,9 @@ declaration — `marketplace update` then answers "not found", `add` refuses a s
 HEAD must be it, its `claude-plugin/cotal` plugin.json version must equal the connector's, a cached copy of that
 version must hold either the clone's or paw's patched runtime (anything else is refused; the launch writes paw's
 — `preparePluginCache`: copies the plugin from the clone when claude has no cache yet, replaces each runtime file
-still the clone's with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal`
+still the clone's — or another paw release's patched one (it carries paw's `/* paw patch:` marker; the cache is shared and
+keeps the last launch's bytes, so every release whose patches/ hunks changed finds the previous one there, which read as
+foreign refused every launch and the release pre-flight, `check:plugin-cache`) — with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal`
 MCP entry; an install record (`installed_plugins.json`) is optional, but one must name this version's cache dir.
 `paw plugin pin` (src/commands/plugin.ts) is THE fix for every pin problem, the operator's one user-scope step: it writes the
 pinned declaration (`$CLAUDE_CONFIG_DIR` honoured, paw's settings lock, other keys kept), then `claude plugin marketplace add
@@ -314,6 +316,19 @@ What it does, per process:
 - **per-server fresh-connect backoff** counts only failures that mean the server is unreachable (nats.js
   `ConnectionError` — refused, reset, TLS — and `TimeoutError`); an auth/permission refusal is that credential's and
   never slows the process's other connects.
+- **teardown** (2026-12-04, the chaos suite's exit 13): nats-core 3.4.0's `close()` never rejects the PINGs still
+  pending (only the next dial's `resetOutbound` does), and `drain()` flushes once more after closing. A drain or
+  flush on a link that is down and then gives up (`maxReconnectAttempts` spent — paw's control rails allow one
+  redial) waited forever on a promise nothing held the loop for: the CLI exited 13, "unsettled top-level await",
+  with no paw line. The guard wraps `ProtocolHandler.close` to reject every pong it leaves with nats.js's own
+  `ClosedConnectionError`, and `flush` on a closed protocol rejects at once. The hook therefore passes
+  `ClosedConnectionError` beside `TimeoutError` (all four connector patches); an install without it throws.
+  paw's own teardowns (src/control.ts rails, src/human-inbox.ts) use cotal's `drainAndClose` (≤1s, ref'd timer).
+  Upstream nats.js still has the bug: `check:nats-teardown` asserts the unguarded case still exits 13.
+- **deadline** (2026-12-04, chaos B1 `4-budget`): a one-shot verb with a budget (`paw dm --wait-for`; bin/paw.ts
+  `gateDm` → `setBrokerDeadline`, a process-global `Symbol.for("paw.brokerDeadline")`) owns its waits: a fresh
+  connect's backoff never runs past it, and each dial's timeout is clamped to the time left (never below
+  `DEADLINE_DIAL_FLOOR_MS` = 2s, restored after the dial). Daemons never set it. `check:dm-deadline` G1/G2.
 - Loud: `paw broker guard: ✕ … budget spent …` once per trip and `✓ … clears` after; `⚠ … holding this connection's
   broker requests` once per hold and `✓ … answers again` / `reconnected` after — in manager.log, the mailbox log, the
   CLI's stderr, the seat's MCP log.

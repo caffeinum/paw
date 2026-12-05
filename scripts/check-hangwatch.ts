@@ -1,6 +1,7 @@
 /**
- * The keeper's hang watch (src/hang-state.ts + src/hangwatch.ts): the streak rules (10 calm misses over
- * ≥10 min, a starved host's misses don't count but 2h at any load does, an unreachable broker says
+ * The keeper's hang watch (src/hang-state.ts + src/hangwatch.ts): the streak rules (≥10 min of silence with
+ * at least 3 calm misses, judged on time — a slow keeper's few ticks still report; a starved host's misses
+ * don't count but 2h at any load does, an unreachable broker says
  * nothing, any answer or another pid ends it), one report per streak and one line when it ends, the probe's
  * hard cap against a fake manager that never answers / answers late / answers after the cap, a fake broker
  * on a real socket, the sweep over a temp PAW_HOME, the problems row, doctor's and ensure()'s readers.
@@ -64,13 +65,26 @@ console.log("streak rules");
   assert(first.cur?.misses === 1 && first.cur.calmMisses === 1 && first.cur.since === T0 && first.events.map((x) => x.e.kind).join() === "started", "first miss: a streak starts, said once in the log", first);
   assert(H.hangSay(first.events[0]!.e, T0).notify === undefined, "a streak's start is a log line, never a notification");
 
-  // 1/min, calm: the 10th miss is at +9m (span < 10m) — the report waits for +10m, the 11th.
+  // 1/min, calm: the report waits for the span — +10m, the 11th probe, never earlier.
   const run = drive(undefined, minutes(T0, 21));
   const alerts = run.events.filter((x) => x.e.kind === "alert");
-  assert(alerts.length === 1 && alerts[0]!.at === T0 + 10 * MIN, "10 calm misses over ≥10m → reported exactly once, at +10m", alerts.map((a) => (a.at - T0) / MIN));
+  assert(alerts.length === 1 && alerts[0]!.at === T0 + 10 * MIN, "calm misses over ≥10m → reported exactly once, at +10m", alerts.map((a) => (a.at - T0) / MIN));
   assert(run.cur?.alertedAt === T0 + 10 * MIN && run.cur.misses === 21, "the record keeps counting after the report and remembers it", run.cur);
   const early = drive(undefined, minutes(T0, 10).map((t, i) => ({ ...t, at: T0 + i * 1000 })));
   assert(early.cur?.calmMisses === 10 && !early.events.some((x) => x.e.kind === "alert"), "10 misses in 10s (a fast loop) are not 10 minutes — no report");
+
+  // Time, not ticks (chaos B8): a hang that also slows the keeper — each tick pays the hung manager's timeouts,
+  // then a lock queue, then a 3-minute gap with no tick at all — still reports once the span is 10 minutes.
+  const slow = drive(undefined, [0, 80, 160, 240, 420, 500, 580, 660, 740].map((s) => ({ at: T0 + s * 1000 })));
+  const sa = slow.events.filter((x) => x.e.kind === "alert");
+  assert(sa.length === 1 && sa[0]!.at === T0 + 660_000 && slow.cur?.misses === 9, "a slow keeper (80s ticks, a 3-min gap): ONE report at the first probe past 10 min, the 8th", sa.map((a) => (a.at - T0) / 1000));
+  const sparse = drive(undefined, [{ at: T0 }, { at: T0 + 4 * MIN }, { at: T0 + 7 * MIN }, { at: T0 + 10 * MIN }, { at: T0 + 13 * MIN }]);
+  const spa = sparse.events.filter((x) => x.e.kind === "alert");
+  assert(spa.length === 1 && spa[0]!.at === T0 + 10 * MIN, "3+ calm misses spanning 10 min with 3-minute keeper gaps → one report", spa.map((a) => (a.at - T0) / MIN));
+  const two = drive(undefined, [{ at: T0 }, { at: T0 + 30 * MIN }]);
+  assert(!two.events.some((x) => x.e.kind === "alert") && two.cur?.calmMisses === 2, "two misses half an hour apart are under the probe floor — no report");
+  const third = drive(two.cur, [{ at: T0 + 31 * MIN }]);
+  assert(third.events.filter((x) => x.e.kind === "alert").length === 1, "the third calm miss of a ≥10-min streak reports it");
 
   // A starved host (load1 ≥ 2×cores): misses don't count toward the ten…
   const starvedRun = drive(undefined, minutes(T0, 119, { load: hot }));
@@ -79,10 +93,13 @@ console.log("streak rules");
   const twoH = drive(starvedRun.cur, [{ at: T0 + 120 * MIN, load: hot }]);
   const a2 = twoH.events.find((x) => x.e.kind === "alert");
   assert(!!a2 && /Host load is 30\/10 — a restart won't fix starvation/.test(H.hangSay(a2.e, T0 + 120 * MIN).log), "2h of misses at ANY load is reported, naming the load", a2 && H.hangSay(a2.e, T0 + 120 * MIN).log);
-  // Interleaved: starved misses neither count nor end the streak.
+  // Interleaved: starved misses neither count nor end the streak, and never raise the report — the first CALM
+  // probe past 10 min does.
   const mixed = drive(undefined, [...minutes(T0, 5), ...minutes(T0 + 5 * MIN, 10, { load: hot }), ...minutes(T0 + 15 * MIN, 5)]);
   const ma = mixed.events.filter((x) => x.e.kind === "alert");
-  assert(ma.length === 1 && ma[0]!.at === T0 + 19 * MIN && mixed.cur?.misses === 20 && mixed.cur.calmMisses === 10, "starved misses in the middle neither count nor end the streak", ma.map((a) => (a.at - T0) / MIN));
+  assert(ma.length === 1 && ma[0]!.at === T0 + 15 * MIN && mixed.cur?.misses === 20 && mixed.cur.calmMisses === 10, "starved misses in the middle neither count, end the streak nor raise the report", ma.map((a) => (a.at - T0) / MIN));
+  const hotOnly = drive(undefined, [...minutes(T0, 3), ...minutes(T0 + 3 * MIN, 30, { load: hot })]);
+  assert(!hotOnly.events.some((x) => x.e.kind === "alert") && hotOnly.cur?.calmMisses === 3, "3 calm misses then 30 min of starved ones: no report while the host stays starved");
 
   // An unreachable broker says nothing about the manager.
   const unr: ProbeVerdict = { kind: "unreachable", why: "no route" };
@@ -119,7 +136,14 @@ console.log("streak rules");
     say.log,
   );
   assert(say.notify?.title === "paw: team2027's manager isn't answering" && /paw restart --full --space team2027$/.test(say.notify.body) && /Nothing was restarted/.test(say.notify.body), "the notification names the command too", say.notify);
-  assert(H.sustained({ since: T0, misses: 10, calmMisses: 10 }, T0 + 10 * MIN) && !H.sustained({ since: T0, misses: 10, calmMisses: 9 }, T0 + 10 * MIN), "sustained: the 10 / 10m boundary");
+  assert(
+    H.sustained({ since: T0, misses: 3, calmMisses: 3 }, T0 + 10 * MIN, true) &&
+      !H.sustained({ since: T0, misses: 3, calmMisses: 2 }, T0 + 10 * MIN, true) &&
+      !H.sustained({ since: T0, misses: 30, calmMisses: 30 }, T0 + 10 * MIN - 1, true) &&
+      !H.sustained({ since: T0, misses: 3, calmMisses: 3 }, T0 + 10 * MIN, false),
+    "sustained: the 3 calm / 10m boundary, raised only by a calm probe",
+  );
+  assert(H.sustained({ since: T0, misses: 10, calmMisses: 0 }, T0 + 120 * MIN, false) && !H.sustained({ since: T0, misses: 9, calmMisses: 0 }, T0 + 120 * MIN, false), "sustained: the starved bound, 10 misses over 2h at any load");
   assert(H.liveHang(run.cur, run.cur!.lastProbe + H.HANG_STALE_MS) === run.cur && H.liveHang(run.cur, run.cur!.lastProbe + H.HANG_STALE_MS + 1) === undefined && H.liveHang(first.cur, T0) === undefined, "liveHang: only a REPORTED record the keeper still keeps");
   assert(H.spanText(11 * 86_400_000) === "11d" && H.spanText(3 * 3_600_000) === "3h" && H.spanText(45_000) === "45s", "spanText says days past 48h");
 }
@@ -236,6 +260,9 @@ console.log("sweep");
   assert(res.find((x) => x.space === "c")?.error === "paw: a bad server" && logs.some((l) => l === "paw keeper: hang watch of c failed: a bad server"), "a failing space is its own log line; the others still ran", logs);
   assert(logs.some((l) => l === "paw keeper: not watching a's manager pid 999 — can't tell which PAW_HOME"), "a manager whose home can't be told is said, never watched");
   assert(H.readHangState("a")?.misses === 1 && logs.some((l) => /a's manager \(pid 111\) didn't answer/.test(l)), "a: the first miss is recorded and logged");
+  const sil = W.silentSpaces(res);
+  assert(sil.size === 1 && sil.get("a") === "no answer", "silentSpaces: only the space whose manager was silent (not gone, not failed) — the tick's other-space sweeps skip it", [...sil]);
+  assert(W.silentSpaces([{ space: "u", verdict: { kind: "unreachable", why: "no route" }, events: [] }, { space: "k", verdict: { kind: "answered", ms: 3 }, events: [] }, { space: "s", events: [], skipped: true }]).size === 0, "silentSpaces: an unreachable broker, an answer or a skipped sweep is never silent");
   const n0 = notes.length;
   for (let i = 1; i <= 15; i++) {
     clock = T0 + i * MIN;
@@ -329,6 +356,24 @@ console.log("delivery: retried until it lands, never repeated");
   );
   const rec = H.readHangState("d");
   assert(rec?.told?.desktop?.tries === 16 && rec.told.desktop.at === T0 + 25 * MIN && rec.told.mesh?.tries === 4, "the record keeps the tries and when each landed", rec?.told);
+
+  // A try whose publish may have landed (B8: both humans got the report, then the tell failed its cap) is retried
+  // under the SAME message id per human, so the broker stores one report.
+  H.clearHangState("d");
+  const idsSeen: string[][] = [];
+  let capFails = 1;
+  const capTell = async (_s: string, _server: string, _text: string, ids: Record<string, string>) => {
+    ids["local.HUMAN1"] ??= `id-${idsSeen.length}`;
+    idsSeen.push(Object.values(ids));
+    if (capFails-- > 0) throw new Error("no answer from the mesh in 20s");
+    return ["you"];
+  };
+  for (let i = 0; i <= 12; i++) {
+    clock = T0 + i * MIN;
+    await run({ tell: capTell });
+  }
+  assert(idsSeen.length === 2 && idsSeen[0].join() === "id-0" && idsSeen[1].join() === "id-0", "a mesh report retried after a failed try reuses its message id", idsSeen);
+  assert(H.readHangState("d")?.told?.mesh?.at !== undefined && H.readHangState("d")?.told?.mesh?.ids === undefined, "the ids go once it lands", H.readHangState("d")?.told);
 
   // A mesh that never takes it: given up after TELL_TRIES, said once; a non-silent verdict doesn't spend a try.
   H.clearHangState("d");

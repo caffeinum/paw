@@ -27,7 +27,8 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   `github:owner/repo[#branch]`, a URL, a host) in every usage/error line — `github:` worked but only `rm`
   listed it. A slow first boot is waited out inside `ensureAgentSpawned` (first-spawn budget 180s while its
   pid lives, control-rail.md) and the DM goes out once it joins (same drafted msg id → `msgID` dedup);
-  listed-but-starting still queues to its durable inbox. When the gate throws `SeatAliveError` (pid alive,
+  a listed-but-starting seat is waited for (`STARTING_JOIN_MS`, 120s more) and sent to once live, else NOT
+  sent — an open-mesh seat has no DM inbox until it connects ([addressing.md](addressing.md)). When the gate throws `SeatAliveError` (pid alive,
   but the manager dropped the seat / it never joined), `sendAsYou` rethrows with `notSentMessage`: "<name>
   is alive (pid N) — the DM was NOT sent. Retry once it's reachable: paw dm <name>#<space> '<text>'"
   (`shellQuote`d). `check:dm`.
@@ -46,6 +47,27 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   failed (`mesh unreachable — <server> …` vs `"<name>" stayed offline — the mesh is up …`). The publish
   retry re-sends ONE drafted message (`draftDm` + `publishDraft`, JetStream `msgID` dedup), so a retried
   publish whose ack was lost is stored once. paw chat's send path (its own outbox) is untouched.
+- **One deadline owns the verb** (2026-12-04, chaos B1 `4-budget`: `--wait-for 25` gave up after 86-89s — every
+  wait had its own constant). `gateDm` computes `dmDeadline(waitMs)` once and hands it to: the gate's retries;
+  `ensure({ deadline })` — the lifecycle lock queue (else 480s) ends with a `DeadlineError` naming the holder
+  (dm adds `; nothing was sent`), a running manager's readiness wait is the time left (else 20s; at least one
+  probe), then its own "isn't answering"; the broker guard (`setBrokerDeadline`, process-wide: this process IS
+  the verb) — no fresh-connect backoff past it, no dial timeout past it but a 2s floor (`DEADLINE_DIAL_FLOOR_MS`);
+  then the send's presence wait and publish. The publish loop under a budget runs one try always and more only
+  while time is left (the 6-try floor stays for budgetless `sendToPeerId`); with no ack it says what paw knows:
+  `the DM to "<n>" is not confirmed … It may still arrive` when a try may have landed (`mayHaveLanded`: an ack
+  timeout / dropped link), `nothing was sent` when none can have (never issued, broker guard refused it, no
+  stream). Booting paw's own daemons (a local mesh, hub, a FRESH manager) is work, not a wait, and keeps its
+  caps; `readyId`'s wait for a seat that isn't on the mesh yet runs to the budget, never below its 20s (fresh) / 8s
+  (reused) floors (`budgetWaits`; 2026-12-05, chaos B1 `4-budget`: `--wait-for 25` gave up at the 8s floor), and
+  ends `"<n>" did not come up on the mesh within Ns — the DM was NOT sent`; `ensureAgentSpawned` and the starting
+  seat's 120s join wait are B4's, not bounded. Any failure resolving the target (wake, spawn, unknown name) is a DM
+  NOT sent and says so once (`unresolvedMessage`): a spawn the manager didn't answer read only `failed to start
+  agent "s3" (timeout)` (B1/B4 `no-reason`); it is now `couldn't start agent "s3" — space beta's manager didn't
+  answer the spawn request in time …` + `the DM to "s3" was NOT sent`. Overrun past
+  the budget: the stage in flight (≤ a 2s dial or one manager probe) + one publish ack (≤5s).
+  `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
+  a live pid, manager SIGSTOPped: each dm ends at its budget).
   `pnpm check:dm` (pure), `scripts/e2e-dm-wait.ts` (own nats-server: down→up delivered once, stays down →
   loud after budget, unknown → immediate, broker restart mid-send → delivered once, broker gone → names the mesh).
 

@@ -145,8 +145,8 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   row found at `starting…` (`absent`) whose process runs and whose transcript was written within
   `BUSY_GUARD_MS` (`seatBooting` — a `--resume` boot appends before it registers) is left alone the same
   way (no restart); one that wrote nothing still restarts after `STARTING_GRACE_MS` (the 13-hour bound).
-  Callers: `paw dm` sends to the allocated principal (durable inbox), chat/start/global say "still
-  starting", the sleep host keeps the stand-in + backlog and re-asks the gate next tick (no failure counted).
+  Callers: `paw dm` waits for its presence and sends to that id, never the allocated principal (see
+  "a starting seat has no inbox yet" below), chat/start/global say "still starting", the sleep host keeps the stand-in + backlog and re-asks the gate next tick (no failure counted).
 - **`presencePlaneSuspect`.** The `global` loop: launchd's 60s `paw global` tick restarted it 562× (log:
   `status=running mesh=offline`, transcript 183–187s old — just past the busy guard, because each restart's
   own `--resume` boot refreshed the mtime). Every time global went offline, 14–28 other agents went
@@ -166,13 +166,14 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   every AUTOMATIC restart of a running-but-not-live row (offline, or `absent` past the grace) is recorded
   in `$PAW_HOME/spaces/<s>/restarts/<name>.json` (`{restarts:[ms…], stuck?:ms}`). `restartVerdict` (pure):
   first restart immediate; the next waits 5m·2^(n-1) (5/10/20/40m) — a wake inside the backoff returns
-  `{starting:true, id}` (the DM goes to the durable inbox) and says so on stderr; after `RESTART_CAP` (4)
+  `{starting:true, id}` (a sender waits for its presence first) and says so on stderr; after `RESTART_CAP` (4)
   restarts within `RESTART_WINDOW_MS` (2h) and the last one's backoff, the seat is marked **stuck** (sticky):
-  no more automatic restarts, but NO message is dropped (operator decision) — the gate returns
+  no more automatic restarts, and NO message is dropped silently — the gate returns
   `{starting:true, stuck:"⚠ <name> is stuck — restarted N× … needs a human", id}` and logs the evidence
   (ps row, transcript age, `startupWatch` cause — a tmux prompt it's parked on) to stderr. `stuckWarning`
-  is what callers print: dm (`readyId`) and chat queue to the durable inbox and say "message queued in its
-  inbox, it will read it once fixed: paw open/log/restart <name>" (no id → throws, never a silent drop);
+  is what callers print: dm (`readyId`) sends only if the seat joins within `LIVE_AGENT_MS`, else exits 1
+  with the warning + "the DM was NOT sent" + the retry command; chat keeps the line (2026-12-04 — it used to
+  queue to the allocated principal, which an open-mesh seat that never connected has no inbox for);
   `paw global` prints the warning (exit 0); the sleep host keeps stand-in + backlog and logs it; `paw start`
   (nothing to queue) lists the stuck seats and exits non-zero. `paw status` notes `⚠ stuck … needs a human`. The record is deleted when the gate sees the seat live (reuse, or a spawn
   that reached the mesh) or on an operator `restartAgent`. Exited rows (process gone) are not budgeted.
@@ -218,7 +219,7 @@ the full bound — that one is the broker, not paw.
   despawn, `ensureAgentSpawned` asks `opts.restartLive` (`RestartConsent`): `"allow"` restarts; a function
   is asked ONE line — `2027-intern looks stuck (off the mesh, silent 3h22m). restart it? [y/N] ` — and
   restarts only on y; absent = refuse. A refusal returns the stuck-shaped outcome (`{starting, stuck, id}`):
-  nothing stopped, the message goes to its durable inbox, and the headline names the command —
+  nothing stopped, a dm says NOT sent unless the seat joins (readyId), and the headline names the command —
   `⚠ 2027-intern looks stuck (…) — NOT restarted without your go: \`paw restart 2027-intern#team2027\``.
   No restart is recorded in the backoff history. A dead/exited process or an absent agent respawns as before.
 - Who passes what: `cliRestartConsent(flag)` = `--restart` ⇒ allow, else stdin+stderr on a tty ⇒ ask,
@@ -744,3 +745,25 @@ tracepaper#paw` then said "add --space team2027", which would have split the ide
   their own walks), relocate's own yield, status cross-space rows, relocate's legacy folders.json writes,
   mesh-side pin reconciliation with the other machine's copy (out of scope).
 - `check:namespace` (fixture replica of the incident; persona bytes unchanged on every refusal).
+
+## a starting seat has no inbox yet: send only to a seat seen live (2026-12-04)
+
+- **The false claim.** Every `starting`/`stuck` outcome said "messages wait in its durable inbox", and
+  `readyId` published to the allocated principal after 8s. On an OPEN mesh (paw's default) no DM durable
+  exists for a seat until it connects: cotal's manager pre-creates one only under auth (`seat-start.js`
+  `else if (this.auth)` → `provisionAgent`); an open seat creates its own on connect (`ensureDmDurable`),
+  and a NEW lifecycle uid captures the DM stream's `last_seq` and delivers from frontier+1. So the DM stored
+  before the seat joined was acked (`paw dm` exit 0) and never delivered — chaos B4 round 0 `slow`,
+  `1-exit0-lost`.
+- **Now.** `readyId` (src/dm.ts) sends only to a seat seen LIVE on the roster — presence is the proof, since
+  cotal binds a seat's consumers before it publishes presence. `starting`: waits `STARTING_JOIN_MS` (the
+  rest of the fresh-session window, `FIRST_SPAWN_READY_MS - SPAWN_READY_MS` = 120s), saying so on stderr;
+  `stuck` (cap or refused restart): `LIVE_AGENT_MS`. Not live → `NotJoinedError`; `sendAsYou` rethrows it
+  with `notJoinedMessage` — "… the DM was NOT sent … retry once it's live: paw dm <name>#<space> '<text>'".
+  The id sent to is the live presence id, never the allocated one. chat does the same: its startup waits the
+  same window and otherwise marks the target unreachable (lines kept, sent once it joins); `@name` no longer
+  queues a stuck seat's line to its principal. `stuckWarning` lost its `queued` flag (nothing queues now).
+- **Cost.** Under PAW_AUTH the pre-created durable made queue-while-starting safe; that path now waits too.
+  The upstream fix is cotal pre-creating the open-mode DM durable at spawn; then the principal is an address
+  at once. Worst case for B4's never-join seat: ~60s lock + 15s grace + 120s ≈ 195s, under `WAKE_NO_MS` 240s.
+  Test: `check:wake-gate` (fix 1b: never joins → NOT sent; joins → the live id; stuck + refused restart).

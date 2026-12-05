@@ -402,7 +402,11 @@ function parseItems(block) {
     const m = /^\[(DM from (.+?)|@(.+?) from (.+?)|#(\S+?)(?: @you)? (.+?))\] (.*)$/.exec(raw);
     if (m) {
       const kind = m[2] !== undefined ? "dm" : m[3] !== undefined ? "anycast" : "channel";
-      const from = (m[2] ?? m[4] ?? m[6]).replace(/\/.*$/, "");
+      // cotal ≥0.192 marks a self-asserted sender label: `[DM from cron (unverified name)]` (connector fmtFrom) —
+      // the marker is cotal's, not the peer's name.
+      const label = m[2] ?? m[4] ?? m[6];
+      const unverified = / \(unverified (?:name|role)\)$/.exec(label);
+      const from = (unverified ? label.slice(0, unverified.index) : label).replace(/\/.*$/, "");
       let body = m[7];
       const meta = /^\[sender_id=("[^"]*")(?: message_id=("[^"]*"))?[^\]]*\] /.exec(body);
       let fromId = null;
@@ -416,7 +420,7 @@ function parseItems(block) {
       if (historical) body = body.slice("(history) ".length);
       const re = /^\(redelivered, delivery (\d+): [^)]*\) /.exec(body);
       if (re) body = body.slice(re[0].length);
-      items.push({ kind, from, fromId, msgId, channel: m[5] ?? null, historical, redelivery: re ? Number(re[1]) : null, repeat: repeatBlock, text: body });
+      items.push({ kind, from, fromVerified: !unverified, fromId, msgId, channel: m[5] ?? null, historical, redelivery: re ? Number(re[1]) : null, repeat: repeatBlock, text: body });
     } else if (raw.startsWith("  ") && items.length) items.at(-1).text += `\n${raw.slice(2)}`;
   }
   return items;
@@ -471,7 +475,7 @@ async function handleBlock(text, via) {
   log(`${via} block (${items.length} item(s)): ${JSON.stringify(text.slice(0, 600))}`);
   for (const it of items) {
     const nonce = nonceOf(it.text);
-    emit("stub.recv", { space: SPACE, name: NAME, pid: process.pid, session, boot, via, mkind: it.kind, channel: it.channel, fromName: it.from, fromId: it.fromId, msgId: it.msgId, historical: it.historical, redelivery: it.redelivery, repeat: it.repeat, text: it.text.slice(0, 2000), nonce });
+    emit("stub.recv", { space: SPACE, name: NAME, pid: process.pid, session, boot, via, mkind: it.kind, channel: it.channel, fromName: it.from, fromVerified: it.fromVerified, fromId: it.fromId, msgId: it.msgId, historical: it.historical, redelivery: it.redelivery, repeat: it.repeat, text: it.text.slice(0, 2000), nonce });
     if (it.kind === "channel") continue;
     const before = lastNonce;
     const recall = /^RECALL\b/.test(it.text.trim());

@@ -98,7 +98,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/global.ts` — `paw global`: always-on `global` agent at `~/.paw/global`, the wake authority;
   refuses to clobber a differently-named mapping. → [cli.md#paw-global](docs/notes/cli.md#paw-global)
 - `src/keeper.ts` — the unstick sweep on the global keeper tick (history; see the no-auto-restart rule). → [cli.md#keeper-unstick-sweep](docs/notes/cli.md#keeper-unstick-sweep)
-- `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap, broker first); 10 calm misses over ≥10 min (a starved host's misses don't count; 2h at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery; a failed `ps`/`pgrep` is never "gone"; credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
+- `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap, broker first); ≥10 min of silence with ≥3 calm misses, judged on TIME not tick count, raised by a calm probe (a starved host's misses don't count; 2h + 10 misses at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery; a failed `ps`/`pgrep` is never "gone"; credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
 - `src/start.ts` — `paw start [<name>…]`: cold-start every REGISTERED agent (restart only revives live ones). → [cli.md#paw-start](docs/notes/cli.md#paw-start)
 - `src/boot-live.ts` + `src/reboot.ts` — after a reboot EVERY space comes back, not just the plist's: the keeper writes
   `spaces/<s>/live.json` (running seats of THIS machine's manager, persona here, not asleep; held 1h after boot for the
@@ -187,7 +187,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   answers; 300 dials/60s — a dial WAITS, never fails (`PAW_BROKER_REQUESTS_PER_MIN`/`_DIALS_PER_MIN`); one
   loud line per trip/hold and per recovery. cotal's own fixed retry loops (core/workspace/manager + connector bundles,
   paw patches; presence-watch rebinds back off while the watch stays silent) read their waits from the guard's `RETRY_HOOK`
-  global (backoff or a jittered rung; absent = throw). A link up 30s+ restarts its redial backoff from the floor ONCE. NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
+  global (backoff or a jittered rung; absent = throw). A link up 30s+ restarts its redial backoff from the floor ONCE. A
+  flush/drain on a connection that closes REJECTS (`guardTeardown`: nats-core 3.4.0's close() strands pending PINGs → CLI
+  exit 13; the seat hooks pass `ClosedConnectionError`); paw tears down with cotal's `drainAndClose`, never a raw `drain()`
+  (`check:nats-teardown`). NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
   acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
 
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)
@@ -360,7 +363,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 ### Messaging → [messaging.md](docs/notes/messaging.md)
 - `src/dm.ts` — `paw dm`: fire-and-forget as "you", consume:false; `-` reads stdin. A KNOWN (roster/ledger) but absent
   name or a down mesh is waited for (`src/dm-wait.ts`, `--wait-for`/`PAW_DM_WAIT`, 20s, one budget), unknown fails at
-  once; publish retries keep one msg id. → [messaging.md#paw-dm](docs/notes/messaging.md#paw-dm)
+  once; publish retries keep one msg id. ONE deadline owns the verb: gate, ensure()'s lock queue + manager wait
+  (`EnsureOpts.deadline`), the broker guard's backoff/dial timeout (`setBrokerDeadline`), publish (no 6-try floor;
+  `not confirmed` vs `nothing was sent`); `check:dm-deadline`. → [messaging.md#paw-dm](docs/notes/messaging.md#paw-dm)
 - `src/mailbox.ts` — the "you" presence beacon daemon (consume:false); also hosts the sleep host; on a remote space it
   keeps the peer ledger (`src/ledger-recorder.ts`: roster + one DM-backlog seed) — chat-peers reads by every id an agent had. → [messaging.md#paw-mailbox](docs/notes/messaging.md#paw-mailbox)
 - `src/artil-relay.ts` — in the mailbox: each artil-linked agent's (`artil link` in its folder) new email/texts/Telegram/
@@ -509,7 +514,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `chaos/` (`pnpm chaos -- --seed N --minutes M [--only B1,B4] --profile local`) — seeded docker chaos run of paw
   as shipped (fake `claude` on PATH, independent observer peer, toxiproxy/nats faults); 10 behaviour oracles read only
   the event log (CLI output, observer, stub receipts, process table); `.github/workflows/chaos.yml` on dispatch — the
-  weekly schedule stays off until a recorded all-PASS baseline; proven by src mutants (table in the note). → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  weekly schedule stays off until a recorded all-PASS baseline; proven by src mutants (table in the note). First full
+  ci runs (2026-12-05, seeds 123/4242/1010885373): not all-PASS — fixed + still-red list in testing.md's Baseline. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).

@@ -456,12 +456,16 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   calmMisses, last reason, load, `alertedAt`); absent = none. Any answer deletes it; another pid set starts a
   new streak; an unreachable broker or a blind probe neither counts nor ends it. Malformed → the readers
   (problems, doctor, ensure()) fail loud ("delete it to reset"); the keeper moves it aside (below).
-- **When it's "hung"** (`sustained`): 10 misses at CALM load spanning ≥10 min. A probe already gives the
-  manager 20s — ensure()'s own readiness window — so ten in a row is minutes of a manager every paw command
-  fails against; ten ticks clear booting (≤60s), a restart (new pid) and a broker reconnect (one epoch
-  refusal). A miss while load1 ≥ 2×cores (pacing.ts' headroom gate) does NOT count — a live manager answers
-  late on a starved host (load 141 on 2026-08-21, ~550 after the 2026-10-30 login), and a restart would deepen
-  it — and doesn't end the streak either. Bounded: 2h of misses at ANY load is hung too, the load named.
+- **When it's "hung"** (`sustained`), judged on elapsed TIME: the streak spans ≥10 min with no answer, holds
+  ≥3 misses at CALM load (`HANG_MIN_PROBES`, a floor), and the probe raising it is itself calm. A probe already
+  gives the manager 20s — ensure()'s own readiness window — and the span clears booting (≤60s), a restart (new
+  pid) and a broker reconnect (one epoch refusal; any answer ends the streak). It used to be TEN calm probes:
+  a hang that also slows the keeper (each tick pays the hung manager's timeouts, then queues on a lock) got
+  fewer ticks and so postponed its own report without bound — chaos B8 (2026-12-04) saw ~8 probes in a
+  14-minute freeze and no report. A miss while load1 ≥ 2×cores (pacing.ts' headroom gate) does NOT count and
+  never raises the report — a live manager answers late on a starved host (load 141 on 2026-08-21, ~550 after
+  the 2026-10-30 login), and a restart would deepen it — and doesn't end the streak either. Bounded: 2h with
+  10 misses at ANY load is hung too, the load named.
 - **Said once per streak:** the keeper's log line, and on two channels until each LANDS — a macOS
   notification (`osascript display notification`, title/body as argv; refused over ssh / outside a GUI session)
   and a **mesh report**: a DM from the peer `keeper` (sender creds like cron/github) to every human peer on the
@@ -473,7 +477,9 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   Each channel's delivery is in the record (`told.desktop|mesh = {at?, tries, why?}`, written AFTER the
   `alertedAt` write, so a tick that dies mid-send never re-reports): retried every tick, the mesh only on a
   `silent` tick (the broker just answered), ≤30 tries; the first failure and the giving up are one log line
-  each. Both name `paw restart --full --space <s>` (bounces every agent there — the operator's go); the mesh
+  each. A failed mesh try keeps its message id per human (`told.mesh.ids`, drafted before the publish) and the
+  retry reuses it, so a try that landed but failed its ack or cap is stored once by the 2-min duplicate window
+  (chaos B8 seed 123, 2026-12-05: both humans got the report, the tell failed, the next tick sent a second one). Both name `paw restart --full --space <s>` (bounces every agent there — the operator's go); the mesh
   text names the machine it runs on. From then on, while the record is fresh (≤10 min since the last probe) and names a running pid: `paw status --problems` / `paw top
   --problems` show one DEAD `manager-hung` space row (command SHOWN, never bound to a key; the hung ps is never
   waited on), `paw doctor`'s manager row adds `keeper: no answer for 14m, 12 probes, reported`, and ensure()'s
@@ -486,6 +492,11 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   would go unreported until this clears"), one line when it sees again. A record that doesn't read (truncated,
   wrong shape) is moved to `<file>.corrupt-<ms>`, said once (log + notification), and the watch starts fresh.
 - NEVER restarts, stops or signals anything — the keeper's auto-unstick was removed for exactly that.
+- **The rest of the tick doesn't re-ask a silent manager** (2026-12-04, chaos B8): `silentSpaces` hands
+  `paw global` the spaces the sweep just judged `silent`; the other-space duties (`revivePendingElsewhere`,
+  `sweepOtherSpaces`, `recordLiveElsewhere`) skip them this tick with one log line naming the space and why
+  (their revive list and live record stand), instead of each waiting out another resolve timeout against
+  the same hung manager. Cron still runs its own honest `ensure()` (docs/notes/cron.md).
 - Tests: `check:hangwatch` (streak rules, the cap against a fake manager that never answers / answers late /
   after the cap, a fake broker socket, the sweep, retried delivery, a failed ps/pgrep, two concurrent sweeps, a corrupt record, a blind watch, `humanPeers`, the readers), `check:doctor`,
   isolated e2e `scripts/e2e-hangwatch.ts` (SIGSTOPs its OWN test manager, reads the real `keeper` DM back with

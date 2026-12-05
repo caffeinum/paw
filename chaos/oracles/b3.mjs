@@ -32,12 +32,21 @@ export function b3(ix) {
     const verdicts = (screen.match(/✕ not sent to /g) ?? []).length;
     const unexplained = missing.filter((g) => !quitScreen.includes(g.tl.nonce));
     if (unexplained.length > verdicts) v.push({ rule: "1-lost", msg: `${session}: ${unexplained.length} typed line(s) never reached ${target}, the quit screen didn't name them, and chat gave only ${verdicts} "✕ not sent" verdict(s): ${unexplained.slice(0, 5).map((g) => g.tl.line.split(":")[0]).join(",")}`, refs: unexplained.slice(0, 5).map((g) => ref(g.tl)) });
-    // (2) order
-    const delivered = got.filter((g) => g.r.live.length).sort((a, b) => a.r.live[0].t - b.r.live[0].t);
+    // (2) order. A line chat gave up on (`✕ not sent`) and the user then `/retry`d goes out again at the BACK of the
+    // queue (src/outbox.ts retry), behind lines typed after it: the header's "unless chat said ✕ not sent" — so a
+    // line with a `✕ not sent` verdict and then a /retry between its typing and its first receipt is left out.
+    const retries = evs.filter((e) => e.kind === "chat.retry");
+    const gaveUp = screens.filter((e) => /✕ not sent to /.test(e.text));
+    const resent = (g) => retries.some((x) => x.t > g.tl.t && x.t <= g.r.live[0].t && gaveUp.some((s) => s.t > g.tl.t && s.t <= x.t));
+    const delivered = got.filter((g) => g.r.live.length && !resent(g)).sort((a, b) => a.r.live[0].t - b.r.live[0].t);
     const order = delivered.map((g) => typed.indexOf(g.tl));
     for (let i = 1; i < order.length; i++)
       if (order[i] < order[i - 1]) {
-        v.push({ rule: "2-order", msg: `${session}: ${typed[order[i]].line.split(":")[0]} arrived after ${typed[order[i - 1]].line.split(":")[0]} but was typed before it`, refs: [ref(delivered[i].r.live[0]), ref(delivered[i - 1].r.live[0])] });
+        // Name the side: a late line whose FIRST receipt is cotal's re-delivery was dropped unacked by the
+        // receiving seat (a consumer rebuilt mid-fetch) and redelivered after ack_wait, past newer lines.
+        const lateFirst = delivered[i].r.live[0];
+        const side = lateFirst.redelivery || lateFirst.repeat ? "its first receipt is a cotal re-delivery (receiving side)" : "its first receipt is not a re-delivery (sending side)";
+        v.push({ rule: "2-order", msg: `${session}: ${typed[order[i]].line.split(":")[0]} arrived after ${typed[order[i - 1]].line.split(":")[0]} but was typed before it — ${side}`, refs: [ref(lateFirst), ref(delivered[i - 1].r.live[0])] });
         break;
       }
     // (3) never two messages for one line

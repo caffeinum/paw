@@ -94,13 +94,23 @@ export interface LockOpts {
 /** How long a waiter waits before `onWait` fires. */
 const WAIT_NOTICE_MS = 2_000;
 
-/** The timeout error: names the holder, so "who is holding it" never needs a second investigation. */
+/** The timeout error: names the holder, so "who is holding it" never needs a second investigation. Typed so a
+ *  caller with a deadline of its own (src/lifecycle.ts withLock) can tell its lock wait ran out from an error the
+ *  locked body threw. */
+export class LockTimeoutError extends Error {
+  override name = "LockTimeoutError";
+  readonly lockPath: string;
+  readonly waitedMs: number;
+  readonly holder: number | undefined;
+  constructor(lockPath: string, waitedMs: number, holder: number | undefined) {
+    super(`paw: timed out after ${Math.round(waitedMs / 1000)}s acquiring lock ${lockPath}` + (holder !== undefined ? ` — still held by pid ${holder}` : ""));
+    this.lockPath = lockPath;
+    this.waitedMs = waitedMs;
+    this.holder = holder;
+  }
+}
 function timeoutError(lockPath: string, waitedMs: number): Error {
-  const pid = holderPid(lockPath);
-  return new Error(
-    `paw: timed out after ${Math.round(waitedMs / 1000)}s acquiring lock ${lockPath}` +
-      (pid !== undefined ? ` — still held by pid ${pid}` : ""),
-  );
+  return new LockTimeoutError(lockPath, waitedMs, holderPid(lockPath));
 }
 
 /** Run `fn` while holding an exclusive lock at `lockPath` (synchronous body). */

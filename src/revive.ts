@@ -229,14 +229,14 @@ export function revivalFailure(space: string, total: number, skipped: Skipped[])
  *  space whose manager runs on this machine; the keeper never starts one to do this. */
 export async function revivePendingElsewhere(
   primary: string,
-  deps: { spaces?: () => string[]; managerUp?: (s: string) => boolean; revive?: (s: string) => Promise<void> } = {},
+  deps: { spaces?: () => string[]; managerUp?: (s: string) => boolean; revive?: (s: string) => Promise<void>; skip?: ReadonlySet<string> } = {},
 ): Promise<string[]> {
   const spaces = (deps.spaces ?? spacesWithReviveList)();
   const managerUp = deps.managerUp ?? ((s: string) => managerProcs(s).length > 0);
   const revive = deps.revive ?? ((s: string) => revivePending(s));
   const done: string[] = [];
   for (const space of spaces) {
-    if (space === primary || !managerUp(space)) continue;
+    if (space === primary || deps.skip?.has(space) || !managerUp(space)) continue;
     await revive(space).catch((e: Error) => console.error(`paw keeper: reviving ${space}'s failed restart failed: ${e.message}`));
     done.push(space);
   }

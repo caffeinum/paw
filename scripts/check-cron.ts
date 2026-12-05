@@ -247,6 +247,16 @@ console.log("jobs follow a rename / move (moveCronJobs)");
   assert(eq(cron.readStore(A).jobs.map((j) => j.id), ["o1"]), "move: the source keeps everyone else's jobs");
 }
 
+console.log("keeper tick order");
+{
+  // B10: a fire queued behind global's ensure(), the other spaces' sweeps and the hang watch's capped probe of a
+  // frozen manager slid into a broker outage. Cron runs side by side with the hang watch, before the bring-up.
+  const g = readFileSync(join(import.meta.dirname, "..", "src", "global.ts"), "utf8");
+  const first = /await Promise\.all\(\[[^\]]*?hangwatchSweep\(\)[\s\S]*?cronSweep\(\)[\s\S]*?\]\);/.exec(g);
+  const [bringUp, others] = [g.indexOf("withEnsuredManager(space"), g.indexOf("await othersAfter()")];
+  assert(!!first && bringUp > first.index + first[0].length && others > first.index && (g.match(/cronSweep\(/g) ?? []).length === 1, `the keeper fires cron once per tick, beside the hang watch (neither awaits the other) and before global's bring-up and the other spaces' sweeps (${[first?.index, bringUp, others]})`);
+}
+
 rmSync(home, { recursive: true, force: true });
 if (failures > 0) {
   console.error(`\n${failures} cron check(s) failed`);

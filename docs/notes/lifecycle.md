@@ -87,7 +87,12 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   ensureMesh → (if `managerProcs(space)` non-empty) stop the manager by signature + **`reapRuntimeUi` the
   OLD runtime's leftover windows/tabs** → ensureManagerUp → **kill + re-spawn the beacon** (`stopMailbox`
   by signature → ensureMailbox, even when the manager start failed — see
-  [explainManagerFailure](#explainmanagerfailure) for the retry + revive list). No running manager is NOT an error — it just starts one. The beacon
+  [explainManagerFailure](#explainmanagerfailure) for the retry + revive list). The mesh steps before the stop
+  (ensureMesh, the space's streams, the issued-store read) and the bring-up after it (hub + ensureManagerUp) each wait
+  out a TRANSIENT mesh failure for up to 90s (`restartThroughMeshBlip`: one `the mesh of space s dropped … waiting`
+  line, then `mesh unreachable — space s (server) did not come back within 90s <step> (<reason>)`); a refusal throws at
+  once. Chaos B5 (2026-12-05, every seed): `restart --full` met an 8s broker restart right after stopping the manager,
+  the second issued-store read threw a raw `timeout`, and the restart exited 1 with no manager. No running manager is NOT an error — it just starts one. The beacon
   refresh is load-bearing:
   the mailbox is a LONG-LIVED daemon ensure() only ADOPTS, so a STALE beacon (old paw code / old
   @cotal-ai in its memory) keeps holding "you" under a mismatched id — e.g. a server-minted nkey rather
@@ -238,7 +243,8 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   what it loaded can't be known ⇒ full), equal fingerprints (a release with no stored file is computed
   from its immutable tree), and the manager answers ps (a hung one is still replaced). Then
   `restartKeepingManager` proves the mesh, ensures (adopts) the hub, and restarts ONLY the mailbox onto
-  the new release: `✓ manager unchanged since release A (same cotal + connector) — agents keep running;
+  the new release (`restartMailbox`, under the lifecycle lock since 2026-12-05 — two concurrent smart restarts
+  each stopped and started the beacon, two mailboxes ran side by side, chaos B2 `5-two-mailboxes`): `✓ manager unchanged since release A (same cotal + connector) — agents keep running;
   mailbox now on release B`. Otherwise it prints `restarting the manager — <why>` and does today's full
   bounce + revive. Decided BEFORE the in-agent detached hand-off (the keep path kills nobody); the
   detached child is spawned with `--full` so it does what the parent decided. The night roll

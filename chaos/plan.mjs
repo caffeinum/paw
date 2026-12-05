@@ -168,7 +168,7 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
     }
   }
   if (!full) {
-    notRun("B8", "needs a chaos window of 18m+ (hang watch: 10 misses over ≥10 min)");
+    notRun("B8", "needs a chaos window of 18m+ (hang watch: ≥10 min of silence)");
     notRun("B10", "needs a chaos window of 18m+ (keeper pause + one-shot retry cadence)");
   }
 

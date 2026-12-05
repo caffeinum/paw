@@ -10,13 +10,15 @@
  *   5. an unknown name fails at once with today's message;
  *   6. the BROKER goes away (the Fly redeploy): `paw dm evals` waits for the mesh, the broker comes back on
  *      the same port + store, evals reconnects and republishes presence → delivered exactly once;
- *   7. the broker stays down → fails loud after the budget naming the MESH, not the agent.
+ *   7. the broker stays down → fails loud after the budget naming the MESH, not the agent;
+ *   8. (run before 6) ONE deadline owns the dm (chaos B1 4-budget): a live holder of the space's lifecycle lock
+ *      (else a 480s queue) and a running manager that doesn't answer (else 20s) each end the dm at its budget.
  *
  *   PAW_HOME=$(mktemp -d) PAW_SPACE=dmwait-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) node scripts/e2e-dm-wait.ts
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +41,7 @@ const storeDir = mkdtempSync(join(tmpdir(), "pawdmwaitjs-"));
 const startNats = () => spawn("nats-server", ["-js", "-p", String(port), "-a", "127.0.0.1", "-sd", storeDir], { stdio: "ignore" });
 let nats: ChildProcess = startNats();
 
-const { ensure, stop } = await import("../src/lifecycle.ts");
+const { ensure, managerProcs, pawHomeDir, stop } = await import("../src/lifecycle.ts");
 const { readLedger } = await import("../src/peer-ledger.ts");
 const { pawServer } = await import("../src/server.ts");
 
@@ -120,10 +122,37 @@ try {
   ok("dm to an unknown name fails", r3.code !== 0 && /no agent "nobody-ever-xyz" present or known/.test(r3.err), r3.err.trim());
   ok("…without waiting", !/waiting for/.test(r3.err) && r3.ms < 8000, `${r3.ms}ms`);
 
-  // ── 6. the broker restarts (the Fly redeploy) mid-send ─────────────────────────────────────────
+  // ── 8. one deadline owns the dm: the lock queue and the manager wait end at the budget ─────────
   evals = await seat("evals");
   seats.push(evals);
   await sleep(3000);
+  const holder = spawn("sleep", ["120"], { stdio: "ignore" });
+  const lock = join(pawHomeDir(), "spaces", space, "lifecycle.lock");
+  try {
+    writeFileSync(lock, String(holder.pid));
+    const r6 = await pawDm("evals", "DM-5 behind a held lock", "--wait-for", "3");
+    ok("dm behind another command's lifecycle lock fails at its budget, not after the 480s lock wait", r6.code !== 0 && r6.ms >= 3000 && r6.ms < 9000, `exit ${r6.code} in ${r6.ms}ms`);
+    ok("…naming the space, the holder, and that nothing was sent", new RegExp(`space ${space} is busy — another paw command \\(pid ${holder.pid}\\).*; nothing was sent`).test(r6.err), r6.err.trim());
+  } finally {
+    rmSync(lock, { force: true });
+    holder.kill("SIGKILL");
+  }
+  const managers = managerProcs(space);
+  ok("a manager runs to freeze", managers.length > 0, managers.join(","));
+  for (const pid of managers) process.kill(pid, "SIGSTOP");
+  try {
+    const r7 = await pawDm("evals", "DM-6 to a frozen manager", "--wait-for", "4");
+    ok("dm while the manager doesn't answer fails at its budget, not after the 20s manager wait", r7.code !== 0 && r7.ms >= 4000 && r7.ms < 11000, `exit ${r7.code} in ${r7.ms}ms`);
+    ok("…saying the manager isn't answering", /manager \(pid [\d, ]+\) isn't answering — paw won't start a second one/.test(r7.err), r7.err.trim());
+  } finally {
+    for (const pid of managers) process.kill(pid, "SIGCONT");
+  }
+  await sleep(4000);
+  ok("…and neither was sent", copies("DM-5") === 0 && copies("DM-6") === 0);
+  const r8 = await pawDm("evals", "DM-7 once the manager answers again", "--wait-for", "20");
+  ok("the thawed manager serves the next dm", r8.code === 0 && (await until(() => copies("DM-7") === 1, 10_000)), `exit ${r8.code}: ${r8.err.trim()}`);
+
+  // ── 6. the broker restarts (the Fly redeploy) mid-send ─────────────────────────────────────────
   nats.kill("SIGTERM");
   await new Promise((r) => nats.once("exit", r));
   const during = pawDm("evals", "DM-3 across a broker restart", "--wait-for", "40");
@@ -139,7 +168,8 @@ try {
   await new Promise((r) => nats.once("exit", r));
   const r5 = await pawDm("evals", "DM-4 into the void", "--wait-for", "3");
   ok("dm with the broker down for good fails", r5.code !== 0 && r5.ms >= 3000, `exit ${r5.code} in ${r5.ms}ms`);
-  ok("…saying the mesh was unreachable, not the agent", /mesh unreachable — nats:\/\/127\.0\.0\.1:\d+ did not come back within 3s/.test(r5.err) && !/stayed offline/.test(r5.err), r5.err.trim());
+  ok("…saying the mesh of the space was unreachable, not the agent", new RegExp(`mesh unreachable — space ${space} \\(nats://127\\.0\\.0\\.1:\\d+\\) did not come back within 3s`).test(r5.err) && !/stayed offline/.test(r5.err), r5.err.trim());
+  ok("…in paw's words, never a raw library string", !/ECONNREFUSED|ConnectionError/.test(r5.err), r5.err.trim());
   nats = startNats();
   await sleep(4000);
   ok("…and nothing was sent", copies("DM-4") === 0);

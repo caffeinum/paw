@@ -55,13 +55,16 @@ import { daemonRoot } from "./release.ts";
 import { pawCotalRoot } from "./cotal-root.ts";
 import { outsideGuiSession, spawnInGuiSession } from "./gui-session.ts";
 import { withManagerControl, type ManagerControl } from "./control.ts";
-import { withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
+import { LockTimeoutError, withFileLock, withFileLockAsync, type LockOpts } from "./lock.ts";
 import { customServer, isRemoteSpace, pawServer } from "./server.ts";
 import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
 import { connectVerdict, diagnoseConnect, explainConnectFailure, serverHostPort } from "./connect-diag.ts";
+import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
+import { reasonOf } from "./ux.ts";
+import { retryUntil } from "./dm-wait.ts";
 import { logOffset } from "./manager-log.ts";
 import { HANG_STALE_MS, hangFact, hangRestartCommand, readHangState, type HangState } from "./hang-state.ts";
 
@@ -92,7 +95,22 @@ export interface EnsureOpts {
    *  For callers that only stop/start agents on whatever manager runs (relocate): the runtime is the one
    *  the agent already ran under, so the line is noise there (and printed mid-dry-run, it read as a fault). */
   quietForeignManager?: boolean;
+  /** The caller's own deadline (epoch ms) — `paw dm --wait-for`'s one budget (src/dm-wait.ts dmDeadline). It
+   *  owns ensure()'s WAITS: the lifecycle lock queue (else up to {@link LIFECYCLE_LOCK_HOLD_MS}) and a running
+   *  manager's readiness (else {@link MANAGER_READY_MS}) end at it, each with a {@link DeadlineError} or the
+   *  manager's own "isn't answering". Booting paw's own daemons (a local mesh, the hub, a fresh manager) is
+   *  work, not a wait, and keeps its own caps. */
+  deadline?: number;
 }
+
+/** ensure() stopped waiting because the caller's {@link EnsureOpts.deadline} came. The message names what it
+ *  waited on and for how long; the caller adds what that means for its verb. */
+export class DeadlineError extends Error {
+  override name = "DeadlineError";
+}
+
+/** What is left of a deadline, never negative; `undefined` (no deadline) = `otherwise`. */
+const msUntil = (deadline: number | undefined, otherwise: number): number => (deadline === undefined ? otherwise : Math.max(0, deadline - Date.now()));
 
 /** Machine-wide default space. A folder maps to an agent NAME, not a space, so every paw agent
  *  shares ONE mesh and can address its peers. PAW_SPACE overrides for an isolated mesh. */
@@ -283,11 +301,21 @@ export const LIFECYCLE_LOCK_OPTS: LockOpts = { maxWaitMs: LIFECYCLE_LOCK_HOLD_MS
  * pid-stamped, a dead holder broken at once). Async so the lock spans the awaited boot. A waiter says
  * so on stderr once — a cold boot can keep it waiting for a minute, and a silent wait reads as a hang.
  */
-async function withLock<T>(space: string, fn: () => Promise<T>): Promise<T> {
-  return withFileLockAsync(lockPath(space), fn, {
-    ...LIFECYCLE_LOCK_OPTS,
-    onWait: (holder) => console.error(`◌ another paw command${holder !== undefined ? ` (pid ${holder})` : ""} is starting ${space}…`),
-  });
+async function withLock<T>(space: string, fn: () => Promise<T>, deadline?: number): Promise<T> {
+  const path = lockPath(space);
+  try {
+    return await withFileLockAsync(path, fn, {
+      ...LIFECYCLE_LOCK_OPTS,
+      maxWaitMs: Math.min(LIFECYCLE_LOCK_HOLD_MS, msUntil(deadline, LIFECYCLE_LOCK_HOLD_MS)),
+      onWait: (holder) => console.error(`◌ another paw command${holder !== undefined ? ` (pid ${holder})` : ""} is starting ${space}…`),
+    });
+  } catch (e) {
+    if (deadline === undefined || !(e instanceof LockTimeoutError) || e.lockPath !== path) throw e;
+    throw new DeadlineError(
+      `paw: space ${space} is busy — another paw command${e.holder !== undefined ? ` (pid ${e.holder})` : ""} still held its lifecycle lock when this command's time ran out (waited ${Math.round(e.waitedMs / 1000)}s)`,
+      { cause: e },
+    );
+  }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -866,9 +894,10 @@ async function managerAnswers(space: string, server: string): Promise<boolean> {
 /**
  * Can we actually open a connection to the mesh in our mode (not merely reach the port)? isReachable
  * counts an auth-rejecting server as reachable, so it can't prove ownership; a real ep.start() throws
- * on auth-reject. Used to refuse adopting a foreign/auth-mismatched mesh squatting the port.
+ * on auth-reject. Returns undefined when the connection opened, else the error that stopped it — the
+ * caller tells an auth refusal (a foreign / mismatched mesh) from a broker that dropped in between.
  */
-async function meshConnectable(space: string, server: string, creds?: string): Promise<boolean> {
+async function meshConnectable(space: string, server: string, creds?: string): Promise<Error | undefined> {
   const ep = new CotalEndpoint({
     space,
     servers: server,
@@ -882,12 +911,33 @@ async function meshConnectable(space: string, server: string, creds?: string): P
   ep.on("error", () => {});
   try {
     await ep.start();
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
   } finally {
     await ep.stop().catch(() => {});
   }
+}
+
+/**
+ * The broker answered the reachability probe, then the full connect failed with `e`. Three causes, three
+ * errors — never an auth diagnosis for a broker that merely dropped between the two probes (chaos B1):
+ *  - an auth / permission refusal → the port is held by a mesh in the other auth mode;
+ *  - a transient connection error → {@link MeshUnreachableError}, so `paw dm` waits it out;
+ *  - anything else → a plain error naming the space, the server and what it said (fail loud).
+ */
+export function meshRefusal(space: string, server: string, e: Error): Error {
+  if (isAuthRefusal(e))
+    return new Error(
+      `paw: ${server} is already held by a mesh paw can't use for space ${space} — it ${reasonOf(e.message)} (auth-mode mismatch — set PAW_AUTH to match it, or free the port).`,
+      { cause: e },
+    );
+  if (classifyEndpointError(e) === "transient")
+    return new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) answered the probe, then the connection failed (${reasonOf(e.message)})`, {
+      reason: reasonOf(e.message),
+      cause: e,
+    });
+  return new Error(`paw: ${server} answered but space ${space} could not open a connection on it: ${e.message}`, { cause: e });
 }
 
 /**
@@ -911,14 +961,15 @@ async function ensureMesh(space: string, server: string): Promise<void> {
     // isReachable() returns true even when the server AUTH-REJECTS us, so it can't distinguish our
     // mesh from a foreign / auth-mismatched one squatting the port. Confirm we can actually open a
     // connection in our mode before adopting; otherwise fail loud rather than adopt an unusable mesh.
-    if (await meshConnectable(space, server, creds)) return;
-    throw new Error(
-      `paw: ${server} is already held by a mesh paw can't use (auth-mode mismatch — set PAW_AUTH to match it, or free the port).`,
-    );
+    const refused = await meshConnectable(space, server, creds);
+    if (refused === undefined) return;
+    throw meshRefusal(space, server, refused);
   }
 
   if (customServer())
-    throw new MeshUnreachableError(`paw: PAW_SERVER=${server} is unreachable — paw only starts the default mesh; start that broker yourself (e.g. \`nats-server -js -p <port>\`).`);
+    throw new MeshUnreachableError(
+      `paw: mesh unreachable — space ${space}'s PAW_SERVER=${server} does not answer; paw only starts the default mesh, start that broker yourself (e.g. \`nats-server -js -p <port>\`).`,
+    );
 
   const recorded = readPid(meshPidPath(space));
   if (recorded !== undefined && alive(recorded)) {
@@ -935,10 +986,17 @@ async function ensureMesh(space: string, server: string): Promise<void> {
   await bootLocalMesh(space, server, { open, creds });
 }
 
-/** The broker for a space paw does not start (PAW_SERVER, a remote record) did not answer — a network
- *  or broker-restart condition, never auth. Typed so `paw dm` can wait it out (src/dm-wait.ts). */
+/** A space's broker did not answer, or dropped mid-check (a PAW_SERVER / remote broker paw does not start,
+ *  or any broker failing transiently between paw's probes) — a network or broker-restart condition, never
+ *  auth. Typed so `paw dm` can wait it out (src/dm-wait.ts). */
 export class MeshUnreachableError extends Error {
   override name = "MeshUnreachableError";
+  /** The fixed reason word (src/ux.ts) when the failure gave one; a wait's expiry line says it. */
+  readonly reason?: string;
+  constructor(message: string, o: { reason?: string; cause?: unknown } = {}) {
+    super(message, o.cause === undefined ? undefined : { cause: o.cause });
+    this.reason = o.reason;
+  }
   /** Set by a remote-mesh probe: the parts a screen composes its one line from. */
   diag?: { space: string; server: string; at: string; word: string; hint: string; trace: string };
 }
@@ -1016,7 +1074,7 @@ export async function bootLocalMesh(space: string, server: string, o: { open: bo
 async function meshComesUp(space: string, server: string, creds: string | undefined, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
-    if ((await isReachable(server, creds ? { creds } : undefined)) && (await meshConnectable(space, server, creds))) return true;
+    if ((await isReachable(server, creds ? { creds } : undefined)) && (await meshConnectable(space, server, creds)) === undefined) return true;
     if (Date.now() >= deadline) return false;
     await sleep(250);
   }
@@ -1053,6 +1111,7 @@ async function ensureRemoteMesh(space: string, server: string): Promise<void> {
   const e = new MeshUnreachableError(
     `paw: can't reach ${space} at ${server} — ${v.word}: ${v.hint}\n  paw doesn't start remote mesh servers · --verbose shows the connect trace` +
       (verboseConnect() ? `\n  ${explainConnectFailure(r.reason, trace, REMOTE_CONNECT_MS)}` : ""),
+    { reason: v.word },
   );
   e.diag = { space, server, at: `${host}:${port}`, word: v.word, hint: v.hint, trace: explainConnectFailure(r.reason, trace, REMOTE_CONNECT_MS) };
   throw e;
@@ -1082,18 +1141,31 @@ function wantsSpaceStreams(space: string): boolean {
  * re-added over. Auth meshes are skipped: `cotal up` provisions their streams, and an agent can't.
  */
 export async function ensureSpaceStreams(space: string, server: string): Promise<"present" | "created"> {
-  const nc = await connect({ servers: server });
   try {
-    const jsm = await jetstreamManager(nc);
-    const want = [chatStream(space), dmStream(space), taskStream(space), inboxStream(space), dlvStream(space)];
-    const have = new Set<string>();
-    for await (const name of jsm.streams.names()) have.add(name);
-    if (want.every((s) => have.has(s))) return "present";
-    await createSpaceStreams(jsm, space);
-    return "created";
-  } finally {
-    await nc.close().catch(() => {});
+    const nc = await connect({ servers: server });
+    try {
+      const jsm = await jetstreamManager(nc);
+      const want = [chatStream(space), dmStream(space), taskStream(space), inboxStream(space), dlvStream(space)];
+      const have = new Set<string>();
+      for await (const name of jsm.streams.names()) have.add(name);
+      if (want.every((s) => have.has(s))) return "present";
+      await createSpaceStreams(jsm, space);
+      return "created";
+    } finally {
+      await nc.close().catch(() => {});
+    }
+  } catch (e) {
+    throw streamCheckFailure(space, server, e);
   }
+}
+
+/** A stream check that lost the broker (refused, reset, timed out) is the mesh going away under us — a
+ *  {@link MeshUnreachableError} naming the space, which `paw dm` waits out. Every other failure (a create
+ *  the broker refused, a drifted stream) is returned as is. Exported for check:dm. */
+export function streamCheckFailure(space: string, server: string, e: unknown): unknown {
+  if (!(e instanceof Error) || classifyEndpointError(e) !== "transient") return e;
+  const reason = reasonOf(e.message);
+  return new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) dropped while paw checked its streams (${reason})`, { reason, cause: e });
 }
 
 /** How long to wait for a freshly-started manager to answer ps (the readiness gate).
@@ -1638,13 +1710,14 @@ export function logSince(path: string, from: number, tailN = 25): string {
   return buf.toString("utf8").split("\n").filter((l) => l.length > 0).slice(-tailN).join("\n");
 }
 
+/** Probe until the manager answers or `ms` is up — at least one probe, even with no time left. */
 async function managerReady(space: string, server: string, ms = MANAGER_READY_MS): Promise<boolean> {
   const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
+  for (;;) {
     if (await managerAnswers(space, server)) return true;
-    await sleep(150);
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(150, deadline - Date.now()));
   }
-  return false;
 }
 
 /** The slice of {@link ManagerControl} the pre-stop despawn needs (a seam for check:commands). */
@@ -1754,12 +1827,16 @@ async function stopMailbox(space: string): Promise<void> {
  * Returns the pids it stopped.
  */
 export async function restartMailbox(space: string): Promise<number[]> {
-  adoptRunningMailbox(space); // throws on a foreign-home beacon BEFORE anything is signalled
-  const was = mailboxProcs(space);
-  await stopMailbox(space);
-  if (mailboxProcs(space).length) throw new Error(`paw: the "${space}" mailbox (pid ${mailboxProcs(space).join(", ")}) survived SIGKILL — not starting a second one`);
-  ensureMailbox(space);
-  return was;
+  // Under the lifecycle lock, like every other mailbox start: two concurrent smart restarts each stopped the
+  // beacon and each started one, and two beta mailboxes ran side by side for 4 min (chaos B2 `5-two-mailboxes`).
+  return withLock(space, async () => {
+    adoptRunningMailbox(space); // throws on a foreign-home beacon BEFORE anything is signalled
+    const was = mailboxProcs(space);
+    await stopMailbox(space);
+    if (mailboxProcs(space).length) throw new Error(`paw: the "${space}" mailbox (pid ${mailboxProcs(space).join(", ")}) survived SIGKILL — not starting a second one`);
+    ensureMailbox(space);
+    return was;
+  });
 }
 
 /**
@@ -1816,7 +1893,7 @@ export function runtimeMismatchAction(switchRuntime: boolean, envRuntime: string
   return switchRuntime || envRuntime !== undefined ? "switch" : "warn";
 }
 
-async function ensureManagerUp(space: string, server: string, switchRuntime = false, probe?: () => Promise<boolean>, quietForeign = false): Promise<MailboxScan | undefined> {
+async function ensureManagerUp(space: string, server: string, switchRuntime = false, probe?: () => Promise<boolean>, quietForeign = false, deadline?: number): Promise<MailboxScan | undefined> {
   const runtime = resolveRuntime(space);
   let previous: Runtime | undefined; // the known-good runtime we killed on a switch — the rollback target
 
@@ -1898,12 +1975,14 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     // window, and if it still doesn't answer paw fails loud instead of starting a competitor.
     const running = managerProcs(space);
     if (running.length) {
-      if (await managerReady(space, server)) return undefined;
+      // A caller's deadline owns this wait (paw dm --wait-for): it is the time it asked to wait, not 20s.
+      const readyMs = msUntil(deadline, MANAGER_READY_MS);
+      if (await managerReady(space, server, readyMs)) return undefined;
       // Load is named only when it IS high: "load 3" on 18 cores offered as a cause was a guess.
       const load = loadavg()[0];
       const cores = cpus().length;
       throw new Error(
-        `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one · wait a bit, or \`paw restart --full --space ${space}\` if it's hung` +
+        `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering — paw won't start a second one (it had ${Math.round(readyMs / 1000)}s) · wait a bit, or \`paw restart --full --space ${space}\` if it's hung` +
           (load > cores ? ` (host load ${load.toFixed(0)}/${cores})` : "") +
           keeperHangNote(space, running, Date.now()),
       );
@@ -2226,7 +2305,7 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
         probe = async () => answered;
       }
       try {
-        mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager);
+        mailboxes = await ensureManagerUp(space, server, opts.switchRuntime, probe, opts.quietForeignManager, opts.deadline);
       } catch (e) {
         managerError = e;
       }
@@ -2235,7 +2314,7 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
     // refused manager start: the fresh start may have stopped the old mailbox to move the personas.
     if (opts.needMesh || opts.needManager) ensureMailbox(space, mailboxes);
     if (managerError !== undefined) throw managerError;
-  });
+  }, opts.deadline);
   // A `paw restart` that failed after despawning left its revive list; the manager is up now, so bring
   // those agents back (src/revive.ts). Lazy import: revive.ts reaches addressing.ts, which imports this.
   if (opts.needManager && existsSync(reviveListPath(space))) await (await import("./revive.ts")).revivePending(space);
@@ -2330,14 +2409,37 @@ async function migrateBeforeFreshStart(space: string): Promise<void> {
  * mailbox beacon. Fails loud if paw doesn't OWN the running manager — paw can only restart a daemon
  * it started (`paw down` won't help either; the operator must stop a foreign manager themselves).
  */
+/** How long `paw restart` waits out a mesh that drops under it (a broker restart, a flapping link). */
+export const RESTART_MESH_WAIT_MS = 90_000;
+
+/**
+ * Run one step of a restart, waiting out a TRANSIENT mesh failure (a broker restart, a link that drops or
+ * stalls) for up to {@link RESTART_MESH_WAIT_MS}, then a MeshUnreachableError naming the space and the step.
+ * Auth, a refusal or anything unrecognised throws at once. Before this, a `paw restart --full` that met an
+ * 8s broker restart right after stopping the manager died on the issued-store read's raw `timeout` and left
+ * the space with no manager (chaos B5, every seed, 2026-12-05).
+ */
+export async function restartThroughMeshBlip<T>(space: string, server: string, what: string, fn: () => Promise<T>, waitMs = RESTART_MESH_WAIT_MS): Promise<T> {
+  return retryUntil(fn, {
+    deadline: Date.now() + waitMs,
+    retryable: (e) => e instanceof MeshUnreachableError || classifyEndpointError(e) === "transient",
+    onWait: () => console.error(`paw: the mesh of space ${space} (${server}) dropped ${what} — waiting up to ${Math.round(waitMs / 1000)}s for it to come back…`),
+    expired: (e) =>
+      new MeshUnreachableError(`paw: mesh unreachable — space ${space} (${server}) did not come back within ${Math.round(waitMs / 1000)}s ${what} (${reasonOf(e.message)})`, { reason: reasonOf(e.message), cause: e }),
+  });
+}
+
 export async function restartManager(opts: { space: string; onDespawnTargets?: (rows: DespawnTarget[]) => void }): Promise<void> {
   const space = opts.space;
   const server = pawServer(space);
   assertRuntimeUsable(resolveRuntime(space)); // fail loud BEFORE stopping the manager (else a cmux-no-surface restart strands us)
   assertPluginLaunchable(`restarting ${space}'s manager`, claudeSeatPersonas([pawDir(space)])); // every claude it revives would refuse — the old manager keeps serving
+  const throughBlip = <T>(what: string, fn: () => Promise<T>) => restartThroughMeshBlip(space, server, what, fn);
   await withLock(space, async () => {
-    await ensureMeshFor(space, server);
-    if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first
+    await throughBlip("before stopping anything", async () => {
+      await ensureMeshFor(space, server);
+      if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first
+    });
     // OWNERSHIP BY SIGNATURE: paw owns the manager iff a `cotald supervise` for this space is running
     // (only paw starts one). No running manager isn't an error — `paw restart` with nothing up should
     // just START one (ensureManagerUp below does), not fail loud. This replaces the old dead-pid-marker
@@ -2352,7 +2454,7 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     if (wasRunning) {
       // A new manager would die on issued stores from before bounded retention: refuse while the old one still serves.
       // With none running, the personas move first and ensureManagerUp's fresh start refuses after them.
-      await assertIssuedStoresRetained(space, server);
+      await throughBlip("before stopping anything", () => assertIssuedStoresRetained(space, server));
       const uiNames = running === "cmux" ? await managerAgentNames(space, server) : [];
       await stopOwnedManager(space, opts.onDespawnTargets);
       reapRuntimeUi(space, running, uiNames); // old UI gone before ensureManagerUp + revival create the new
@@ -2370,8 +2472,10 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     let managerError: unknown;
     try {
       await stopHub(space);
-      await ensureHub(space);
-      await ensureManagerUp(space, server);
+      await throughBlip("with the old manager already stopped", async () => {
+        await ensureHub(space);
+        await ensureManagerUp(space, server);
+      });
     } catch (e) {
       managerError = e;
     }

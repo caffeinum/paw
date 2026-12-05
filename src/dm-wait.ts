@@ -15,6 +15,7 @@
  */
 import { backoffMs } from "./broker-guard.ts";
 import type { Ledger } from "./peer-ledger.ts";
+import { reasonOf } from "./ux.ts";
 
 /** Default budget for the connect + presence wait. Covers a broker redeploy's usual gap. */
 export const DM_WAIT_MS = 20_000;
@@ -92,19 +93,51 @@ export function absentVerdict(o: { present: boolean; registered: boolean; onRost
 export const unknownAgentMessage = (name: string): string => `paw: no agent "${name}" present or known (\`paw ps\` for live names)`;
 
 export const waitingLine = (name: string): string => `waiting for ${name} to come back on the mesh…`;
-export const waitingForMeshLine = (server: string): string => `waiting for the mesh (${server}) to come back…`;
+export const waitingForMeshLine = (space: string, server: string): string => `waiting for the mesh of space ${space} (${server}) to come back…`;
 
 const secs = (ms: number): string => `${Math.round(ms / 1000)}s`;
 
-/** The budget ran out. Names WHICH half failed: the mesh itself, or the agent on a reachable mesh. Pure. */
-export function waitExpiredMessage(o: { name?: string; server: string; budgetMs: number; meshUp: boolean; lastError?: string }): string {
+/** The reason word for the last error a wait saw — never its raw text (src/ux.ts). paw's own
+ *  MeshUnreachableError carries its word, or none when the probe only learned that nothing answered;
+ *  a library error is reduced by {@link reasonOf}. Pure. */
+export function lastReason(e: Error): string | undefined {
+  if (e.name === "MeshUnreachableError") return (e as { reason?: string }).reason;
+  return reasonOf(e.message);
+}
+
+/** The budget ran out. Names WHICH half failed: the mesh itself (and its space), or the agent on a reachable
+ *  mesh. Pure. */
+export function waitExpiredMessage(o: { name?: string; space: string; server: string; budgetMs: number; meshUp: boolean; lastError?: Error }): string {
+  const why = o.lastError ? lastReason(o.lastError) : undefined;
   if (!o.meshUp)
     return (
-      `paw: mesh unreachable — ${o.server} did not come back within ${secs(o.budgetMs)}${o.lastError ? ` (${o.lastError})` : ""}; ` +
+      `paw: mesh unreachable — space ${o.space} (${o.server}) did not come back within ${secs(o.budgetMs)}${why ? ` (${why})` : ""}; ` +
       `${o.name ? `nothing was sent to "${o.name}"` : "nothing was sent"} (PAW_DM_WAIT / --wait-for <s> to wait longer)`
     );
   return (
     `paw: "${o.name}" stayed offline — the mesh is up but it did not come back within ${secs(o.budgetMs)}; nothing was sent ` +
     `(it is known from an earlier sighting, not registered here, so paw can't wake it — \`paw ps\` for live names, PAW_DM_WAIT / --wait-for <s> to wait longer)`
   );
+}
+
+/** ensure()'s own wait ran out at `paw dm`'s deadline (lifecycle.ts DeadlineError, naming what it waited on):
+ *  that is the whole dm's answer — nothing was published. Pure. */
+export const deadlineSpentMessage = (e: Error): string => `${e.message}; nothing was sent (PAW_DM_WAIT / --wait-for <s> to wait longer)`;
+
+/**
+ * The publish never got an ack: after the budget (`budgetMs`) or, for a budgetless send, after `tries` tries. Says
+ * only what paw knows. When an attempt may have been stored (src/mesh-publish.ts mayHaveLanded — an ack lost on a
+ * dropping link), the DM is NOT CONFIRMED and may still arrive; a re-run would be a NEW message, so it says to look
+ * for a reply first. When no attempt can have been stored, nothing was sent. Pure.
+ */
+export function unconfirmedMessage(o: { target: string; space: string; server: string; budgetMs?: number; tries: number; lastError: Error; landed: boolean }): string {
+  const within = o.budgetMs !== undefined ? `within ${secs(o.budgetMs)}` : `in ${o.tries} tries`;
+  const why = lastReason(o.lastError);
+  const mesh = `space ${o.space}'s mesh (${o.server})`;
+  if (o.landed)
+    return (
+      `paw: the DM to "${o.target}" is not confirmed — ${mesh} did not acknowledge it ${within}${why ? ` (${why})` : ""}. ` +
+      `It may still arrive: check \`paw inbox\` for a reply before sending it again (a re-send is a new message)`
+    );
+  return `paw: nothing was sent to "${o.target}" — ${mesh} did not take the DM ${within}${why ? ` (${why})` : ""}`;
 }

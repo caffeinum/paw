@@ -131,7 +131,7 @@ export function spaceDirs(): string[] {
 /** The keeper's write for every OTHER space whose manager runs on this machine (never starts one). */
 export async function recordLiveElsewhere(
   primary: string,
-  deps: { spaces?: () => string[]; managerUp?: (s: string) => boolean; ps?: (s: string) => Promise<{ ok: boolean; data?: unknown }>; record?: RecordDeps } = {},
+  deps: { spaces?: () => string[]; managerUp?: (s: string) => boolean; ps?: (s: string) => Promise<{ ok: boolean; data?: unknown }>; record?: RecordDeps; skip?: ReadonlySet<string> } = {},
 ): Promise<string[]> {
   const spaces = (deps.spaces ?? spaceDirs)();
   const managerUp = deps.managerUp ?? ((s: string) => managerProcs(s).length > 0);
@@ -146,7 +146,7 @@ export async function recordLiveElsewhere(
       ));
   const done: string[] = [];
   for (const space of spaces) {
-    if (space === primary || !managerUp(space)) continue;
+    if (space === primary || deps.skip?.has(space) || !managerUp(space)) continue;
     try {
       recordFromPs(space, await ps(space), deps.record);
       done.push(space);

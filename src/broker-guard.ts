@@ -24,6 +24,11 @@
  *    Past it a request fails as an unsent timeout and a publish is dropped — never thrown, a publish runs inside
  *    cotal's timers and subscription callbacks; a dial WAITS for the window (never fails, so it neither burns nats.js's
  *    maxReconnectAttempts nor fails a first connect). One loud line when a budget trips, one when it clears.
+ *  - DEADLINE: a one-shot verb with a budget of its own (`paw dm --wait-for`) sets {@link setBrokerDeadline}; no
+ *    fresh-connect backoff then waits past it, and no dial's timeout outlasts it by more than
+ *    {@link DEADLINE_DIAL_FLOOR_MS}. The verb's budget, not this guard's pacing, says when it gives up.
+ *  - TEARDOWN: a flush or drain on a connection that closes rejects (ClosedConnectionError) instead of hanging the
+ *    event loop out from under a CLI's top-level await (exit 13) — {@link guardTeardown}.
  *  - RETRY DELAYS: cotal's own fixed-cadence retry loops (describe re-publish, creds refresh, control dials, static
  *    reconcile, run take-back, attach reconnect) take their waits from {@link RETRY_HOOK}, which this sets; paw's
  *    patches on @cotal-ai/core, workspace, manager and the connector bundles read it and throw when it is absent.
@@ -63,6 +68,18 @@ export const GUARD_LOG = Symbol.for("paw.brokerGuardLog");
 export function setBrokerGuardLog(sink: ((line: string) => void) | undefined): void {
   (globalThis as unknown as Record<symbol, ((line: string) => void) | undefined>)[GUARD_LOG] = sink;
 }
+/** The process-global slot holding a one-shot verb's deadline (epoch ms on the guard's clock). Only a process whose
+ *  whole life is that verb sets it (bin/paw.ts for `paw dm`); a daemon never does. */
+export const DEADLINE = Symbol.for("paw.brokerDeadline");
+/** A dial started at or past the deadline still gets this long: the step that needs it (a send whose wait ended
+ *  as the broker came back) is the verb's last, and a dial cut shorter than a TLS handshake would fail it for nothing. */
+export const DEADLINE_DIAL_FLOOR_MS = 2_000;
+export function setBrokerDeadline(at: number | undefined): void {
+  (globalThis as unknown as Record<symbol, number | undefined>)[DEADLINE] = at;
+}
+const brokerDeadline = (): number | undefined => (globalThis as unknown as Record<symbol, number | undefined>)[DEADLINE];
+/** nats-core's dial timeout when the options set none. */
+const NATS_DIAL_TIMEOUT_MS = 20_000;
 export interface RetryHook {
   /** A flat retry loop's wait before attempt `attempt`: {@link backoffMs}. */
   backoffMs(attempt: number): number;
@@ -129,14 +146,23 @@ export class WindowBudget {
   }
 }
 
-type Options = { servers?: string | string[]; reconnectDelayHandler?: () => number };
+type Options = { servers?: string | string[]; reconnectDelayHandler?: () => number; timeout?: number };
+/** A pending PING's settle handle: nats-core's `deferred()` (a promise carrying its own reject). */
+interface Pong extends Promise<void> {
+  reject(e: Error): void;
+}
 interface ProtocolLike {
   options: Options;
   _closed?: boolean;
+  pongs: Pong[];
 }
 interface ProtocolClass {
   connect(this: unknown, options: Options, publisher: unknown): Promise<unknown>;
-  prototype: { dial(this: ProtocolLike, srv: unknown): Promise<void> };
+  prototype: {
+    dial(this: ProtocolLike, srv: unknown): Promise<void>;
+    close(this: ProtocolLike, err?: Error): Promise<void>;
+    flush(this: ProtocolLike, p?: Pong): Promise<void>;
+  };
 }
 interface ConnLike {
   options: Options;
@@ -156,6 +182,7 @@ export interface NatsClasses {
   NatsConnectionImpl: ConnClass;
   ProtocolHandler: ProtocolClass;
   TimeoutError: new (options?: ErrorOptions) => Error;
+  ClosedConnectionError: new () => Error;
 }
 
 export interface GuardOptions {
@@ -197,6 +224,33 @@ interface Trip {
   refused: number;
 }
 
+/**
+ * A flush or drain on a connection that closes settles. nats-core 3.4.0 rejects pending PINGs only when it resets for
+ * the next dial (`resetOutbound`), never in `close()`: a `drain()`/`flush()` sent while a link is down, whose dial loop
+ * then gives up (`maxReconnectAttempts` spent — paw's control rails allow one redial), waits forever on a promise
+ * nothing holds the event loop for. Node then drains the loop and a CLI exits 13, "unsettled top-level await", with no
+ * paw line (the chaos suite's B1/B5 runs). Here `close()` rejects every pong it leaves behind, and a flush after close —
+ * `drain()` flushes once more in its `finally` — rejects at once, both with nats.js's own ClosedConnectionError, as
+ * `flush()` on a closed connection already does.
+ */
+function guardTeardown(P: ProtocolClass, Closed: new () => Error): void {
+  const close = P.prototype.close;
+  P.prototype.close = async function (this: ProtocolLike, err?: Error) {
+    try {
+      return await close.call(this, err);
+    } finally {
+      for (const pong of this.pongs.splice(0)) pong.reject(new Closed());
+    }
+  };
+  const flush = P.prototype.flush;
+  P.prototype.flush = function (this: ProtocolLike, p?: Pong) {
+    if (!this._closed) return flush.call(this, p);
+    if (!p) return Promise.reject(new Closed());
+    p.reject(new Closed());
+    return p;
+  };
+}
+
 const INSTALLED = Symbol.for("paw.brokerGuard");
 const isTimeout = (e: unknown): boolean => (e as Error | undefined)?.name === "TimeoutError";
 /** A connect that failed for want of the server (refused, reset, unreachable, dial or TLS-handshake timeout — nats.js
@@ -209,6 +263,8 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   const host = nats.ProtocolHandler as unknown as Record<symbol, BrokerGuard | undefined>;
   const existing = host[INSTALLED];
   if (existing) return existing;
+  if (typeof nats.ClosedConnectionError !== "function")
+    throw new Error("paw broker guard: installBrokerGuard was not handed nats-core's ClosedConnectionError — a connector bundle's patch hook must pass errors.ClosedConnectionError beside TimeoutError (re-port the hook with `pnpm patch`)");
 
   const now = o.now ?? Date.now;
   const random = o.random ?? Math.random;
@@ -246,10 +302,16 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
     }
     return s.drawn;
   };
+  /** The ms to the process's deadline ({@link setBrokerDeadline}); Infinity when none is set. */
+  const untilDeadline = (): number => {
+    const at = brokerDeadline();
+    return at === undefined ? Infinity : Math.max(0, at - now());
+  };
   const unsent = (timeoutMs: number, why: string): Promise<never> =>
     new Promise((_, reject) => setTimeout(() => reject(new nats.TimeoutError({ cause: new Error(`paw broker guard: not sent — ${why}`) })), timeoutMs));
 
   const P = nats.ProtocolHandler;
+  guardTeardown(P, nats.ClosedConnectionError);
   const connect = P.connect;
   P.connect = async function (this: unknown, options: Options, publisher: unknown) {
     const server = serverOf(options);
@@ -258,7 +320,7 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
     options.reconnectDelayHandler = () => drawn(st, st.attempts);
     let fresh = servers.get(server);
     if (!fresh) servers.set(server, (fresh = { fails: 0, lastFailAt: 0, drawnFor: -1, drawn: 0 }));
-    const wait = drawn(fresh, fresh.fails) - (now() - fresh.lastFailAt);
+    const wait = Math.min(drawn(fresh, fresh.fails) - (now() - fresh.lastFailAt), untilDeadline());
     if (fresh.fails && wait > 0) await new Promise((r) => setTimeout(r, wait));
     try {
       const h = await connect.call(this, options, publisher);
@@ -293,7 +355,14 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
       log(`paw broker guard: ✓ the dial budget clears — ${dials.waited} dials waited for it (${who})`);
       dials.waited = 0;
     }
-    await dial.call(this, srv);
+    const left = untilDeadline();
+    const own = this.options.timeout;
+    if (left !== Infinity) this.options.timeout = Math.min(own || NATS_DIAL_TIMEOUT_MS, Math.max(DEADLINE_DIAL_FLOOR_MS, left));
+    try {
+      await dial.call(this, srv);
+    } finally {
+      this.options.timeout = own;
+    }
     if (st) {
       st.okAt = now();
       st.timeouts = 0;

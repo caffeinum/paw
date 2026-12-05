@@ -25,7 +25,9 @@ import {
   humanEndpointAuth,
   cliRestartConsent,
   ensureAgentSpawned,
+  FIRST_SPAWN_READY_MS,
   SeatAliveError,
+  SPAWN_READY_MS,
   stuckWarning,
   type RestartConsent,
   folderForName,
@@ -39,8 +41,8 @@ import {
 } from "./addressing.ts";
 import { isAddressHandle, resolveAddress } from "./address.ts";
 import { classifyEndpointError } from "./conn-state.ts";
-import { absentVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
-import { draftDm, publishDraft } from "./mesh-publish.ts";
+import { absentVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
+import { draftDm, mayHaveLanded, publishDraft } from "./mesh-publish.ts";
 import { readLedger } from "./peer-ledger.ts";
 import { withManagerControl } from "./control.ts";
 import { attachedPlaceholders, composeMessage, peelWords, stageAttachment } from "./images.ts";
@@ -60,10 +62,11 @@ const c = { dim: wrap("2"), cyan: wrap("36"), red: wrap("31") };
 const errDim = (s: string) => (process.stderr.isTTY ? `\x1b[2m${s}\x1b[0m` : s);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** One deadline shared by the connect wait and the presence wait (src/dm-wait.ts). */
-interface Budget {
+/** One deadline shared by the connect wait, the presence wait and the publish (src/dm-wait.ts). */
+export interface Budget {
   ms: number;
   deadline: number;
+  space: string;
   server: string;
 }
 const left = (b: Budget) => Math.max(0, b.deadline - Date.now());
@@ -109,26 +112,58 @@ function parseArgs(argv: string[]): Args {
  *  A REUSED live agent is already provisioned — its start-reply/presence id is usable at once. */
 export const FRESH_SPAWN_MS = 20_000;
 export const LIVE_AGENT_MS = 8_000;
+/** How long a send waits for a seat that is still starting to join: the rest of a fresh session's boot
+ *  window, of which the wake gate already spent {@link SPAWN_READY_MS}. */
+export const STARTING_JOIN_MS = FIRST_SPAWN_READY_MS - SPAWN_READY_MS;
 
-export async function readyId(ep: CotalEndpoint, name: string, r: { spawned: boolean; id?: string; starting?: true; stuck?: string }): Promise<string> {
-  if (r.stuck) {
-    // The gate gave up restarting it (it never reached the mesh): queue to its durable inbox, say so loudly.
-    if (!r.id) throw new Error(`paw: ${stuckWarning(name, r.stuck, false)} — and it has no mesh address, so nothing could be queued`);
-    console.error(stuckWarning(name, r.stuck, true));
-    return r.id;
+/** A woken seat never joined the mesh in time, so nothing was published to it. */
+export class NotJoinedError extends Error {
+  override name = "NotJoinedError";
+  readonly agent: string;
+  constructor(message: string, agent: string) {
+    super(message);
+    this.agent = agent;
   }
-  if (r.starting) {
-    // Its process runs but it isn't on the mesh yet (ensureAgentSpawned said so). Its principal is
-    // allocated, so the message goes to its durable inbox and lands when the seat drains it.
-    const live = await waitForPeerId(ep, name, LIVE_AGENT_MS);
+}
+
+/**
+ * A seat the wake gate left starting or stuck is sent to only once it is seen live. Its allocated principal
+ * is no proof that its DM inbox exists: on an open mesh (paw's default) the seat creates its durable when it
+ * connects, starting at the DM stream's frontier, so a message stored before that is acked and never
+ * delivered (chaos B4 `1-exit0-lost`). Presence is the proof — cotal binds a seat's consumers before it
+ * publishes presence. Not live in time → {@link NotJoinedError}, nothing sent.
+ */
+export async function readyId(
+  ep: Pick<CotalEndpoint, "getRoster">,
+  name: string,
+  r: { spawned: boolean; id?: string; starting?: true; stuck?: string },
+  waits: { startingMs: number; stuckMs: number; freshMs?: number; liveMs?: number } = { startingMs: STARTING_JOIN_MS, stuckMs: LIVE_AGENT_MS },
+): Promise<string> {
+  if (r.stuck || r.starting) {
+    const ms = r.stuck ? waits.stuckMs : waits.startingMs;
+    if (!r.stuck) console.error(errDim(`paw: "${name}" is still starting — waiting up to ${Math.round(ms / 1000)}s for it to join the mesh before sending…`));
+    const live = await waitForPeerId(ep, name, ms);
     if (live) return live;
-    if (!r.id) throw new Error(`paw: "${name}" is still starting and has no mesh address yet — retry once \`paw status\` shows it live`);
-    console.error(`paw: "${name}" is still starting — the message will be delivered by its durable inbox`);
-    return r.id;
+    throw new NotJoinedError(
+      r.stuck
+        ? `paw: ${stuckWarning(name, r.stuck)} — the DM was NOT sent`
+        : `paw: "${name}" is still starting and did not join the mesh within ${Math.round(ms / 1000)}s more — the DM was NOT sent (a seat that hasn't joined has no inbox to hold it)`,
+      name,
+    );
   }
-  const id = r.spawned ? await waitForPeerId(ep, name, FRESH_SPAWN_MS) : (r.id ?? (await waitForPeerId(ep, name, LIVE_AGENT_MS)));
-  if (!id) throw new Error(`paw: agent "${name}" did not come up in time`);
+  if (!r.spawned && r.id) return r.id;
+  const ms = r.spawned ? (waits.freshMs ?? FRESH_SPAWN_MS) : (waits.liveMs ?? LIVE_AGENT_MS);
+  const id = await waitForPeerId(ep, name, ms);
+  if (!id) throw new NotJoinedError(`paw: "${name}" did not come up on the mesh within ${Math.round(ms / 1000)}s — the DM was NOT sent`, name);
   return id;
+}
+
+/** readyId's waits under `paw dm`'s one deadline: a seat that isn't on the mesh yet is waited for as long as
+ *  the verb's budget has left — never less than the fixed floors (a `--wait-for 25` dm gave up after the 8s
+ *  live-agent floor, chaos B1 `4-budget`). */
+export function budgetWaits(budget: Budget): { startingMs: number; stuckMs: number; freshMs: number; liveMs: number } {
+  const rest = left(budget);
+  return { startingMs: STARTING_JOIN_MS, stuckMs: LIVE_AGENT_MS, freshMs: Math.max(FRESH_SPAWN_MS, rest), liveMs: Math.max(LIVE_AGENT_MS, rest) };
 }
 
 async function resolveTarget(
@@ -161,7 +196,7 @@ async function resolveTarget(
         ? setFolderName(space, addr.cwd, addr.name).name
         : resolveFolderAgent(space, addr.cwd);
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd: addr.cwd, model, brief: addr.brief, kind: addr.kind, restartLive }));
-    return { id: await readyId(ep, name, r), name };
+    return { id: await readyId(ep, name, r, budgetWaits(budget)), name };
   }
   let folder: string | undefined;
   try {
@@ -174,7 +209,7 @@ async function resolveTarget(
     // folder's default agent; registerInstance fails loud if the name collides with any known agent.
     const name = nameFlag ? registerInstance(space, folder, nameFlag) : resolveFolderAgent(space, folder);
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd: folder, model, restartLive }));
-    return { id: await readyId(ep, name, r), name };
+    return { id: await readyId(ep, name, r, budgetWaits(budget)), name };
   }
 
   // An agent name: --name is meaningless here — a bare name already IS the address (an extra is minted
@@ -213,7 +248,7 @@ async function resolveByName(
   if (verdict === "send") return { id: present!.card.id, name: present!.card.name };
   if (verdict === "wake") {
     const r = await withManagerControl(space, server, (ctl) => ensureAgentSpawned(ctl, { space, name: target, cwd: home!, model, restartLive }));
-    return { id: await readyId(ep, target, r), name: target };
+    return { id: await readyId(ep, target, r, budgetWaits(budget)), name: target };
   }
   if (verdict === "unknown") throw new Error(unknownAgentMessage(target));
   // Known (seen on this mesh) but not here right now — a broker redeploy / reconnect gap. Wait, bounded.
@@ -221,7 +256,7 @@ async function resolveByName(
   await waitForPeerId(ep, target, left(budget));
   const back = live(target);
   if (back) return { id: back.card.id, name: back.card.name };
-  throw new Error(waitExpiredMessage({ name: target, server: budget.server, budgetMs: budget.ms, meshUp: ep.presenceView().state === "current" }));
+  throw new Error(waitExpiredMessage({ name: target, space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: ep.presenceView().state === "current" }));
 }
 
 /** POSIX single-quote a word for a copy-pasteable command line. Pure. */
@@ -235,39 +270,61 @@ export function notSentMessage(e: SeatAliveError, text: string): string {
   return `${e.message}\npaw: "${e.agent}" is alive (pid ${e.pids.join(", ")}) — the DM was NOT sent. Retry once it's reachable: paw dm ${e.agent}#${e.space} ${shellQuote(text)}`;
 }
 
+/** Resolving the target publishes nothing, so a failure there is a DM NOT sent — said once, after paw's
+ *  own line (a spawn the manager didn't answer read only `failed to start agent "s3" (timeout)`, chaos
+ *  B1/B4 `no-reason`). Pure. */
+export function unresolvedMessage(e: Error, target: string): string {
+  return /\b(?:not sent|nothing was sent)\b/i.test(e.message) ? e.message : `${e.message}\npaw: the DM to "${target}" was NOT sent`;
+}
+
+/** A woken seat that never joined: the refusal plus the exact command that sends it once it is live. Pure. */
+export function notJoinedMessage(e: NotJoinedError, space: string, text: string): string {
+  return `${e.message}\npaw: retry once it's live: paw dm ${e.agent}#${space} ${shellQuote(text)}`;
+}
+
 /** `ep.start()`, waiting out a DOWN mesh (refused/reset/DNS/timeout) within the budget. Auth and anything
  *  unrecognised still throw at once. Re-calling start() on the same endpoint is safe (startResilient). */
 function startWithin(ep: CotalEndpoint, budget: Budget): Promise<void> {
   return retryUntil(() => ep.start(), {
     deadline: budget.deadline,
     retryable: (e) => classifyEndpointError(e) === "transient",
-    onWait: () => console.error(errDim(waitingForMeshLine(budget.server))),
-    expired: (e) => new Error(waitExpiredMessage({ server: budget.server, budgetMs: budget.ms, meshUp: false, lastError: e.message })),
+    onWait: () => console.error(errDim(waitingForMeshLine(budget.space, budget.server))),
+    expired: (e) => new Error(waitExpiredMessage({ space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: false, lastError: e }), { cause: e }),
   });
 }
+
+/** A budgetless send ({@link sendToPeerId}) tries this many times. */
+export const BUDGETLESS_TRIES = 6;
+const PUBLISH_RETRY_MS = 800;
 
 /** Send, tolerating the boot-race window and a reconnecting link. A just-spawned agent publishes PRESENCE
  *  before it runs `ensureStreams` (cotal endpoint boot order), so a send right after presence can hit a
  *  not-yet-created DM stream ("jetstream is not enabled"); a publish mid-reconnect times out or finds no
- *  `js`. Both are transient, so retry — at least 6 tries, and on until the wait budget ends. Every retry
- *  re-publishes the SAME drafted message (paw-owned id → JetStream `msgID` dedup), so an attempt whose ack
- *  was lost but that did land is not delivered twice. A non-transient error (bad recipient) fails fast. */
-async function unicastResilient(ep: CotalEndpoint, id: string, text: string, budget?: Budget): Promise<void> {
+ *  `js`. Both are transient, so retry. With a `budget` its deadline is the only bound: one try always (each
+ *  waits at most nats.js's JetStream ack timeout), then more only while time is left — no floor of tries past
+ *  it (chaos B1 4-budget). Without one, {@link BUDGETLESS_TRIES}. Every retry re-publishes the SAME drafted
+ *  message (paw-owned id → JetStream `msgID` dedup), so an attempt whose ack was lost but that did land is not
+ *  delivered twice. When none is acked it says what paw knows ({@link unconfirmedMessage}): not confirmed when
+ *  a copy may have landed, nothing sent when none can have. A non-transient error (bad recipient) fails fast.
+ *  Exported for check:dm-deadline. */
+export async function unicastResilient(ep: CotalEndpoint, id: string, text: string, o: { target: string; space: string; server: string; budget?: Budget }): Promise<void> {
   const bootRace = (m: string) => /jetstream is not enabled|no stream|stream not found|no responders|timeout|503/i.test(m);
   const msg = draftDm(ep, id, text);
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 6 || (budget && left(budget) > 0); attempt++) {
+  const more = (tries: number) => (o.budget ? left(o.budget) > 0 : tries < BUDGETLESS_TRIES);
+  let landed = false;
+  for (let tries = 1; ; tries++) {
     try {
       await publishDraft(ep, msg);
       return;
     } catch (e) {
-      lastErr = e;
-      const err = e as Error;
-      if (!bootRace(err.message) && classifyEndpointError(err) !== "transient") throw e;
-      await sleep(800);
+      const err = e instanceof Error ? e : new Error(String(e));
+      if (!bootRace(err.message) && classifyEndpointError(err) !== "transient") throw err;
+      landed ||= mayHaveLanded(err);
+      if (!more(tries))
+        throw new Error(unconfirmedMessage({ target: o.target, space: o.space, server: o.server, budgetMs: o.budget?.ms, tries, lastError: err, landed }), { cause: err });
+      await sleep(o.budget ? Math.min(PUBLISH_RETRY_MS, left(o.budget)) : PUBLISH_RETRY_MS);
     }
   }
-  throw lastErr;
 }
 
 /**
@@ -301,7 +358,7 @@ export async function sendAsYou(opts: {
 }): Promise<{ name: string; from: string }> {
   const { space, server, target, text, model, name: nameFlag, restartLive, byName = false, sender } = opts;
   const waitMs = opts.waitMs ?? dmWaitMs(undefined);
-  const budget: Budget = { ms: waitMs, deadline: dmDeadline(waitMs), server };
+  const budget: Budget = { ms: waitMs, deadline: dmDeadline(waitMs), space, server };
   if (!byName) assertUnambiguousTarget(space, target); // a bare token that's BOTH a known name and a folder here → fail loud
 
   // Pure sender: watch the roster to resolve/spawn the target, but don't register presence (the mailbox
@@ -318,13 +375,15 @@ export async function sendAsYou(opts: {
     await startWithin(ep, budget);
     const tgt = await resolveTarget(ep, space, server, target, model, nameFlag, restartLive, byName, budget).catch((e: unknown) => {
       if (e instanceof SeatAliveError) throw new Error(notSentMessage(e, text));
-      throw e;
+      if (e instanceof NotJoinedError) throw new Error(notJoinedMessage(e, space, text), { cause: e });
+      if (!(e instanceof Error)) throw e;
+      throw new Error(unresolvedMessage(e, target), { cause: e });
     });
     // Attachments are paths on THIS machine — an agent running elsewhere would be told about files it can't open.
     const files = attachedPlaceholders(text);
     const away = files.length ? runsElsewhere(space, tgt.name, ep.getRoster().find((p) => p.card.id === tgt.id)?.card) : undefined;
     if (away) throw new Error(`paw: ${elsewhereFiles(tgt.name, away, files)}`);
-    await unicastResilient(ep, tgt.id, text, budget);
+    await unicastResilient(ep, tgt.id, text, { target: tgt.name, space, server, budget });
     return { name: tgt.name, from: ep.card.id };
   } finally {
     await ep.stop().catch(() => {});
@@ -344,7 +403,7 @@ export async function sendToPeerId(opts: { space: string; server: string; id: st
   ep.on("error", (e: Error) => console.error(c.red("! " + e.message)));
   await ep.start();
   try {
-    await unicastResilient(ep, id, text);
+    await unicastResilient(ep, id, text, { target: id, space, server });
     return { from: ep.card.id };
   } finally {
     await ep.stop().catch(() => {});

@@ -293,8 +293,39 @@ try {
       },
     });
     assert(loud.join() === "a,b" && revived.includes("b"), "one space failing doesn't stop the next");
+    const hungRevived: string[] = [];
+    const hungDone = await revive.revivePendingElsewhere("global", { spaces: () => ["alpha", "team2027"], managerUp: () => true, revive: async (s) => void hungRevived.push(s), skip: new Set(["alpha"]) });
+    assert(hungRevived.join() === "team2027" && hungDone.join() === "team2027", `a space the hang watch just found silent is not revived this tick — its list stands (${hungRevived.join()})`);
     const g = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "global.ts"), "utf8");
-    assert(/othersAfter[\s\S]{0,200}revivePendingElsewhere\(space\)/.test(g), "the keeper tick runs it for the other spaces");
+    assert(/const othersAfter[\s\S]{0,500}revivePendingElsewhere\(space, \{ skip \}\)/.test(g), "the keeper tick runs it for the other spaces, skipping the ones the hang watch found silent");
+  }
+
+  // ---- restart waits out a mesh blip (chaos B5: an 8s broker restart right after the stop left no manager) ----
+  {
+    const { restartThroughMeshBlip, MeshUnreachableError } = await import("../src/lifecycle.ts");
+    const nats = await import("@nats-io/transport-node");
+    let calls = 0;
+    const back = await restartThroughMeshBlip("beta", "nats://x", "mid-restart", async () => {
+      if (++calls < 3) throw new nats.errors.TimeoutError();
+      return "up";
+    }, 5_000);
+    assert(back === "up" && calls === 3, `a raw nats timeout during the restart is waited out, then the step runs (${calls} tries)`);
+    let loudCalls = 0;
+    const loud = await restartThroughMeshBlip("beta", "nats://x", "mid-restart", async () => {
+      loudCalls++;
+      throw new Error("paw: space beta's issued-authority store predates bounded retention");
+    }, 5_000).catch((e: Error) => e);
+    assert(loud instanceof Error && loudCalls === 1 && /predates/.test(loud.message), "a refusal is never retried");
+    const t0 = Date.now();
+    const gone = await restartThroughMeshBlip("beta", "nats://x", "with the old manager already stopped", async () => {
+      throw new nats.errors.TimeoutError();
+    }, 1_500).catch((e: Error) => e);
+    assert(
+      gone instanceof MeshUnreachableError && Date.now() - t0 < 4_000 && /space beta \(nats:\/\/x\) did not come back within 2s with the old manager already stopped \(no answer\)/.test(gone.message),
+      `a mesh that stays down ends in a MeshUnreachableError naming the space, the step and a reason word (${(gone as Error).message})`,
+    );
+    const rm = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "lifecycle.ts"), "utf8");
+    assert(/throughBlip\("with the old manager already stopped", async \(\) => \{\s*await ensureHub\(space\);\s*await ensureManagerUp\(space, server\);/.test(rm), "restartManager brings the new manager up through the blip wait");
   }
 } finally {
   rmSync(HOME, { recursive: true, force: true });

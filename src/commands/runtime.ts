@@ -319,7 +319,7 @@ async function restart(argv: string[]): Promise<void> {
       const res = await restartAgent(ctl, { space, name: agent, cwd: folder, progress: (line) => console.log(c.dim(`  ${line}`)) });
       console.log(
         res.starting
-          ? `${c.yellow("…")} ${agent}'s process runs but it hasn't reached the mesh yet ${c.dim("— messages wait in its durable inbox; `paw status` shows when it's up")}`
+          ? `${c.yellow("…")} ${agent}'s process runs but it hasn't reached the mesh yet ${c.dim("— a dm to it is sent once it joins; `paw status` shows when it's up")}`
           : res.elsewhere
           ? `${c.yellow("⚠")} ${agent} ${elsewhereOutcome(res.elsewhere)}`
           : res.restarted

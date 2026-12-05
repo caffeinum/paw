@@ -129,6 +129,13 @@ the mesh … hard-pinned name already held by a live incarnation". The holder wa
   `sleep-yield-ack` in its root's manager-features.json) is said out loud and the old retry path is used.
 - `.json` beside `.waking` = asleep (the `.json` wins); the host folds the stale `.waking` in (earlier cursor,
   union of forwarded) and `sleepAgent` clears it when it records a sleep. `prepareWake` stamps `wakeRequestedAt`.
+- **The re-sleep keeps the earlier cursor, but not over what the slept seat read live (chaos, 2026-12-05).** A wake
+  that failed once (`.waking`, on the 1m backoff) then a `paw dm` that started the seat itself: the seat ran ~1 min,
+  took three dms, a cron one-shot and a RECALL on its OWN subject, and was slept again before the host reconciled.
+  The new record kept the first sleep's cursor with the new seat as `lastId`, so the next wake re-published all five
+  ("[sent 1m ago, while you were asleep]", under new ids) — B1 `2-not-once`, B2 `1-twice`, B4 `1-twice`, B10
+  `1-one-shot` on every seed. `sleepAgent` now reads the slept seat's subject between the two cursors
+  (`dmSeqsBetween`) and adds those seqs to `forwarded`; the stand-in's backlog from the earlier cursor stays owed.
 - `paw restart --mailbox [--space s]` restarts only the mailbox (beacon + sleep host); no agent is touched.
 - `paw status <name>` threw `no agent` for EVERY single name since #96 (the roster-only filter ran the throwing
   `selectRows` over an empty set); `wantedNames` is the non-throwing filter. `paw ps` / `paw ls` = status.

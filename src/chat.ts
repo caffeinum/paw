@@ -89,7 +89,7 @@ import {
   stillThere,
   type Attachment,
 } from "./images.ts";
-import { FRESH_SPAWN_MS, LIVE_AGENT_MS } from "./dm.ts";
+import { FRESH_SPAWN_MS, LIVE_AGENT_MS, STARTING_JOIN_MS } from "./dm.ts";
 import { messageText as textOf, type Entry as FeedEntry } from "./feed.ts";
 import { forwardedFrom, isForwardOf, withoutForwardNote } from "./forward-mark.ts";
 import { MAX_PEER_IDS, omittedInView, peerMsg, remoteNoPastIdsNote, readOwnConversation, readPeerTraffic, startEcho, tapAgentTraffic, tapOwnSubject, tapPeerTraffic } from "./chat-own.ts";
@@ -3755,7 +3755,6 @@ async function chat(argv: string[]): Promise<void> {
           // wake (respawn) an agent on the word of a roster that hasn't loaded.
           const fresh = await rosterReady();
           let peer = fresh ? findPeer(to) : needEp().getRoster().find((p) => p.card.name.toLowerCase() === to.toLowerCase() && p.card.id !== me && presenceIsLive(p.status));
-          let stuckId: string | undefined; // a stuck seat's inbox address: queue there instead of stranding
           if (!fresh && !peer) emit(c.dim(`(presence still loading — not waking ${to} from a roster that hasn't loaded)`));
           // Another machine's agent, offline: nothing here can start it — switch to it and hold lines.
           const awayTo = fresh && (!peer || !presenceIsLive(peer.status)) ? awayTargetFor(peer?.card.name ?? to) : undefined;
@@ -3787,10 +3786,9 @@ async function chat(argv: string[]): Promise<void> {
               emit(c.dim(`↻ ${to} is offline — respawning from ${home}…`));
               try {
                 const r = await withManager((ctl) => ensureAgentSpawned(ctl, { space, name: to, cwd: home, model, ...(restart ? { restartLive: "allow" as const } : {}) }));
-                if (r.stuck) {
-                  emit(c.yellow(stuckWarning(to, r.stuck, !!body && !!r.id)));
-                  stuckId = r.id;
-                }
+                // A stuck or still-starting seat is no address until it joins: its DM inbox may not exist
+                // yet (src/dm.ts readyId), so the line waits for its presence below or is kept.
+                if (r.stuck) emit(c.yellow(stuckWarning(to, r.stuck)));
                 // A COLD start — a fresh claude resuming a days-old session — takes well over the 8s
                 // this used to allow, so it reported "couldn't be respawned" against an agent that was
                 // simply still booting, while `paw dm` (which waits 20s) woke the SAME agent fine. One
@@ -3803,17 +3801,7 @@ async function chat(argv: string[]): Promise<void> {
               }
             }
           }
-          if (stuckId) {
-            const switched = to.toLowerCase() !== curName?.toLowerCase();
-            if (to !== curName) bang = false;
-            curId = stuckId;
-            targetLost = undefined;
-            curName = to;
-            if (filter?.kind === "agent") filter = { kind: "agent", name: to };
-            syncPrompt();
-            if (switched) loadBacklog(curName);
-            if (body) sendDm(curName, curId, flush(body, curName), false);
-          } else if (!peer) {
+          if (!peer) {
             const mentionTo = body && fresh && !opts.replay && curName && curId && !targetLost && to.toLowerCase() !== curName.toLowerCase() ? curName : undefined;
             if (mentionTo && retryMention === text) {
               sendDm(mentionTo, curId!, flush(text, mentionTo));
@@ -4359,16 +4347,27 @@ async function chat(argv: string[]): Promise<void> {
             // and Ctrl-C.
             fields.status = okSlot(
               r.stuck
-                ? c.yellow(stuckWarning(name, r.stuck, true))
+                ? c.yellow(stuckWarning(name, r.stuck))
                 : r.starting
-                  ? c.yellow(`${LOADER} still starting — messages wait in its inbox`)
+                  ? c.yellow(`${LOADER} still starting — what you type is sent once it joins the mesh`)
                   : r.spawned
                     ? c.green(`${LOADER} new agent starting up`) + c.dim(` — a cold start can take up to ${Math.round(FRESH_SPAWN_MS / 1000)}s`)
                     : undefined,
             );
             updateBanner();
             setPhase("roster");
-            curId = r.id ?? (await waitForPeerId(ep!, name, r.spawned ? FRESH_SPAWN_MS : LIVE_AGENT_MS, signal));
+            // A stuck or still-starting seat's id is no address until it joins (src/dm.ts readyId): wait for
+            // its presence, else it is unreachable and lines to it are kept, not sent.
+            if (r.stuck || r.starting) {
+              const joinMs = r.stuck ? LIVE_AGENT_MS : STARTING_JOIN_MS;
+              curId = await waitForPeerId(ep!, name, joinMs, signal);
+              if (curId) fields.status = okSlot(undefined);
+              else
+                targetLost = {
+                  name,
+                  reason: r.stuck ? `paw: ${stuckWarning(name, r.stuck)}` : `paw: "${name}" is still starting and did not join the mesh within ${Math.round(joinMs / 1000)}s more`,
+                };
+            } else curId = r.id ?? (await waitForPeerId(ep!, name, r.spawned ? FRESH_SPAWN_MS : LIVE_AGENT_MS, signal));
           } else if (lookup === "pending") {
             setPhase("roster");
             await settleLookup(name, signal);

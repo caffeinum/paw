@@ -191,6 +191,18 @@ export async function dmsSince(space: string, name: string, filters: string[], c
   }
 }
 
+/** The seqs stored on `filter` in (afterSeq, uptoSeq] — what a seat that ran between two sleeps took live. */
+export async function dmSeqsBetween(space: string, name: string, filter: string, afterSeq: number, uptoSeq: number, server = pawServer(space)): Promise<number[]> {
+  if (uptoSeq <= afterSeq) return [];
+  const held = await openWatch(space, server, name, [filter], "cli");
+  try {
+    const { msgs } = await readFiltered(held.nc, space, filter, afterSeq, watchConsumerName(space, name, "cli", 0));
+    return msgs.filter((m) => m.seq <= uptoSeq).map((m) => m.seq);
+  } finally {
+    await held.nc.close().catch(() => {});
+  }
+}
+
 /** Every DM stored on `filters` after `cursorSeq`, oldest first (one filter-pinned read per subject). */
 async function readBacklog(nc: NatsConnection, space: string, name: string, filters: string[], cursorSeq: number): Promise<Array<{ subject: string; seq: number; data: Record<string, unknown> }>> {
   const last = await dmLastSeqOn(nc, space);
@@ -410,7 +422,7 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
         if (r.starting) {
           // Its seat runs but isn't on the mesh yet. Not a failed wake: keep the stand-in and the backlog,
           // and wait for THIS seat — the next tick asks the gate again, which won't restart a booting seat.
-          if (!booting.has(name)) sleepLog(space, r.stuck ? `${stuckWarning(name, r.stuck, false)} — stand-in + backlog kept (${why})` : `${name} is still starting — waiting for its seat (stand-in kept, ${why})`);
+          if (!booting.has(name)) sleepLog(space, r.stuck ? `${stuckWarning(name, r.stuck)} — stand-in + backlog kept (${why})` : `${name} is still starting — waiting for its seat (stand-in kept, ${why})`);
           booting.add(name);
           return;
         }

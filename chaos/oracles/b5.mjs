@@ -26,13 +26,18 @@ export function b5(ix) {
     const after = c.end;
     const mgrBefore = managerTrees(sampleAt(ix, c.start - 1)?.procs ?? [], "beta").map((p) => `${p.pid}:${p.start}`);
     const mgrAfter = managerTrees(sampleAt(ix, Math.min(after + BOUND, ix.endAt))?.procs ?? [], "beta").map((p) => `${p.pid}:${p.start}`);
-    if (mgrBefore.length && mgrAfter.length && !mgrAfter.some((m) => mgrBefore.includes(m))) lv.managerPidChanged = true;
+    // A recovery after a failed restart that left NO manager (its stderr says `manager: DOWN`) replaces nothing: ∅ → a
+    // new manager is the revival. A primary restart always had one to replace.
+    const fromNone = !!restartName && c.recoverOf !== undefined && c.recoverOf !== null && !mgrBefore.length;
+    if ((mgrBefore.length || fromNone) && mgrAfter.length && !mgrAfter.some((m) => mgrBefore.includes(m))) lv.managerPidChanged = true;
     else v.push({ rule: "1-manager-same", msg: `${label}: beta's manager ${mgrBefore.join(",") || "∅"} → ${mgrAfter.join(",") || "∅"} — the restart did not replace it`, refs: [ref(c)] });
     // live set from `paw status --json` (the after-probe for this restart) and the observer's roster
     const st = ix.clis.find((s) => s.argv[0] === "status" && s.restart === restartName && s.phase === "after" && s.exit === 0 && s.start >= after - 5_000);
     const rows = st && statusRows(st);
     const liveSt = rows ? new Set(rows.filter((r) => r.live === true).map((r) => r.name)) : null;
-    const roster = [...ix.roster].reverse().find((r) => r.space === "beta" && r.t <= after + BOUND && r.t >= after);
+    // The last reading in the bound that SAW the space: an empty roster is the observer blind (the B10 broker outage
+    // can start inside r1's 3-min bound once the restart waits out its own transient fault), never "nobody is live".
+    const roster = [...ix.roster].reverse().find((r) => r.space === "beta" && r.t <= after + BOUND && r.t >= after && r.peers.length > 0);
     const liveRoster = roster ? new Set(roster.peers.filter((p) => p.kind === "agent" && p.status !== "offline").map((p) => p.name)) : null;
     for (const [what, set] of [["`paw status --json`", liveSt], ["the observer's roster", liveRoster]]) {
       if (!set) {
