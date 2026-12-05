@@ -381,8 +381,11 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
       const replyClear = () => !B2_REPLY_FAULTS.has(c.fault) || tl.clear(at - 45 * S, at + len, "restart");
       // a nats-down carries B2's outage reply, whose dm goes 40s ahead: that dm needs a working link (4242 round 3: it
       // ran inside the proxy-disable before, "space beta is busy", and B2 was vacuous)
+      // nor over a B4 failing variant's cleanup stop + recovery dm (4242 round 3b: a proxy-disable at 1115s failed
+      // never-join's cleanup stop, the recovery waited out its budget behind the lock, and s3 stayed down)
+      const recClear = () => !c.net || tl.clear(at - 5 * S, at + len + 30 * S, "b4rec");
       const leadClear = () => c.fault !== "nats-down" || (tl.clear(at - 45 * S, at, "net") && tl.clear(at - 45 * S, at, "lane"));
-      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && leadClear() && clearOfBursts(c, at, len))) at += 5 * S;
+      while (at + len < chaosTo && !(tl.clear(at, at + len + 10 * S, "net") && tl.clear(at - gap, at + len + gap, "lane") && apart() && replyClear() && leadClear() && recClear() && clearOfBursts(c, at, len))) at += 5 * S;
       if (at + len >= chaosTo) continue;
       lane.push({ ...c, at, len });
       tl.add(`lane-${c.fault}-${at}`, at, at + len, c.net ? ["lane", "fault"] : ["lane"]);
