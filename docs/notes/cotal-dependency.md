@@ -176,7 +176,9 @@ declaration — `marketplace update` then answers "not found", `add` refuses a s
 HEAD must be it, its `claude-plugin/cotal` plugin.json version must equal the connector's, a cached copy of that
 version must hold either the clone's or paw's patched runtime (anything else is refused; the launch writes paw's
 — `preparePluginCache`: copies the plugin from the clone when claude has no cache yet, replaces each runtime file
-still the clone's with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal`
+still the clone's — or another paw release's patched one (it carries paw's `/* paw patch:` marker; the cache is shared and
+keeps the last launch's bytes, so every release whose patches/ hunks changed finds the previous one there, which read as
+foreign refused every launch and the release pre-flight, `check:plugin-cache`) — with node_modules' patched one, and throws unless all are paw's); no user-scope enable, no user `cotal`
 MCP entry; an install record (`installed_plugins.json`) is optional, but one must name this version's cache dir.
 `paw plugin pin` (src/commands/plugin.ts) is THE fix for every pin problem, the operator's one user-scope step: it writes the
 pinned declaration (`$CLAUDE_CONFIG_DIR` honoured, paw's settings lock, other keys kept), then `claude plugin marketplace add

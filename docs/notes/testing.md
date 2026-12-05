@@ -30,6 +30,9 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   rejects ClosedConnectionError and the process exits 0, cotal's `drainAndClose` settles within 2s, and without the
   guard the same cases still exit 13 (if that turns green, nats.js fixed it upstream — re-check the guard); a guard
   install missing ClosedConnectionError (a connector hook not re-ported) throws. Re-run on every nats bump.
+  `scripts/check-plugin-cache.ts` (`pnpm check:plugin-cache`) — claude's shared cotal plugin cache after a release whose
+  connector patch changed: another paw release's patched bundle (paw's marker) is no doctor problem and is rewritten at
+  launch, a bundle that is neither paw's nor the clone's still refuses, the clone's own is rewritten. Throwaway config dir.
   `scripts/check-commands.ts` (`pnpm check:commands`) — the native commands' registration
   (summary/usage present) + pure helpers (formatPs, resolveStopName, stripChannel, formatWhen,
   idNames, renderTap, formatWho) under a temp PAW_HOME; hermetic, no daemons.

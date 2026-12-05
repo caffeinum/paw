@@ -163,9 +163,14 @@ export function cotalPluginProblems(dirs: ClaudeDirs = claudeDirs(), version = c
   return { problems, state: { version, sha, clone, pluginDir, strayCache: cached.filter((d) => d !== version).map((d) => join(cacheRoot, d)) } };
 }
 
-type RuntimeState = "patched" | "upstream" | "foreign" | "missing";
+type RuntimeState = "patched" | "older" | "upstream" | "foreign" | "missing";
 
-/** Each runtime file of a cached plugin copy: paw's patched bundle, the pinned clone's (claude's own copy), or other. */
+/** The marker every hunk in patches/ opens with: a cached bundle carrying it was written by a paw launch. */
+const PAW_PATCH_MARK = "/* paw patch:";
+
+/** Each runtime file of a cached plugin copy: paw's patched bundle, the patched bundle of another paw release (`older`:
+ *  carries paw's patch marker, differs from this release's — every release whose patches/ hunks changed leaves one
+ *  behind), the pinned clone's (claude's own copy), or other. */
 function runtimeStates(cacheDir: string, pluginDir: string): Array<[string, RuntimeState]> {
   const connector = connectorRoot();
   return PLUGIN_RUNTIME.map((f) => {
@@ -174,14 +179,15 @@ function runtimeStates(cacheDir: string, pluginDir: string): Array<[string, Runt
     const bytes = readFileSync(at);
     if (bytes.equals(readFileSync(join(connector, f)))) return [f, "patched"];
     const upstream = join(pluginDir, f);
-    return [f, existsSync(upstream) && bytes.equals(readFileSync(upstream)) ? "upstream" : "foreign"];
+    if (existsSync(upstream) && bytes.equals(readFileSync(upstream))) return [f, "upstream"];
+    return [f, bytes.includes(PAW_PATCH_MARK) ? "older" : "foreign"];
   });
 }
 
 /**
  * Make claude's cached copy of the plugin (`<config>/plugins/cache/cotal-mesh/cotal/<ver>`, what
  * `${CLAUDE_PLUGIN_ROOT}` names) run paw's patched runtime: created from the pinned clone when claude has none yet,
- * and every file still the clone's replaced (atomically) with paw's connector's. Throws on a file that is neither,
+ * and every file still the clone's, or another paw release's patched one, replaced (atomically) with paw's connector's. Throws on a file that is neither,
  * and unless every runtime file is paw's afterwards. Called right before each claude launch; claude re-copying the
  * cache from the clone is undone at the next one. Returns the files it wrote.
  */
