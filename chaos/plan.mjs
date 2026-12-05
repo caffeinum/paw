@@ -358,7 +358,11 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   // tag around B10's outage). 90s left seeds 123 and 31337 no slot for B1's nats-down.
   const burstTimes = want("B6") ? Array.from({ length: Math.max(0, Math.ceil((chaosTo - 30 * S - (chaosFrom + 90 * S)) / (3 * M))) }, (_, k) => chaosFrom + 90 * S + k * 3 * M) : [];
   const MAILBOX_FAULTS = new Set(["mailbox-kill", "mailbox-stop"]);
-  const clearOfBursts = (c, at, len) => !MAILBOX_FAULTS.has(c.fault) || !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S);
+  // A proxy-disable's forced dm waits the outage out (120s): a burst there queues two restarts, a cold start and a chat on
+  // the lifecycle lock while the manager still redials, and the dm spends its budget behind them ("space beta is busy",
+  // 123/4242 round 3b). It starts 30s+ after a burst and the next comes 90s+ after it ends (the redial cap + a margin).
+  const clearOfBursts = (c, at, len) =>
+    MAILBOX_FAULTS.has(c.fault) ? !burstTimes.some((b) => b > at - 60 * S && b < at + len + 10 * S) : c.fault !== "proxy-disable" || !burstTimes.some((b) => b > at - 30 * S && b < at + len + 90 * S);
   const laneFrom = chaosFrom + 15 * S;
   // first fit: each fault takes the earliest slot clear of exclusive windows and of the other lane faults
   // (a gap between them), so one long fault can't push every later class off the end of the window
@@ -637,7 +641,9 @@ export function makePlan({ seed, durationMs, only = [], profile = "ci" }) {
   if (status.B2 === "run") {
     for (const f of host.filter((h) => h.fault === "nats-down" && h.behaviour === "B1")) {
       const n = nonce();
-      step({ at: f.at - 40 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
+      // --wait-for 35: it may meet the lock held by restarts still waiting out an earlier outage (123 round 3b: "space beta
+      // is busy" at its 20s); 35s still lands it before the outage it is aimed across
+      step({ at: f.at - 40 * S, kind: "cli", lane: "b2", behaviour: "B2", argv: ["dm", "s1", `${n} echo at +${f.at + Math.min(4 * S, Math.floor(f.downMs / 2))}`, "--space", "beta", "--wait-for", "35"], nonce: n, intent: "dm", target: ["beta", "s1"], timeoutMs: 2 * M, lateReply: true, outageReply: true });
     }
     // a reply sent while the mailbox is SIGSTOPped (8s into the stop): the liveness had no stimulus of its own and rode
     // on whatever dm happened to answer then — none did in a 30s window behind 54-60s dms (round 2's srand)
