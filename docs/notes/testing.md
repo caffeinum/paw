@@ -545,6 +545,54 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     - B3 `2-order` receiving side (cotal at-least-once redelivery), as in round 3;
     - red here, not round 4's: check:broker-backoff part B (listed red on 8fdf8c3 above) and check:hermes' "no AG-UI
       event plane" (it reads connector-hermes' dist/index.js, which no patch touches).
+  - **Round 5 (`fix/chaos-round2`, 2026-12-05)** — `node chaos/run.mjs --profile ci --minutes 30` run FRESH on round 4's
+    head feaebaf (image r5, live verdicts, no re-judging) on 123, 4242, 1010885373 and a new random seed 1841650604
+    (never used for tuning), two stacks side by side (15.7 GiB / 18 CPUs; anon peak 3558-4080 MiB of 6g, no swap, no
+    `memory.max` event, 139-292s CPU-throttled per run). No oracle widened, no fault moved. Fixed, one commit each:
+    - harness (2025a3b): B7's pinned-flow rules matched the canary's local PORT and stayed for the whole run; the
+      canaries drop those sockets ~30s into the DROP, and the kernel handed the port to a later dial — 123's `paw inbox
+      --space beta` at +550s drew c2's old port 41084 (toxiproxy accepted 41070, then nothing until 41088 5s later) and
+      read `mesh unreachable` with no fault on the path. The rules now come off once the pinned pid holds no socket on
+      that port (`iptables.unpin`); the old flow stays dead as long as the seat keeps it;
+    - oracle (215186f): B7's heal read counted `paw inbox --space alpha` reads for beta's reply (a "missing" reply from
+      reads that could never hold it) — such a run is now vacuous, still a FAIL;
+    - paw (80a4fe8): a hang's END went to the roster's humans at that moment; 1010885373's report reached observer + you,
+      the end only you (B8 `2-no-recovery`). The end now also goes to every peer the report reached (`told.mesh.to`,
+      cli.md#keeper-hang-watch-2026-12-01); check:hangwatch;
+    - paw (50c02e6): 504408a waited out a spawn the manager answered `timeout` as one still starting, but the manager
+      gives that reply for a spawn it REFUSED too (manager.log `spawn request … for persona "s3" refused (error):
+      timeout`, its connection held by the broker guard after a timeout toxic): 123's B4 slow trial waited 120s for a
+      seat that never existed (vacuous). No join and no seat process within `SPAWN_REASK_MS` (20s) → the wake gate asks
+      once more (messaging.md#paw-dm); check:dm. 123's next run took that path and delivered.
+    **Round 5 runs** (live verdicts; `vac` = vacuous = FAIL):
+
+    | seed | feaebaf (r5), fresh | reruns |
+    |---|---|---|
+    | 123 | B7 `2-reply-not-in-inbox` (the harness port, above); 9 PASS | 215186f (r5b): B7 PASS, B4 vac (the refused spawn, above), 9 PASS; **50c02e6 (r5d): ALL PASS, exit 0** |
+    | 4242 | B3 `2-order` (L96, first receipt a cotal re-delivery after the 965s timeout toxic); 9 PASS | not re-run (no fix applies) |
+    | 1010885373 | B1 vac (`delivered-during-reset-bursts`), B2 vac (outage reply), B8 `2-no-recovery`; 7 PASS | 80a4fe8 (r5c): B8 PASS, B2 PASS, B1 vac again; 9 PASS |
+    | 1841650604 (new) | B2 vac (outage reply), B3 `2-order` (L114, a cotal re-delivery); 8 PASS | 80a4fe8 (r5c), a repeat: the same two, 8 PASS |
+
+    STILL OPEN after round 5 (left red, nothing moved or widened):
+    - B1 `delivered-during-reset-bursts` on 1010885373 (both runs): its only reset-burst window (905-923s) carries B3's
+      3.76±0.5s latency toxic (905-945s), right after B10's 75s outage. A roster read is ~8 link delays (measure-dm-link),
+      ~30s at 3.76s, so no 20s dm can finish: both forced dms and the B2 outage-reply dm at 910s said `mesh unreachable
+      — did not come back within 20s` (one with the guard's "answered none of the last 3 broker requests"). A plan
+      collision (round 4 let B3's faults slide into the aftermath, "as many as fit"), not paw; the fix is the plan's
+      (keep a chat latency off B1's only reset-burst window, or give B1 a second one) — not done here, it moves faults;
+    - B2's outage reply (1841650604 both runs, 1010885373's first): the reply dm is planned 40s before the nats-down at
+      950s, i.e. 15s after B10's 75s outage ends. s1 runs but is off the mesh until 945-950s (it redials on the broker
+      guard's backoff, capped at 60s with full jitter, after a 75s outage), so the dm honestly says `"s1" runs … but
+      didn't rejoin the mesh within 17-19s — NOT sent`, and no reply is sent during the outage. Round 3's 45s clear lead
+      + 35s wait were the shield for exactly this; with it gone B2 is vacuous on 2 of 4 seeds. Seat rejoin after a long
+      outage is the guard's designed pacing; making a seat rejoin faster is a broker-guard design change, not made here;
+    - B3 `2-order` receiving side (4242, 1841650604 both runs): a line typed inside a chat timeout toxic lost its first
+      delivery and cotal redelivered it after ack_wait past 30-40 newer lines — as rounds 3/4;
+    - the bar: 123 is the only seed all-PASS on the final paw code (50c02e6), on its third run; 1010885373/1841650604's
+      reruns were on 80a4fe8 (no dm re-ask; B4 passed there anyway); 4242 ran only on feaebaf. The four-seed table is
+      NOT all-PASS, and the weekly schedule stays off;
+    - unchanged from round 4: the ≥1s-link ensure() wording, `paw chat`'s startup ensure(), the codex/hermes/opencode
+      goodbye flush, hangwatch's `classifyMiss`, check:broker-backoff part B, check:hermes.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a

@@ -533,7 +533,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   "3 seeds all-PASS" was bought by plan shields + oracles widened after reds): a dm to a live agent takes no lifecycle
   lock (the open weakness, fixed in paw), the shields removed, B3's three fault kinds back, B4 off B9's starts, B2
   needs all three replies, B1's link allowances measured (scripts/measure-dm-link.ts), B10 groups cron fires by their
-  `due` stamp; the honest bar (≥3 unseen seeds, one head) is not met yet. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  `due` stamp; round 5 (fresh runs, 4 seeds): B7's pinned port trapping later dials (harness), a hang's end to every
+  peer its report reached, a timed-out spawn with no seat process asked again; 123 all-PASS on 50c02e6, still red:
+  B1 reset-bursts under B3's latency (plan collision), B2's outage reply in the seat-rejoin window, B3 `2-order`
+  (cotal redelivery). → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).
