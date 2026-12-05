@@ -119,9 +119,11 @@ export function bareDmName(argv: string[]): string | undefined {
 }
 
 /** How long the unknown-name roster read may take before it gives up without a verdict (within dm's deadline). A
- *  working link answers in well under a second; the read is a few round trips, so through a 2.5s link it needs ~10s —
- *  at 4s it gave up and the dm queued 20s behind the lifecycle lock instead (round 2 validation, s123). */
-export const UNKNOWN_READ_MS = 12_000;
+ *  working link answers in well under a second; the read is ~5 round trips (connect, INFO, the presence watch, its
+ *  snapshot), so through a link jittering to 2.5s it needs ~12.5s — at 4s, then 12s, it gave up and the dm queued
+ *  behind the lifecycle lock instead (round 2's two validation rounds, s123). Within the default 20s budget this
+ *  still leaves the gate its mesh wait and its "mesh unreachable". */
+export const UNKNOWN_READ_MS = 16_000;
 
 /**
  * A dm to a name never seen anywhere answers at once (chaos round 2, B1 `4-unknown-slow`, every seed): bin/paw.ts' gate

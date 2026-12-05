@@ -73,7 +73,7 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   restarts (or a 107s keeper tick), then `space beta is busy … nothing was sent`, never "no agent". `refuseUnknownName`
   (src/dm.ts, called by bin/paw.ts' gate before ensure()): a BARE name (`bareDmName`: not a folder here, not a handle,
   no `--name`) registered nowhere in the space and absent from the peer ledger is looked up on the presence roster
-  first, inside the deadline (≤12s — a few round trips, ~10s through a 2.5s link) and with no lock — a complete snapshot without it → `no agent "x" present or known`
+  first, inside the deadline (≤16s — ~5 round trips, ~12.5s through a link jittering to 2.5s) and with no lock — a complete snapshot without it → `no agent "x" present or known`
   + `the DM to "x" was NOT sent`; on the roster in any status → today's path; a roster that can't be read in time
   gives no verdict (the gate's mesh wait owns a down mesh). check:dm (`bareDmName`, the gate order), e2e-dm-wait 5b
   (lifecycle lock held by a live pid: 0.2s and "no agent"; 21.6s and "busy" on 8fdf8c3; a known name still waits).
