@@ -50,12 +50,21 @@ export function b1(ix) {
     redeliveries += r.again.length;
   }
   if (delivered && redeliveries / delivered > 0.02) v.push({ rule: "5-redelivery-rate", msg: `${redeliveries} same-message redeliveries over ${delivered} deliveries (> 2%)`, refs: [] });
-  // a never-seen name fails at once — when the mesh can answer; with the broker unreachable paw can't tell an
-  // unknown name from an absent one, and waiting out its budget then saying `mesh unreachable` is the honest no
+  // a never-seen name fails at once — when the mesh can answer. With the broker unreachable no implementation can read
+  // the roster, so it can't tell an unknown name from an absent one: waiting out its budget is the honest no. Judged by
+  // the FAULTS the dm ran into, never by its wording (a dm that met an outage behind a busy lifecycle lock said "busy",
+  // also true — 3 of round 2's 9 slow cases). A latency toxic slows the read itself: the roster read is a handful of
+  // round trips (connect, INFO, the presence snapshot), so it gets 4 link delays more.
+  const UNKNOWN_MS = 5000;
+  const BLINDING = new Set(["nats-down", "proxy-disable", "reset-bursts"]);
+  const blinded = (c) => ix.faults.some((f) => f.begin <= c.end && (f.end ?? Infinity) >= c.start && (BLINDING.has(f.fault) || (f.fault === "toxic" && f.params?.type === "timeout")));
+  const linkDelayMs = (c) =>
+    Math.max(0, ...ix.faults.filter((f) => f.fault === "toxic" && f.params?.type === "latency" && f.begin <= c.end && (f.end ?? Infinity) >= c.start).map((f) => (f.params.attributes?.latency ?? 0) + (f.params.attributes?.jitter ?? 0)));
   for (const c of unknown) {
     if (c.exit === 0) v.push({ rule: "4-unknown-succeeded", msg: `a dm to the never-seen name ${c.target?.[1]} exited 0`, refs: [ref(c)] });
     else if (!refusalReason(c.stderr, c.target?.[1])) v.push({ rule: "4-unknown-no-reason", msg: `a dm to the never-seen name ${c.target?.[1]} exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
-    else if (!/mesh unreachable/.test(c.stderr) && c.ms >= 5000) v.push({ rule: "4-unknown-slow", msg: `a dm to the never-seen name ${c.target?.[1]} took ${(c.ms / 1000).toFixed(1)}s (want < 5s)`, refs: [ref(c)] });
+    else if (!blinded(c) && c.ms >= UNKNOWN_MS + 4 * linkDelayMs(c))
+      v.push({ rule: "4-unknown-slow", msg: `a dm to the never-seen name ${c.target?.[1]} took ${(c.ms / 1000).toFixed(1)}s (want < ${((UNKNOWN_MS + 4 * linkDelayMs(c)) / 1000).toFixed(1)}s${linkDelayMs(c) ? `, under a ${linkDelayMs(c)}ms link` : ""})`, refs: [ref(c)] });
   }
   const unknownAnswered = unknown.filter((c) => c.exit !== 0 && unknownNameRefusal(c.stderr, c.target?.[1])).length;
 
