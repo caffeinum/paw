@@ -219,6 +219,20 @@ console.log("fire gate");
   assert(unfireable(SPACE, name) === undefined, "a registered local agent is fireable");
   assert(/not a registered agent/.test(unfireable(SPACE, "nobody") ?? ""), "an unregistered name is refused (never spawned)");
   assert(cron.fireText({ id: "i", agent: name, prompt: "go", cron: "0 * * * *", createdAt: 0, createdBy: "me" }).startsWith('⏰ paw cron i ("0 * * * *", set by me'), "the fire text names job, schedule and author");
+  {
+    // review of PR #171: a fire names the occurrence it fires for, so a late arrival is never read as a second fire
+    const created = Date.UTC(2026, 11, 5, 13, 59, 30);
+    const store = { jobs: [{ id: "d1", agent: name, prompt: "go", cron: "* * * * *", createdAt: created, createdBy: "me" }] };
+    const [fire] = cron.claimDue(store, Date.UTC(2026, 11, 5, 14, 3, 20)); // 14:00-14:03 missed, collapsed into one fire
+    assert(fire?.dueAt === Date.UTC(2026, 11, 5, 14, 0) && cron.fireText(fire).startsWith('⏰ paw cron d1 ("* * * * *", due 2026-12-05T14:00Z, set by me'), `a claimed recurring fire names its first missed occurrence (UTC minute): ${fire ? cron.fireText(fire) : "no fire"}`);
+    const [next] = cron.claimDue(store, Date.UTC(2026, 11, 5, 14, 4, 1));
+    assert(next?.dueAt === Date.UTC(2026, 11, 5, 14, 4) && next.dueAt !== fire!.dueAt, "…the next claim names the next occurrence: two claims never share one");
+    const [one] = cron.claimDue({ jobs: [{ id: "o9", agent: name, prompt: "once", at: Date.UTC(2026, 11, 5, 14, 10), createdAt: created, createdBy: "me" }] }, Date.UTC(2026, 11, 5, 14, 12));
+    assert(one?.dueAt === Date.UTC(2026, 11, 5, 14, 10) && / due 2026-12-05T14:10Z,/.test(cron.fireText(one)), "a one-shot names its own time");
+    assert(!("dueAt" in store.jobs[0]), "the occurrence is never written to the store");
+    const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "commands", "cron.ts"), "utf8");
+    assert(/let text = fireText\(job\);/.test(src) && /claimed = updateStore\(space, \(s\) => claimDue\(s, now\)\)/.test(src), "the sweep fires the claimed copy (its occurrence named)");
+  }
   // On a REMOTE space a name not created yet used to read as "runs on another machine" (ai-keys, 2026-11-12:
   // scheduling its new name just before the rename): no persona here is "not registered", said plainly.
   const { writeRemoteMesh } = await import("../src/remote-mesh.ts");
