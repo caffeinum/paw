@@ -20,6 +20,9 @@ export function b1(ix) {
   const faultsAt = (t) => ix.faults.filter((f) => within(t, f.begin, f.end));
   let delivered = 0;
   let redeliveries = 0;
+  // the worst latency toxic (latency + jitter) a cli overlapped
+  const linkDelayMs = (c) =>
+    Math.max(0, ...ix.faults.filter((f) => f.fault === "toxic" && f.params?.type === "latency" && f.begin <= c.end && (f.end ?? Infinity) >= c.start).map((f) => (f.params.attributes?.latency ?? 0) + (f.params.attributes?.jitter ?? 0)));
 
   // (2) no nonce ever under two distinct messages (or past the bounded re-delivery) — over EVERY dm from "you", any lane
   const seenNonces = new Set(ix.recv.filter((r) => r.nonce && fromYou(r)).map((r) => r.nonce));
@@ -45,7 +48,10 @@ export function b1(ix) {
     } else {
       if (!refusalReason(c.stderr, c.target?.[1])) v.push({ rule: "3-no-reason", msg: `\`paw ${c.argv.join(" ")}\` exited ${c.exit ?? c.signal} without saying why in the user's words: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
       if (r.all.length) v.push({ rule: "3-said-failed-but-delivered", msg: `\`paw dm\` said ${c.nonce} failed (exit ${c.exit}) but ${r.all[0].space}/${r.all[0].name} received it`, refs: [ref(c), ...r.all.map(ref)] });
-      if (c.waitFor === 25 && !c.killed && (c.ms < 25_000 || c.ms > 40_000)) v.push({ rule: "4-budget", msg: `a --wait-for 25 dm gave up after ${(c.ms / 1000).toFixed(1)}s (want 25-40s)`, refs: [ref(c)] });
+      // the overrun is the stage in flight (a dial, one manager probe, one publish ack): a few round trips, so a latency
+      // toxic adds 4 link delays, as for an unknown name (123 round 3b: 40.3s under a 1.5s+1s link)
+      const budgetMax = 40_000 + 4 * linkDelayMs(c);
+      if (c.waitFor === 25 && !c.killed && (c.ms < 25_000 || c.ms > budgetMax)) v.push({ rule: "4-budget", msg: `a --wait-for 25 dm gave up after ${(c.ms / 1000).toFixed(1)}s (want 25-${budgetMax / 1000}s)`, refs: [ref(c)] });
     }
     redeliveries += r.again.length;
   }
@@ -58,8 +64,6 @@ export function b1(ix) {
   const UNKNOWN_MS = 5000;
   const BLINDING = new Set(["nats-down", "proxy-disable", "reset-bursts"]);
   const blinded = (c) => ix.faults.some((f) => f.begin <= c.end && (f.end ?? Infinity) >= c.start && (BLINDING.has(f.fault) || (f.fault === "toxic" && f.params?.type === "timeout")));
-  const linkDelayMs = (c) =>
-    Math.max(0, ...ix.faults.filter((f) => f.fault === "toxic" && f.params?.type === "latency" && f.begin <= c.end && (f.end ?? Infinity) >= c.start).map((f) => (f.params.attributes?.latency ?? 0) + (f.params.attributes?.jitter ?? 0)));
   for (const c of unknown) {
     if (c.exit === 0) v.push({ rule: "4-unknown-succeeded", msg: `a dm to the never-seen name ${c.target?.[1]} exited 0`, refs: [ref(c)] });
     else if (!refusalReason(c.stderr, c.target?.[1])) v.push({ rule: "4-unknown-no-reason", msg: `a dm to the never-seen name ${c.target?.[1]} exited ${c.exit ?? c.signal} without saying why: ${JSON.stringify(c.stderr.trim().slice(-300))}`, refs: [ref(c)] });
