@@ -418,7 +418,9 @@ function parseItems(block) {
       }
       const historical = body.startsWith("(history) ");
       if (historical) body = body.slice("(history) ".length);
-      const re = /^\(redelivered, delivery (\d+): [^)]*\) /.exec(body);
+      // cotal ≥0.192 writes `(broker redelivery, delivery N: …)` (connector redeliveryNote); older, `(redelivered, …)`.
+      // Unparsed, a redelivered line read as a first delivery, and B3 named a receiving-side reorder "sending side".
+      const re = /^\((?:broker redelivery|redelivered), delivery (\d+): [^)]*\) /.exec(body);
       if (re) body = body.slice(re[0].length);
       items.push({ kind, from, fromVerified: !unverified, fromId, msgId, channel: m[5] ?? null, historical, redelivery: re ? Number(re[1]) : null, repeat: repeatBlock, text: body });
     } else if (raw.startsWith("  ") && items.length) items.at(-1).text += `\n${raw.slice(2)}`;
