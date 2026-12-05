@@ -223,10 +223,12 @@ ok((await planRestart(facts({ ...fresh, full: true }))).kind === "full", "--full
 
 console.log("judgeManager");
 {
-  const { judgeManager, classifyPsMiss, SLOW_LINK_MS, MANAGER_JUDGE_MS, MANAGER_REJOIN_MS } = await import("../src/manager-verdict.ts");
+  const { judgeManager, classifyPsMiss, SLOW_LINK_MS, MANAGER_JUDGE_MS, MANAGER_REJOIN_MS, judgeTimeouts, slowLinkMs } = await import("../src/manager-verdict.ts");
   const { MeshUnreachableError } = await import("../src/lifecycle.ts");
-  /** A scripted world: `links` (ms or a reason) and `answers` are consumed in order, the last one repeating. */
-  const world = (links: Array<number | string>, answers: Array<{ ok: boolean; error?: string; code?: string }>, psMs = 0) => {
+  /** A scripted world: `links` (a greeting in ms on a loopback link, `{ms, rtt}`, or a down reason) and `answers` are
+   *  consumed in order, the last one repeating. */
+  type Reply = { ok: boolean; error?: string; code?: string };
+  const world = (links: Array<number | string | { ms: number; rtt: number }>, answers: Reply[] | ((t: number) => Reply), psMs = 0) => {
     let t = 0;
     let li = 0;
     let ai = 0;
@@ -234,16 +236,17 @@ console.log("judgeManager");
     const deps = {
       link: async () => {
         const l = links[Math.min(li++, links.length - 1)]!;
-        return typeof l === "number" ? { ok: true as const, ms: l } : { ok: false as const, why: l };
+        return typeof l === "number" ? { ok: true as const, ms: l, rttMs: 0 } : typeof l === "string" ? { ok: false as const, why: l } : { ok: true as const, ms: l.ms, rttMs: l.rtt };
       },
       ps: async () => {
         t += psMs;
-        return answers[Math.min(ai++, answers.length - 1)]!;
+        ai++;
+        return typeof answers === "function" ? answers(t) : answers[Math.min(ai - 1, answers.length - 1)]!;
       },
       now: () => t,
       sleep: async (ms: number) => void (t += ms),
     };
-    return { deps, said, opts: { meshWaitMs: 90_000, say: (l: string) => said.push(l) }, elapsed: () => t, asked: () => ai };
+    return { deps, said, opts: { meshWaitMs: 90_000, say: (l: string) => said.push(l) }, elapsed: () => t, asked: () => ai, linked: () => li };
   };
   const ANSWER = { ok: true };
   const TIMEOUT = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: ps got no reply in 10000ms)", code: "deadline-exceeded", unanswered: { command: "ps" } };
@@ -286,8 +289,7 @@ console.log("judgeManager");
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "unknown" && /link dropped/.test(v.why), "a ps that failed on the transport (closed connection) → unknown", v);
 
-  const answersAfter = (n: number) => [...Array(n).fill(ABSENT), ANSWER];
-  w = world([3], answersAfter(80), 100);
+  w = world([3], (t) => (t >= 45_000 ? ANSWER : ABSENT), 100);
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "answered" && w.elapsed() > MANAGER_JUDGE_MS, "a manager with NO responder (redialling after an outage) gets the rejoin window, then answers", { v, t: w.elapsed() });
 
@@ -299,7 +301,7 @@ console.log("judgeManager");
   // restart read "silent" after 21s and bounced a fleet the manager then despawned seconds later
   const NODESCRIBE = { ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: no describe reply from manager within 10000ms on the ep rail)", code: "deadline-exceeded", unanswered: { command: "describe" } };
   ok(classifyPsMiss(NODESCRIBE).kind === "absent", "classifyPsMiss: an unanswered DESCRIBE is a manager not serving its endpoint (redialling), not a hung ps");
-  w = world(["connection refused", 3], [...Array(60).fill(NODESCRIBE), ANSWER], 500);
+  w = world(["connection refused", 3], (t) => (t >= 1_000 + 40_000 ? ANSWER : NODESCRIBE), 500);
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "answered", "after a mesh it waited out, a manager that takes 40s+ to rejoin is waited for (the rejoin window), not bounced at 21s", { v, t: w.elapsed() });
   w = world([3], [TIMEOUT], 10_000);
@@ -334,6 +336,32 @@ console.log("judgeManager");
   v = await judgeManager("beta", "nats://x", w.opts, w.deps);
   ok(v.kind === "unknown" && /refused/.test(v.why), "a probe the broker refuses (credentials) → unknown, never hung", v);
 
+  // review of PR #171, finding 6: the fixed 500ms called a remote broker's normal greeting (TCP + INFO + TLS, ~4 round
+  // trips: ~600ms at 150ms) slow, so a smart restart never judged a remote manager — slow is relative to the round trip
+  w = world([{ ms: 600, rtt: 150 }], [ANSWER]);
+  ok((await judgeManager("beta", "tls://x", w.opts, w.deps)).kind === "answered" && w.asked() === 1, "a remote broker's normal 600ms greeting (150ms round trip) is not a slow link — its manager is judged");
+  w = world([{ ms: 600, rtt: 150 }], [TIMEOUT], 10_000);
+  v = await judgeManager("beta", "tls://x", w.opts, w.deps);
+  ok(v.kind === "silent", "…and a remote manager silent on its steady link for the window → silent (a smart restart can replace it)", v);
+  w = world([{ ms: 2000, rtt: 150 }], [ANSWER]);
+  ok((await judgeManager("beta", "tls://x", w.opts, w.deps)).kind === "unknown" && w.asked() === 0, "a remote greeting of 13 round trips is slow → unknown");
+  ok(slowLinkMs({ rttMs: 1 }) === SLOW_LINK_MS && slowLinkMs({ rttMs: 150 }) === 900, "slowLinkMs: never under 500ms, else 6 round trips (a latency toxic delays data, not the TCP connect)");
+  ok(judgeTimeouts(3).resolveMs === 10_000 && judgeTimeouts(3).psMs === 10_000 && judgeTimeouts(2000).resolveMs === 30_000, "judgeTimeouts: 10s each on any link under ~0.7s, room for a slower one's ~15 round trips");
+  {
+    const { linkOf } = await import("../src/connect-diag.ts");
+    const trace = { host: "b", port: 4222, stepMs: 5000, info: { tlsRequired: true, authRequired: true }, steps: [{ step: "dns" as const, ms: 4, outcome: "ok" as const }, { step: "tcp" as const, ms: 150, outcome: "ok" as const }, { step: "info" as const, ms: 150, outcome: "ok" as const }, { step: "tls" as const, ms: 300, outcome: "ok" as const }] };
+    const l = linkOf(trace);
+    ok(l.ok && l.ms === 600 && l.rttMs === 150, "linkOf: the greeting (DNS excluded) and the TCP connect as the round trip", l);
+  }
+  // finding 7: a `no responders` miss comes back at once; every 500ms a fresh control (connect + describe) plus a raw link
+  // check, for the whole 80s rejoin window = ~300 connections per restart, right after a broker outage
+  w = world([3], [ABSENT], 0);
+  v = await judgeManager("beta", "nats://x", w.opts, w.deps);
+  ok(v.kind === "silent" && w.elapsed() >= MANAGER_REJOIN_MS && w.asked() <= 25 && w.linked() <= 26, `an absent manager for the whole rejoin window is asked on a backoff, not every 500ms (${w.asked()} probes, ${w.linked()} link checks)`);
+  {
+    const vsrc = readFileSync(join(REPO, "src", "manager-verdict.ts"), "utf8");
+    ok(/ctl \?\?= new ManagerControl\(/.test(vsrc) && /if \(!r\.ok && ctl\.stale\) await drop\(\)/.test(vsrc) && /await d\.close\?\.\(\)/.test(vsrc), "the judgement rides ONE control handle (a failed rail is dropped and reopened), closed when the verdict is in");
+  }
   ok(classifyPsMiss(ABSENT).kind === "absent" && classifyPsMiss(TIMEOUT).kind === "silent" && classifyPsMiss(RESET).kind === "transport", "classifyPsMiss: no responders / deadline / closed connection");
   ok(classifyPsMiss({ ok: false } as { error?: string }).kind === "unknown", "classifyPsMiss: a failure with no text is no verdict, never silence");
 }
@@ -346,7 +374,12 @@ console.log("slow links read as slow, not dead (chaos round 2, item 10)");
   const slowT = probeTimeouts(1500);
   ok(slowT.resolveMs === 18_000 && slowT.psMs === 6000, "a 1.5s link gets timeouts that fit its ~10 round trips (a 1.5s resolve failed every attempt; measured 15s)", slowT);
   const lc = readFileSync(join(REPO, "src", "lifecycle.ts"), "utf8");
-  ok(/const link = await checkLink\(server\);\s*const slow = link\.ok && link\.ms >= SLOW_LINK_MS;\s*if \(await managerReady\(space, server, readyMs, probeTimeouts\(slow \? link\.ms : 0\)\)\)/.test(lc), "ensure(): the readiness wait for a running manager measures the link first and probes with timeouts that fit it");
+  ok(/const link = await checkLink\(server, linkStepMs\(readyMs\)\);\s*const slow = link\.ok && link\.ms >= slowLinkMs\(link\);\s*if \(await managerReady\(space, server, Math\.max\(0, readyMs - \(Date\.now\(\) - t0\)\), probeTimeouts\(link\.ok \? link\.ms : 0\)\)\)/.test(lc), "ensure(): after a failed probe the readiness wait measures the link within its own window and probes with timeouts that fit it");
+  {
+    // review of PR #171, finding 5: the link check had no bound — a link that accepts and never greets cost 3 × 5s
+    const { linkStepMs } = await import("../src/lifecycle.ts");
+    ok(linkStepMs(20_000) === 5_000 && linkStepMs(6_000) === 2_000 && linkStepMs(100) === 250, "linkStepMs: a third of the window per step, capped at 5s, floored at 250ms");
+  }
   ok(/resolveMs: t\.resolveMs, only: \["ps"\]/.test(lc), "the readiness probe resolves only `ps` (the one command it sends)");
   ok(/isn't answering through a slow link — the broker's greeting took \$\{link\.ms\}ms, so this says nothing about a hang/.test(lc), "…a slow link that still doesn't carry an answer is said as a slow link, never as a hung manager");
   {

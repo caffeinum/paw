@@ -61,7 +61,7 @@ import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
-import { checkLink, connectVerdict, diagnoseConnect, explainConnectFailure, LINK_STEP_MS, serverHostPort, SLOW_LINK_MS } from "./connect-diag.ts";
+import { checkLink, connectVerdict, diagnoseConnect, explainConnectFailure, LINK_STEP_MS, serverHostPort, slowLinkMs } from "./connect-diag.ts";
 import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
 import { reasonOf } from "./ux.ts";
 import { retryUntil } from "./dm-wait.ts";
@@ -913,6 +913,13 @@ async function managerAnswers(space: string, server: string, t: ProbeTimeouts = 
   } catch {
     return false; // a probe failure is just "no manager" — never a thrown startup
   }
+}
+
+/** The step cap of a link check made inside a readiness window of `windowMs`: at most a third of it per step (a TLS
+ *  link check is up to three steps), never over {@link LINK_STEP_MS}, never under 250ms (a check with no time at all
+ *  can only read "down"). Pure. */
+export function linkStepMs(windowMs: number): number {
+  return Math.max(250, Math.min(LINK_STEP_MS, Math.floor(windowMs / 3)));
 }
 
 export type ProbeTimeouts = { resolveMs: number; psMs: number };
@@ -2043,10 +2050,13 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     if (running.length) {
       // A caller's deadline owns this wait (paw dm --wait-for): it is the time it asked to wait, not 20s.
       const readyMs = msUntil(deadline, MANAGER_READY_MS);
-      // The link first: through a slow one the fast probe fails every attempt and a healthy manager read as hung.
-      const link = await checkLink(server);
-      const slow = link.ok && link.ms >= SLOW_LINK_MS;
-      if (await managerReady(space, server, readyMs, probeTimeouts(slow ? link.ms : 0))) return undefined;
+      const t0 = Date.now();
+      // The first probe failed: measure the link, so a slow or distant one gets probes that fit it (through a slow link
+      // the fast probe failed every attempt and a healthy manager read as hung). The check is the window's time too: a
+      // link that accepts and never greets cost up to 3 × LINK_STEP_MS of a dm's 20s (review of PR #171).
+      const link = await checkLink(server, linkStepMs(readyMs));
+      const slow = link.ok && link.ms >= slowLinkMs(link);
+      if (await managerReady(space, server, Math.max(0, readyMs - (Date.now() - t0)), probeTimeouts(link.ok ? link.ms : 0))) return undefined;
       if (slow)
         throw new Error(
           `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering through a slow link — the broker's greeting took ${link.ms}ms, so this says nothing about a hang — and paw won't start a second one · retry once the link settles` +

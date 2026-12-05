@@ -10,17 +10,20 @@
  *
  *   1. the broker first — a mesh that doesn't answer says nothing about the manager, so it is waited out
  *      (bounded); still down → {@link MeshUnreachableError}, nothing restarted;
- *   2. a link whose greeting takes {@link SLOW_LINK_MS} or more → `unknown`: through it a slow manager and a
- *      hung one look the same;
+ *   2. a link whose greeting is slow FOR ITS DISTANCE (connect-diag slowLinkMs: never under {@link SLOW_LINK_MS},
+ *      else {@link LINK_RTT_FACTOR} of its own round trips) → `unknown`: through it a slow manager and a hung one
+ *      look the same;
  *   3. then `ps` for the manager's readiness window. No responder at all = the manager is off the mesh (still
  *      redialling after an outage — paw's broker guard holds a redial up to 60s), so the window stretches to
  *      {@link MANAGER_REJOIN_MS}; a link that drops or slows mid-ask → `unknown`; only silence on a fast,
  *      steady link for the whole window is `silent` — the one verdict that bounces.
  *
- * The probe's timeouts are generous next to the link: it only runs on a link under {@link SLOW_LINK_MS}, and a
- * resolve + `ps` get 10s each (hangwatch's own probe budget).
+ * The probe's timeouts are generous next to the link: a resolve + `ps` get 10s each (hangwatch's own probe budget),
+ * more on a link whose round trip needs it ({@link judgeTimeouts}). One control handle serves the whole judgement and a
+ * miss is retried on a backoff ({@link PROBE_RETRY_MS} doubling to {@link PROBE_RETRY_MAX_MS}): a fresh handle (connect +
+ * describe) plus a raw link check every 500ms was ~300 connections in an 80s rejoin window, right after a broker outage.
  */
-import { checkLink, SLOW_LINK_MS, type LinkCheck } from "./connect-diag.ts";
+import { checkLink, LINK_RTT_FACTOR, SLOW_LINK_MS, slowLinkMs, type LinkCheck } from "./connect-diag.ts";
 import { ManagerControl } from "./control.ts";
 import { MeshUnreachableError } from "./lifecycle.ts";
 import { reasonOf, reasonWord, secsText } from "./ux.ts";
@@ -32,7 +35,7 @@ export type ManagerVerdict =
   /** The link was slow or dropped, or the probe was refused: no verdict on the manager either way. */
   | { kind: "unknown"; why: string };
 
-export { SLOW_LINK_MS, type LinkCheck };
+export { LINK_RTT_FACTOR, SLOW_LINK_MS, slowLinkMs, type LinkCheck };
 /** The manager's readiness window on a working link — ensure()'s own (MANAGER_READY_MS). */
 export const MANAGER_JUDGE_MS = 20_000;
 /** The window when the manager has no responder on the mesh: the broker guard's longest redial wait + the readiness window. */
@@ -41,13 +44,23 @@ export const MANAGER_REJOIN_MS = 80_000;
 export const JUDGE_RESOLVE_MS = 10_000;
 export const JUDGE_PS_MS = 10_000;
 const LINK_RETRY_MS = 1_000;
-const PROBE_RETRY_MS = 500;
+/** The first retry after a miss, doubling per miss up to {@link PROBE_RETRY_MAX_MS}. */
+export const PROBE_RETRY_MS = 500;
+export const PROBE_RETRY_MAX_MS = 5_000;
+
+/** A judgement's probe timeouts for a link whose round trip is `rttMs`: a narrowed resolve is ~10 round trips, a `ps`
+ *  one — 10s each covers any link under ~1s, a slower one gets room for its own. Pure. */
+export function judgeTimeouts(rttMs: number): { resolveMs: number; psMs: number } {
+  return { resolveMs: Math.max(JUDGE_RESOLVE_MS, 15 * rttMs), psMs: Math.max(JUDGE_PS_MS, 5 * rttMs) };
+}
 
 export interface JudgeDeps {
   link(server: string): Promise<LinkCheck>;
-  ps(space: string, server: string): Promise<{ ok: boolean; error?: string; code?: string; unanswered?: { command: string | undefined } }>;
+  ps(space: string, server: string, t: { resolveMs: number; psMs: number }): Promise<{ ok: boolean; error?: string; code?: string; unanswered?: { command: string | undefined } }>;
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** Called once the verdict is in (the real deps close their one control handle). */
+  close?(): Promise<void>;
 }
 
 export interface JudgeOpts {
@@ -93,7 +106,15 @@ const slow = (ms: number): ManagerVerdict => ({
 });
 
 /** The verdict, under `o`'s bounds. Throws {@link MeshUnreachableError} when the mesh stays down past `meshWaitMs`. */
-export async function judgeManager(space: string, server: string, o: JudgeOpts, d: JudgeDeps = realJudgeDeps): Promise<ManagerVerdict> {
+export async function judgeManager(space: string, server: string, o: JudgeOpts, d: JudgeDeps = realJudgeDeps()): Promise<ManagerVerdict> {
+  try {
+    return await judge(space, server, o, d);
+  } finally {
+    await d.close?.();
+  }
+}
+
+async function judge(space: string, server: string, o: JudgeOpts, d: JudgeDeps): Promise<ManagerVerdict> {
   let link = await d.link(server);
   const waited = !link.ok;
   if (!link.ok) {
@@ -110,6 +131,8 @@ export async function judgeManager(space: string, server: string, o: JudgeOpts, 
       );
   }
   let slowest = link.ms;
+  let slowAt = slowLinkMs(link);
+  const rttMs = link.rttMs;
   const start = d.now();
   // A mesh that was down took the manager's connection with it: it redials on the broker guard's backoff (up to 60s
   // after a long outage), so it gets the rejoin window from the start.
@@ -117,8 +140,8 @@ export async function judgeManager(space: string, server: string, o: JudgeOpts, 
   let tries = 0;
   let last = "";
   for (;;) {
-    if (slowest >= SLOW_LINK_MS) return slow(slowest);
-    const r = await d.ps(space, server);
+    if (slowest >= slowAt) return slow(slowest);
+    const r = await d.ps(space, server, judgeTimeouts(rttMs));
     tries++;
     if (r.ok) return { kind: "answered" };
     const miss = classifyPsMiss(r);
@@ -127,26 +150,36 @@ export async function judgeManager(space: string, server: string, o: JudgeOpts, 
     const again = await d.link(server);
     if (!again.ok) return { kind: "unknown", why: `the mesh dropped while paw asked the manager (${again.why})` };
     slowest = Math.max(slowest, again.ms);
+    slowAt = Math.min(slowAt, slowLinkMs(again));
     if (miss.kind === "transport") return { kind: "unknown", why: `the link dropped mid-ask (${miss.why})` };
     if (miss.kind === "absent") windowMs = Math.max(windowMs, o.rejoinMs ?? MANAGER_REJOIN_MS);
     last = miss.why;
     if (d.now() - start >= windowMs) break;
-    await d.sleep(PROBE_RETRY_MS);
+    await d.sleep(Math.min(PROBE_RETRY_MAX_MS, PROBE_RETRY_MS * 2 ** (tries - 1), Math.max(0, windowMs - (d.now() - start))));
   }
-  if (slowest >= SLOW_LINK_MS) return slow(slowest);
+  if (slowest >= slowAt) return slow(slowest);
   return { kind: "silent", why: `no answer in ${secsText(d.now() - start)} over a link that greets in ${slowest}ms (${tries} ${tries === 1 ? "try" : "tries"}; last: ${last})` };
 }
 
-export const realJudgeDeps: JudgeDeps = {
-  link: checkLink,
-  async ps(space, server) {
-    const ctl = new ManagerControl(space, server, JUDGE_RESOLVE_MS, ["ps"]);
-    try {
-      return await ctl.ps(JUDGE_PS_MS, JUDGE_RESOLVE_MS);
-    } finally {
-      await ctl.close();
-    }
-  },
-  now: () => Date.now(),
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-};
+/** The real deps: the raw link check, and ONE control handle for the judgement's every `ps` — a handle whose rail
+ *  failed (`stale`) is closed and the next try opens a fresh one; {@link judgeManager} closes the last. */
+export function realJudgeDeps(): JudgeDeps {
+  let ctl: ManagerControl | undefined;
+  const drop = async () => {
+    const c = ctl;
+    ctl = undefined;
+    await c?.close();
+  };
+  return {
+    link: checkLink,
+    async ps(space, server, t) {
+      ctl ??= new ManagerControl(space, server, t.resolveMs, ["ps"]);
+      const r = await ctl.ps(t.psMs, t.resolveMs);
+      if (!r.ok && ctl.stale) await drop();
+      return r;
+    },
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    close: drop,
+  };
+}

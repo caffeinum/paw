@@ -296,20 +296,36 @@ export function explainConnectFailure(reason: "timeout" | "unreachable", trace: 
   return `${head}. A step-by-step re-check: ${verdict}`;
 }
 
-/** One greeting from the broker: how long it took (TCP + INFO + TLS), or why there was none (a fixed reason word). */
-export type LinkCheck = { ok: true; ms: number } | { ok: false; why: string };
+/** One greeting from the broker: how long it took (TCP + INFO + TLS) and its TCP connect (the link's round trip), or
+ *  why there was none (a fixed reason word). */
+export type LinkCheck = { ok: true; ms: number; rttMs: number } | { ok: false; why: string };
 
 /** A greeting slower than this makes the link too slow to judge a manager through. A local broker greets in ms. */
 export const SLOW_LINK_MS = 500;
+/** A healthy greeting is 3-4 round trips (TCP, the INFO line, TLS 1.3's one or 1.2's two). Slow = more than this many
+ *  round trips, the round trip measured as the TCP connect: a remote broker 150ms away greets in ~600ms, which the fixed
+ *  {@link SLOW_LINK_MS} called slow, so a smart restart never judged a remote manager (review of PR #171). A latency
+ *  toxic delays the data, not the handshake, so through it the TCP connect stays fast and the greeting reads slow. */
+export const LINK_RTT_FACTOR = 6;
 /** Each step of a link check: a link slower than this reads as down. */
 export const LINK_STEP_MS = 5_000;
 
-/** The broker's greeting through {@link diagnoseConnect} — raw TCP + INFO (+ TLS), no credentials needed. Measures
- *  the link (a downstream latency shows up as the INFO step's time) without asking anything of a manager. */
-export async function checkLink(server: string): Promise<LinkCheck> {
-  const t = await diagnoseConnect(server, { stepMs: LINK_STEP_MS });
+/** The greeting past which THIS link is slow: never under {@link SLOW_LINK_MS}, else {@link LINK_RTT_FACTOR} round trips. */
+export function slowLinkMs(link: { rttMs: number }): number {
+  return Math.max(SLOW_LINK_MS, LINK_RTT_FACTOR * link.rttMs);
+}
+
+/** Pure: a {@link diagnoseConnect} trace as a {@link LinkCheck}. */
+export function linkOf(t: ConnectTrace): LinkCheck {
   const ok = (step: string) => t.steps.some((x) => x.step === step && x.outcome === "ok");
   const answered = ok("tcp") && (t.info?.tlsRequired || t.tlsFirst ? ok("tls") : ok("info"));
   if (!answered) return { ok: false, why: connectVerdict("unreachable", t).word };
-  return { ok: true, ms: t.steps.filter((s) => s.step !== "dns").reduce((sum, s) => sum + s.ms, 0) };
+  return { ok: true, ms: t.steps.filter((s) => s.step !== "dns").reduce((sum, s) => sum + s.ms, 0), rttMs: t.steps.find((s) => s.step === "tcp")?.ms ?? 0 };
+}
+
+/** The broker's greeting through {@link diagnoseConnect} — raw TCP + INFO (+ TLS), no credentials needed. Measures
+ *  the link (a downstream latency shows up as the INFO step's time) without asking anything of a manager. Each step
+ *  waits at most `stepMs` (a caller's deadline passes less: a link that accepts and never greets would cost 3 steps). */
+export async function checkLink(server: string, stepMs = LINK_STEP_MS): Promise<LinkCheck> {
+  return linkOf(await diagnoseConnect(server, { stepMs }));
 }
