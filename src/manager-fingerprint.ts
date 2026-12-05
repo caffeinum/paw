@@ -256,6 +256,10 @@ export function releaseManagerFingerprint(root: string): { fingerprint: string; 
 export interface RestartFacts {
   /** `--full` given. */
   full: boolean;
+  /** This restart is the detached child a restart run from inside an agent handed the bounce to. Its parent decided
+   *  inside the revive lock, then RELEASED it before the child started (a node boot, 1-2s): another restart may have
+   *  bounced and revived the fleet in between. `managerPidsBefore` then holds the manager pids the parent decided on. */
+  handOff?: boolean;
   /** `paw restart <runtime>` — always a full restart. */
   runtime?: string;
   /** A failed earlier restart left agents to revive. A manager that is kept revives them (ensure()'s own move). */
@@ -291,6 +295,13 @@ export type RestartPlan =
 /** Keep the manager (and so every agent) only when everything says its code would be identical. */
 export async function planRestart(f: RestartFacts): Promise<RestartPlan> {
   const full = (why: string): RestartPlan => ({ kind: "full", why });
+  // A hand-off child executes its parent's decision (--full or a runtime) — unless the manager it was decided on is
+  // gone and the fleet already runs the target: a second bounce would kill what that restart just revived (review of
+  // PR #171, P0 gap 1). Checked before --full, which would otherwise always win.
+  if (f.handOff) {
+    const replaced = replacedWhileQueued(f);
+    if (replaced) return replaced;
+  }
   if (f.full) return full("--full");
   if (f.runtime !== undefined) return full(`runtime ${f.runtime} asked for`);
   const replaced = replacedWhileQueued(f);
@@ -320,10 +331,13 @@ export async function planRestart(f: RestartFacts): Promise<RestartPlan> {
 }
 
 /** A restart that queued behind another finds the manager it would have bounced already gone: ONE manager now,
- *  not one it saw before queuing, it AND the mailbox on the target release, and no failed restart's list left.
+ *  not one it saw before queuing, it AND the mailbox on the target release and the preferred runtime, and no failed
+ *  restart's list left.
  *  That restart's work is done — bouncing again would kill the fleet the other one just revived. Pure. */
 function replacedWhileQueued(f: RestartFacts): RestartPlan | undefined {
   if (f.pendingRevive || f.managerPids.length !== 1 || f.managerPidsBefore.includes(f.managerPids[0]!)) return undefined;
+  // on the runtime this space asks for: a runtime switch handed off is not done by a restart that kept the old runtime
+  if ((f.runningRuntime ?? "pty") !== f.preferredRuntime) return undefined;
   if (typeof f.managerRoot !== "string" || typeof f.mailboxRoot !== "string" || typeof f.targetRoot !== "string") return undefined;
   const release = f.releaseOf(f.targetRoot);
   if (release === undefined || f.releaseOf(f.managerRoot) !== release || f.releaseOf(f.mailboxRoot) !== release) return undefined;

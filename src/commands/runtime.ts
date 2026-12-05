@@ -33,6 +33,7 @@ import {
   actualManagerSeatCap,
   agentSelfName,
   assertRuntimeUsable,
+  decidedPidsOf,
   ensure,
   finishDetachedRestart,
   managerProcs,
@@ -166,7 +167,7 @@ function registerRunning(space: string, rows: PsRow[]): void {
 
 /** What {@link planRestart} needs, read off the live processes and the releases on disk — inside the revive
  *  lock. A fact that can't be read becomes its error, which the plan turns into a full restart naming it. */
-async function restartFacts(space: string, full: boolean, runtime: Runtime | undefined, managerPidsBefore: number[]): Promise<RestartFacts> {
+async function restartFacts(space: string, full: boolean, runtime: Runtime | undefined, managerPidsBefore: number[], handOff: boolean): Promise<RestartFacts> {
   const managerPids = managerProcs(space);
   const attempt = (fn: () => string | undefined, none: string): string | { error: string } => {
     try {
@@ -177,6 +178,7 @@ async function restartFacts(space: string, full: boolean, runtime: Runtime | und
   };
   return {
     full,
+    handOff,
     runtime,
     pendingRevive: existsSync(reviveListPath(space)),
     managerPids,
@@ -340,14 +342,17 @@ async function restart(argv: string[]): Promise<void> {
   // concurrent restarts used to both decide "the manager isn't answering" during a broker outage, and the
   // second bounced the fleet the first had just revived (chaos round 2, every seed). The keep path never
   // touches the agent that may be running it; a bounce from inside an agent hands off to a detached child.
-  const managerPidsBefore = managerProcs(space);
   const detachedChild = process.env.PAW_WAKE_AGENT !== undefined; // set only on the detached child we spawn
+  // A hand-off child decides against the manager its parent decided on, inside the parent's lock — not the one it
+  // finds now: another restart may have bounced the fleet between the parent's release of the lock and this start.
+  const managerPidsBefore = detachedChild ? decidedPidsOf(process.env) : managerProcs(space);
   const selfAgent = detachedChild ? undefined : agentSelfName(space);
-  let handOff = false;
+  let handOff: number[] | undefined;
   const outcome = await withReviveLock(
     space,
     async (): Promise<{ owed: string[]; skipped: Skipped[] } | undefined> => {
-      const plan = await planRestart(await restartFacts(space, full === true, r, managerPidsBefore));
+      const facts = await restartFacts(space, full === true, r, managerPidsBefore, detachedChild);
+      const plan = await planRestart(facts);
       if (plan.kind === "replaced") {
         console.log(`${c.green("✓")} the manager was replaced while this restart waited its turn ${c.dim(`(pid ${plan.was.join(", ") || "none"} → ${plan.pid})`)} — it and the mailbox run release ${plan.release}; nothing left to do`);
         return { owed: [], skipped: [] };
@@ -363,7 +368,7 @@ async function restart(argv: string[]): Promise<void> {
       // detached child — after this lock is released — that outlives us, completes the bounce+revive, and
       // wakes us back into a turn. The child has COTAL_* stripped, so it falls through to the synchronous path.
       if (selfAgent) {
-        handOff = true;
+        handOff = facts.managerPids;
         return undefined;
       }
       if (r !== undefined) {
@@ -380,7 +385,7 @@ async function restart(argv: string[]): Promise<void> {
       assertRuntimeUsable(r); // fail loud NOW (synchronously) if the runtime is unusable — before detaching
       writeRuntimePreference(space, r);
     }
-    const launched = spawnDetachedRestart(space, r, selfAgent!);
+    const launched = spawnDetachedRestart(space, r, selfAgent!, handOff);
     console.log(
       launched
         ? c.green("⟳ restarting detached") +

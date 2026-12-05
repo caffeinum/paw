@@ -518,13 +518,35 @@ export function restartInFlight(space: string): boolean {
  * respawned claude session sits idle until messaged). Pidfile-guarded so it can't stack. Returns false
  * if a restart is already in flight.
  */
-export function spawnDetachedRestart(space: string, runtime: Runtime | undefined, wakeAgent: string): boolean {
+/** The env var carrying the manager pids a hand-off's parent decided to bounce (comma-separated; empty = none was
+ *  running). The child skips the bounce when they are gone and the fleet already runs the target (manager-fingerprint.ts). */
+export const DECIDED_PIDS_ENV = "PAW_RESTART_DECIDED_PIDS";
+
+/** The hand-off child's argv + env. `--full`: the parent already decided this restart bounces the manager (it only
+ *  detaches then); `decidedPids`: the manager it decided on, so the child can tell a fleet another restart bounced in
+ *  between. Pure; check:smart-restart. */
+export function detachedRestartSpec(space: string, runtime: Runtime | undefined, wakeAgent: string, decidedPids: readonly number[]): { argv: string[]; env: Record<string, string> } {
+  return { argv: ["restart", ...(runtime ? [runtime] : ["--full"]), "--space", space], env: { PAW_WAKE_AGENT: wakeAgent, [DECIDED_PIDS_ENV]: decidedPids.join(",") } };
+}
+
+/** The decided pids a hand-off child was started with ({@link detachedRestartSpec}). A child without them, or with a
+ *  malformed list, fails loud: it would bounce on a verdict it can't check. Pure. */
+export function decidedPidsOf(env: NodeJS.ProcessEnv): number[] {
+  const raw = env[DECIDED_PIDS_ENV];
+  if (raw === undefined) throw new Error(`paw: a detached restart (PAW_WAKE_AGENT=${env.PAW_WAKE_AGENT}) started without ${DECIDED_PIDS_ENV} — can't tell whether the fleet was bounced since its parent decided; nothing was restarted`);
+  if (raw === "") return [];
+  const pids = raw.split(",").map((p) => Number(p));
+  if (!pids.every((p) => Number.isInteger(p) && p > 0)) throw new Error(`paw: ${DECIDED_PIDS_ENV}="${raw}" is not a list of pids — nothing was restarted`);
+  return pids;
+}
+
+export function spawnDetachedRestart(space: string, runtime: Runtime | undefined, wakeAgent: string, decidedPids: readonly number[]): boolean {
   if (restartInFlight(space)) return false;
   const out = openSync(restartLogPath(space), "a");
   try {
-    // `--full`: the parent already decided this restart bounces the manager (it only detaches then).
-    const [cmd, args] = pawViaNode(["restart", ...(runtime ? [runtime] : ["--full"]), "--space", space]);
-    const env = loggedDaemonEnv({ PAW_WAKE_AGENT: wakeAgent });
+    const spec = detachedRestartSpec(space, runtime, wakeAgent, decidedPids);
+    const [cmd, args] = pawViaNode(spec.argv);
+    const env = loggedDaemonEnv(spec.env);
     for (const k of Object.keys(env)) if (k.startsWith("COTAL_")) delete env[k]; // not an agent → don't re-detach
     const child = spawn(cmd, args, { detached: true, stdio: ["ignore", out, out], env });
     child.unref();

@@ -198,6 +198,27 @@ ok((await planRestart(facts({ ...fresh, mailboxRoot: rel("aaaaaaaaaaaa") }))).ki
 ok((await planRestart(facts({ ...fresh, mailboxRoot: { error: "no mailbox running" } }))).kind === "keep-manager", "a fresh manager but no mailbox → the keep path starts it");
 ok((await planRestart(facts({ ...fresh, managerRoot: rel("aaaaaaaaaaaa") }))).kind === "keep-manager", "a fresh manager on an older release (same fingerprint) → judged as usual");
 ok((await planRestart(facts({ ...fresh, pendingRevive: true }))).kind === "keep-manager", "a fresh manager with a failed restart's list left → not done (the keep path revives it)");
+ok((await planRestart(facts({ ...fresh, runningRuntime: "pty" }))).kind === "full", "a fresh manager on another runtime than this space prefers → not done (it bounces onto the preferred one)");
+
+// review of PR #171, P0 gap 1: a restart from inside an agent decides "full" inside the revive lock, releases it, then
+// a detached child (started with --full) bounces. An operator restart that took the lock in that 1-2s gap bounced and
+// revived the fleet; the child, deciding nothing, bounced it a second time.
+console.log("planRestart: the detached hand-off child");
+{
+  const { detachedRestartSpec, decidedPidsOf, DECIDED_PIDS_ENV } = await import("../src/lifecycle.ts");
+  const child = { ...fresh, full: true, handOff: true, judgeManager: async () => { throw new Error("must not be asked"); } };
+  const done = await planRestart(facts(child));
+  ok(done.kind === "replaced" && done.pid === 77 && done.was.join() === "42", "a --full hand-off whose decided manager was bounced meanwhile, the fleet on the target → nothing to do", done);
+  ok((await planRestart(facts({ ...child, managerPids: [42] }))).kind === "full", "…the manager it was decided on still runs → it bounces (its parent's decision)");
+  ok((await planRestart(facts({ ...child, pendingRevive: true }))).kind === "full", "…the restart between left a revive list → it bounces and revives it");
+  ok((await planRestart(facts({ ...child, runtime: "tmux", full: false, runningRuntime: "pty" }))).kind === "full", "…a runtime switch the restart between didn't apply → it still switches");
+  ok((await planRestart(facts({ ...child, handOff: false }))).kind === "full", "a terminal --full is never skipped (the operator asked; two of them still double-bounce, by design)");
+  const spec = detachedRestartSpec("beta", undefined, "s1", [42, 43]);
+  ok(spec.argv.join(" ") === "restart --full --space beta" && spec.env.PAW_WAKE_AGENT === "s1" && spec.env[DECIDED_PIDS_ENV] === "42,43", "the child is started with --full AND the manager pids its parent decided on", spec);
+  ok(detachedRestartSpec("beta", "tmux", "s1", []).env[DECIDED_PIDS_ENV] === "" && detachedRestartSpec("beta", "tmux", "s1", []).argv[1] === "tmux", "…none running when decided = an empty list; a runtime switch keeps its runtime");
+  ok(decidedPidsOf({ [DECIDED_PIDS_ENV]: "42,43" }).join() === "42,43" && decidedPidsOf({ [DECIDED_PIDS_ENV]: "" }).length === 0, "decidedPidsOf reads them back");
+  ok(throws(() => decidedPidsOf({ PAW_WAKE_AGENT: "s1" }), /without PAW_RESTART_DECIDED_PIDS/) && throws(() => decidedPidsOf({ [DECIDED_PIDS_ENV]: "42,x" }), /not a list of pids/), "a child without them, or with a malformed list, fails loud — nothing restarted");
+}
 ok((await planRestart(facts({ ...fresh, full: true }))).kind === "full", "--full bounces even a fresh manager (the operator asked)");
 
 console.log("judgeManager");
