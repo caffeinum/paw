@@ -490,7 +490,12 @@ Three layers, cheapest first:
   no fresh presence: name it via the ledger → exactly ONE live non-stand-in instance of that name →
   re-publish under the ORIGINAL sender's subject (same move as the sleep host), body/replyTo kept,
   a `[paw: forwarded — …previous instance (<id>)…]` part first, deterministic msgID. Pure rules in
-  `decideForward`: unknown id → leave it; asleep/waking name or stand-in recipient → the sleep host's;
+  `decideForward`: unknown id → leave it; asleep/waking name → the sleep host's; a DM to a sleep stand-in
+  sent while it stood in (its last presence write at/after the DM) → the sleep host's, the wake re-delivers it;
+  one sent to a stand-in that had already retired is a dead id of its name like any other (2026-12-05, chaos round
+  3 B4 `4-lost`: s3 crashed after waking from a sleep, a peer's by-name DM with every s3 record offline went to the
+  retired stand-in, and "the sleep host's" dropped it for good; stand-ins come from the roster, kept out of the
+  ledger; a stand-in id never seen on the roster stays the sleep host's);
   recipient HEARTBEATED at/after the send (live now, or a catch-up after a mailbox outage) → leave it; a
   recipient that reads live but hasn't beaten since the DM → HOLD quietly and re-decide each tick (2026-12-05,
   chaos round 2 B4 `1-exit0-lost`/`4-lost`: a seat SIGKILLed a moment ago reads `idle` until cotal ages it out

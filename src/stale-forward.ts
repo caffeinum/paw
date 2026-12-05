@@ -11,8 +11,9 @@
  *   exactly one live instance of THAT name → re-publish under the ORIGINAL sender, marked forwarded.
  *
  * Rules (all in {@link decideForward}, pure): never forward to a different name; never guess a name (an
- * id the ledger doesn't know is left alone); a sleeping/waking name belongs to the sleep host; a
- * recipient that is itself a sleep stand-in is the sleep host's; two live instances of a name is
+ * id the ledger doesn't know is left alone); a sleeping/waking name belongs to the sleep host; a DM sent
+ * to a sleep stand-in while it stood in is the sleep host's (the wake re-delivers it), one sent to a
+ * stand-in that had already retired is a dead id like any other; two live instances of a name is
  * ambiguous → left alone; no live instance yet → held (pending) and retried until PENDING_MS. Each
  * stream seq is decided once (a persisted cursor), each original message is forwarded at most once (a
  * persisted done-set + a deterministic msgID the broker dedups on), and a forward is addressed to a LIVE
@@ -68,6 +69,8 @@ export function decideForward(a: {
   /** The DM's own `ts`. Only a heartbeat at or after it proves the recipient had its chance to read it: live now,
    *  or (a catch-up after the mailbox was down) alive when it was sent — the old instance may have read it. */
   sentAt: number;
+  /** The recipient is a sleep stand-in seen on the roster: whose name it held, and its last presence write. */
+  standIn?: { name: string; last: number };
 }): ForwardDecision {
   if (a.alreadyForwarded) return { action: "skip", reason: "already forwarded" };
   const seen = a.ledger[a.recipient];
@@ -78,8 +81,13 @@ export function decideForward(a: {
   // `4-lost`). Held and re-decided each tick: its next heartbeat settles it, or its record goes stale and the
   // DM waits for the agent's next incarnation like any other DM to a dead id.
   if (isLive) return { action: "hold", reason: "recipient reads live but hasn't heartbeated since the DM", awaitingBeat: true };
-  if (/\.pawsleep_[0-9a-f]+$/.test(a.recipient)) return { action: "skip", reason: "recipient is a sleep stand-in (sleep host's)" };
-  const name = ledgerName(a.ledger, a.recipient);
+  // A stand-in's mail while it stands in is the sleep host's: the wake re-delivers its backlog. After the wake its id is
+  // a dead one: a peer that copied it while the agent slept (or picks the newest record when every one reads offline)
+  // sent to nobody — chaos 4242 round 3, B4 `4-lost`: s3 crashed after a sleep, the observer's DM went to the retired
+  // stand-in and nothing forwarded it.
+  if (a.standIn && a.standIn.last >= a.sentAt) return { action: "skip", reason: `sent while the sleep host stood in for ${a.standIn.name} — the wake re-delivers it` };
+  if (!a.standIn && STAND_IN.test(a.recipient)) return { action: "skip", reason: "recipient is a sleep stand-in never seen on the roster (sleep host's)" };
+  const name = a.standIn?.name ?? ledgerName(a.ledger, a.recipient);
   if (!name) return { action: "skip", reason: "recipient id unknown to the ledger — not guessing a name" };
   if (a.asleep(name)) return { action: "skip", reason: `${name} is asleep/waking — the sleep host owns its mail` };
   if (!a.rosterFresh) return { action: "hold", reason: "roster not current — can't tell who is live" };
@@ -89,6 +97,9 @@ export function decideForward(a: {
   if (targets[0].id === a.sender) return { action: "skip", reason: `sender is ${name}'s live instance itself` };
   return { action: "forward", name, to: targets[0].id };
 }
+
+/** An open mesh's stand-in id (src/sleep-state.ts standInActor). */
+const STAND_IN = /\.pawsleep_[0-9a-f]+$/;
 
 /** Pure: the live, non-stand-in peers on a roster snapshot. */
 export function livePeers(space: string, roster: Presence[], now: number): LivePeer[] {
@@ -146,8 +157,13 @@ export async function startStaleForwarder(space: string, server: string): Promis
     card: { name: "paw-forwarder", kind: "endpoint" },
   });
   ep.on("error", (e: Error) => fwdLog(`observer: ${e.message}`));
+  /** Stand-ins seen on the roster (kept out of the ledger: a stand-in is not an incarnation of its agent). */
+  const standIns = new Map<string, { name: string; last: number }>();
   const learnRoster = (roster: Presence[]) => {
-    for (const p of roster) if (!isStandIn(space, p.card.name, p.card.id)) note(p.card.id, p.card.name, p.ts);
+    for (const p of roster) {
+      if (!isStandIn(space, p.card.name, p.card.id)) note(p.card.id, p.card.name, p.ts);
+      else if ((standIns.get(p.card.id)?.last ?? -1) < p.ts) standIns.set(p.card.id, { name: p.card.name, last: p.ts });
+    }
   };
   ep.on("roster", learnRoster);
   await ep.start();
@@ -196,6 +212,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
       asleep,
       alreadyForwarded: state.done.includes(origId),
       sentAt: typeof data.ts === "number" ? data.ts : Date.now(),
+      standIn: standIns.get(recipient),
     });
     if (d.action === "hold") {
       // Said once per seq, and only once it is about a dead id: a held DM to a live agent is settled by its next heartbeat.

@@ -90,6 +90,17 @@ ok("never forwarded twice", F.decideForward({ ...base, alreadyForwarded: true })
 ok("recipient seen alive at/after send (catch-up) → skip", F.decideForward({ ...base, sentAt: 1500 }).action === "skip");
 ok("a sleeping/waking name belongs to the sleep host", F.decideForward({ ...base, asleep: (n) => n === "evals" }).action === "skip");
 ok("a stand-in recipient belongs to the sleep host", F.decideForward({ ...base, recipient: `local.${standInActor("s1", "evals")}` }).action === "skip");
+{
+  // chaos 4242 round 3, B4 `4-lost`: s3 woke from a sleep, crashed later, and the observer's by-name DM (every s3 record
+  // offline) went to the retired stand-in's id — skipped as "the sleep host's", and nothing ever forwarded it
+  const SI = `local.${standInActor("s1", "evals")}`;
+  const retired = { ...base, recipient: SI, standIn: { name: "evals", last: 3000 } };
+  const r = F.decideForward(retired);
+  ok("a DM to a stand-in that had retired before it was sent → forwarded to the agent's live instance", r.action === "forward" && r.to === NEW, JSON.stringify(r));
+  ok("…held while the agent has no live instance yet", F.decideForward({ ...retired, live: [{ id: QEA, name: "queue-ea" }] }).action === "hold");
+  ok("a DM sent while the stand-in stood in is the sleep host's (the wake re-delivers it)", F.decideForward({ ...retired, standIn: { name: "evals", last: 8000 } }).action === "skip");
+  ok("a retired stand-in's DM while its agent sleeps again is the sleep host's", F.decideForward({ ...retired, asleep: (n) => n === "evals" }).action === "skip");
+}
 ok("no live instance yet → hold", F.decideForward({ ...base, live: [{ id: QEA, name: "queue-ea" }] }).action === "hold");
 ok("roster not current → hold", F.decideForward({ ...base, rosterFresh: false }).action === "hold");
 ok("two live instances → ambiguous skip", F.decideForward({ ...base, live: [...base.live, { id: "local.OTHER", name: "evals" }] }).action === "skip");
