@@ -430,6 +430,12 @@ an old server ignores the header and frames land on "default". `rm` the file to 
 
 ## keeper hang watch (2026-12-01)
 
+- **This home's own human is always told (2026-12-05, chaos B8 `1-inbox-reports` on both seeds of round 2's
+  validation).** The report fell due right after B10's broker outage, while the mailbox's "you" was still
+  re-registering: the roster had only "observer", the mesh channel counted as landed, and `paw inbox` never got it.
+  `tellHumans` now adds this home's own human peer by its wire id whether or not it is on the roster (`withOwnHuman`:
+  on an open mesh `local.<human.id>` — never minted by the keeper; on an authed/remote space the newest id the peer
+  ledger saw under this home's human name) — its inbox stream holds the DM while the mailbox is away. check:hangwatch.
 - `src/hangwatch.ts` + `src/hang-state.ts` — **a hung manager is reported, never restarted.** The case
   (2026-11-30): team2027's manager on the mac (pid 93868, 11 days old) stopped answering its control rail at
   some point; nothing said so until `paw attach` failed with "isn't answering — paw won't start a second one".

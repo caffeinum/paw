@@ -543,6 +543,13 @@ console.log("human peers on the roster");
     now,
   );
   assert(JSON.stringify(hs) === JSON.stringify([{ id: "o.a", name: "aleks-macbook" }, { id: "o.b", name: "aleks-mac-mini" }, { id: "o.i", name: "console" }]), "live endpoint presences with no role (or cotal's operator console), one per id; agents, the manager, paw-* tools, the keeper and stale/offline records are not humans", hs);
+  // chaos B8 `1-inbox-reports` (round 2, both seeds): the report went out right after B10's broker outage, while "you" was
+  // still re-registering — it reached only "observer". This home's own human is always told; its inbox holds the DM.
+  const own = { id: "local.f415", name: "you" };
+  assert(JSON.stringify(W.withOwnHuman([{ id: "o.x", name: "observer" }], own)) === JSON.stringify([{ id: "o.x", name: "observer" }, own]), "this home's own human is told even when it is off the roster");
+  assert(W.withOwnHuman([own], own).length === 1 && W.withOwnHuman([], undefined).length === 0, "…once, and only when paw can name it");
+  const src = readFileSync(join(import.meta.dirname, "..", "src", "hangwatch.ts"), "utf8");
+  assert(/withOwnHuman\(humanPeers\(ep\.getRoster\(\), Date\.now\(\)\), await ownHuman\(space\)\)/.test(src), "tellHumans adds this home's own human to the roster's");
 }
 
 console.log("ownership");

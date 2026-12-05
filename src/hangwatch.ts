@@ -22,10 +22,10 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { cpus, loadavg } from "node:os";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { CotalEndpoint, type Presence } from "@cotal-ai/core";
-import { senderEndpointAuth, stableSenderId } from "./addressing.ts";
+import { CotalEndpoint, DEV_OWNER, type Presence } from "@cotal-ai/core";
+import { humanEndpointAuth, senderEndpointAuth, spaceDir, stableHumanId, stableSenderId } from "./addressing.ts";
 import { spaceDirs } from "./boot-live.ts";
 import { connectVerdict, diagnoseConnect } from "./connect-diag.ts";
 import { ManagerControl } from "./control.ts";
@@ -63,6 +63,8 @@ import { managerMatchPattern, managerOwnerHome, PGREP_MATCH, pawHomeDir, sameHom
 import { PS_ENV } from "./ps-env.ts";
 import { pawServer } from "./server.ts";
 import { reasonOf, reasonWord } from "./ux.ts";
+import { humanPeer } from "./names.ts";
+import { readLedger } from "./peer-ledger.ts";
 
 /** The describe + contract fetch the probe allows (control.ts' own patient default). */
 export const PROBE_RESOLVE_MS = 10_000;
@@ -218,11 +220,30 @@ export function humanPeers(roster: Presence[], now: number): Array<{ id: string;
   return [...out].map(([id, name]) => ({ id, name }));
 }
 
+/** `humans` plus this home's own human peer when it isn't among them: its inbox stream holds a DM while its mailbox is
+ *  off the roster. Pure. */
+export function withOwnHuman(humans: Array<{ id: string; name: string }>, own: { id: string; name: string } | undefined): Array<{ id: string; name: string }> {
+  return own && !humans.some((h) => h.id === own.id) ? [...humans, own] : humans;
+}
+
+/** This home's own human peer, when paw can name its wire id without the roster: on an open mesh the mailbox's card id
+ *  is the persisted `human.id` under cotal's dev owner (never minted here — no file, no human yet); on an authed or
+ *  remote space the newest id the peer ledger saw under this home's human name. */
+async function ownHuman(space: string): Promise<{ id: string; name: string } | undefined> {
+  const name = humanPeer(space);
+  if ((await humanEndpointAuth(space, "operator")).creds === undefined) return existsSync(join(spaceDir(space), "human.id")) ? { id: `${DEV_OWNER}.${stableHumanId(space)}`, name } : undefined;
+  let best: { id: string; last: number } | undefined;
+  for (const [id, e] of Object.entries(readLedger(space))) if (e.name === name && (!best || e.last > best.last)) best = { id, last: e.last };
+  return best ? { id: best.id, name } : undefined;
+}
+
 /**
  * The mesh report: a DM from the peer `keeper` to every human peer on `space`'s roster, so the operator's
  * chat/inbox on ANY machine sees what this machine's keeper saw (the mini is headless: its desktop
- * notification reaches nobody). Returns who was told; throws when nobody could be — never a silent no-op.
- * Bounded by {@link TELL_CAP_MS}; the handle's close is never awaited.
+ * notification reaches nobody) — and always to THIS home's own human, on the roster or not: right after a broker
+ * outage the mailbox's "you" was still re-registering, the report reached only "observer", and "you" never got it
+ * (chaos B8 `1-inbox-reports`, 2026-12-05). Returns who was told; throws when nobody could be — never a silent
+ * no-op. Bounded by {@link TELL_CAP_MS}; the handle's close is never awaited.
  */
 export async function tellHumans(space: string, server: string, text: string, ids: Record<string, string> = {}, capMs = TELL_CAP_MS): Promise<string[]> {
   const auth = await senderEndpointAuth(space, KEEPER_PEER);
@@ -232,7 +253,7 @@ export async function tellHumans(space: string, server: string, text: string, id
   const run = (async () => {
     await ep.start();
     const snap = await ep.waitForPresenceSnapshot(5_000);
-    const humans = humanPeers(ep.getRoster(), Date.now());
+    const humans = withOwnHuman(humanPeers(ep.getRoster(), Date.now()), await ownHuman(space));
     if (!humans.length) throw new Error(snap === "timeout" ? "the roster didn't load in 5s" : "no human peer is online on the mesh");
     for (const h of humans) {
       ids[h.id] ??= randomUUID(); // recorded BEFORE the publish: a retry of a try that may have landed reuses it
