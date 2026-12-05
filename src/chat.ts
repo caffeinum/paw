@@ -230,6 +230,8 @@ export function shouldFollowDm(s: {
 /** How fresh a DM must be to move the sticky target — the same line `agoTag` draws between a live
  *  reply and one stamped with an age. */
 const FOLLOW_FRESH_MS = 60_000;
+/** How long /quit waits for the publish in flight to settle (a JetStream ack's own timeout is 5s). */
+const QUIT_INFLIGHT_MS = 6_000;
 /** The messages view reads a tap gap back from this long before it was noticed (a frame in flight). */
 const PEER_GAP_SLACK_MS = 5_000;
 
@@ -4497,9 +4499,12 @@ async function chat(argv: string[]): Promise<void> {
 
   // ── one way out ────────────────────────────────────────────────────────────────────────────────
   /** Everything not sent, in full: queued lines, the outbox's pending/failed, and the draft. */
-  function printUnsent(draft: string): void {
+  function printUnsent(draft: string, inFlight: unknown): void {
     const queued = deferred.unsentLines();
-    const out = [...outbox.pending(), ...outbox.failed()];
+    // A message an attempt published (its ack lost, or still in flight as chat quit) may have landed: never "not sent".
+    const all = [...outbox.pending(), ...outbox.failed()];
+    const maybe = all.filter((it) => it.published || it === inFlight);
+    const out = all.filter((it) => !maybe.includes(it));
     const kept = awayDraft ? [...keptUnsent, { to: awayDraft.to, text: awayDraft.text }] : keptUnsent;
     const waiting = [...heldAway.all(), ...renameHold.all()];
     const n = kept.length + queued.length + out.length + waiting.length;
@@ -4509,6 +4514,10 @@ async function chat(argv: string[]): Promise<void> {
       for (const w of waiting) writeOut(c.dim(`   → ${w.to} (offline — was waiting for it): `) + `${w.text}\n`);
       for (const t of queued) writeOut(c.dim(`   → ${curName ?? pendingName() ?? `#${room}`} (queued): `) + `${t}\n`);
       for (const it of out) writeOut(c.dim(`   → ${it.label}: `) + `${textOf(it.msg.msg)}${it.lastError ? c.dim(` (${shortReason(it.lastError)})`) : ""}\n`);
+    }
+    if (maybe.length) {
+      writeOut(c.yellow(`\n◌ ${maybe.length} message${maybe.length === 1 ? "" : "s"} unconfirmed — sent, no answer from the broker yet; it may have arrived:\n`));
+      for (const it of maybe) writeOut(c.dim(`   → ${it.label}: `) + `${textOf(it.msg.msg)}${it.lastError ? c.dim(` (${shortReason(it.lastError)})`) : ""}\n`);
     }
     if (draft.trim()) writeOut(c.yellow("\n✎ your unsent draft:\n") + `${draft}\n`);
   }
@@ -4559,8 +4568,9 @@ async function chat(argv: string[]): Promise<void> {
     mouseOn = false;
     restoreConsole();
     rl?.close();
-    // Never a silent drop: say what is leaving with us unsent.
-    printUnsent(draft);
+    // Never a silent drop: say what is leaving with us unsent — after the outbox stops, so nothing listed goes later.
+    const inFlight = await outbox.close(QUIT_INFLIGHT_MS);
+    printUnsent(draft, inFlight);
     if (execAfterQuit) writeOut(c.dim(`\n${execAfterQuit.note}\n`));
     if (booting) {
       writeOut(c.dim(`${LOADER} letting startup finish so nothing is left on the broker — Ctrl-C again to leave now\n`));

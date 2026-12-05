@@ -2083,7 +2083,42 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
     await p1;
     assert(n === 1 && eq(tried, ["L67>old", "L67>new"]), `restart: a line retrying after a timed-out attempt is re-addressed too, under its own id (got ${n}, ${JSON.stringify(tried)})`);
   }
+  // Outbox.close (1010885373 round 3, B3 `4-unsent-arrived`): /quit listed 28 lines as not sent, then the link came back
+  // during the teardown and the outbox sent them. After close nothing more goes; the head in flight is waited for.
+  {
+    const tried: string[] = [];
+    let wake: (() => void) | undefined;
+    let release: (() => void) | undefined;
+    const box3 = new Outbox<{ id: string }>({
+      schedule: (fn) => ((wake = fn), () => {}),
+      random: () => 0,
+      publish: (m) => {
+        tried.push(m.id);
+        return m.id === "L1" && tried.length === 1 ? Promise.reject(Object.assign(new Error("timeout"), { name: "TimeoutError" })) : new Promise<void>((res) => (release = res));
+      },
+      onEvent: () => {},
+    });
+    void box3.submit("s1", { id: "L1" });
+    void box3.submit("s1", { id: "L2" });
+    await settle();
+    const inFlight = await box3.close(1000);
+    wake?.();
+    await settle();
+    assert(inFlight === undefined && eq(tried, ["L1"]) && box3.pending().length === 2, `quit: a closed outbox attempts nothing more — its backoff never fires (tried ${JSON.stringify(tried)}, pending ${box3.pending().length})`);
+    assert(box3.pending()[0].published === true, "quit: a line whose attempt timed out is marked published — it may have landed, never listed as not sent");
+    // the head in flight: close waits for it, and reports it when it is still in flight after the wait
+    const box4 = new Outbox<{ id: string }>({ schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); }, publish: () => new Promise<void>((res) => (release = res)), onEvent: () => {} });
+    void box4.submit("s1", { id: "A" });
+    void box4.submit("s1", { id: "B" });
+    await settle();
+    const still = await box4.close(20);
+    assert(still?.msg.id === "A", "quit: close reports the head still in flight when its wait ends");
+    release!();
+    await settle();
+    assert(box4.pending().length === 1 && box4.pending()[0].msg.id === "B", "quit: the in-flight head that then lands settles; the line behind it never goes");
+  }
   const chatSrc = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");
+  assert(/const inFlight = await outbox\.close\(QUIT_INFLIGHT_MS\);\s*printUnsent\(draft, inFlight\);/.test(chatSrc), "quit: the outbox stops before chat lists what it did not send");
   assert(/targetDown\(findPeer\(curName\)[\s\S]{0,700}heldAway\.hold\(curName, flush\(text, curName\)\)/.test(chatSrc), "restart: a line to a target that is down is HELD, never drafted to the dead id");
   assert(/card\.id !== curId\) \{\s*curId = card\.id;\s*retargetQueued\(card\);/.test(chatSrc), "restart: a new incarnation re-addresses the lines still queued to the old one");
   assert(/msg: \{ \.\.\.o\.msg, to: card\.id \}/.test(chatSrc), "restart: a re-addressed line keeps its msg id (a landed earlier attempt makes it the broker's duplicate, never a second copy)");

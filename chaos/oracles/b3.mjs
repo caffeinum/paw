@@ -51,8 +51,9 @@ export function b3(ix) {
       }
     // (3) never two messages for one line
     for (const g of got) if (notOnce(g.r)) v.push({ rule: "3-twice", msg: `${session}: ${g.tl.line.split(":")[0]} reached ${target} as ${notOnce(g.r)}`, refs: g.r.live.map(ref) });
-    // (4) what the quit screen calls unsent is absent
-    const afterQuit = quitScreen;
+    // (4) what the quit screen calls unsent is absent — not the lines it lists as unconfirmed (published, no ack: they
+    // may have landed; src/chat.ts printUnsent)
+    const afterQuit = quitScreen.split(/◌ \d+ messages? unconfirmed/)[0];
     for (const m of afterQuit.matchAll(/(L\d+):(n[0-9a-z]{6,})/g)) {
       if (!/not sent|unsent|held/i.test(afterQuit)) break;
       if (firstOf(m[2]).live.length) v.push({ rule: "4-unsent-arrived", msg: `${session}: quit listed ${m[1]} as not sent, but ${target} received it`, refs: [ref(quit)] });

@@ -969,6 +969,16 @@ one joins: they reach it first, then the later line, once each — on 8fdf8c3 th
 Tests: `check:chat` (`away:` cases), `check:chat-tty` 23 (teleported, offline → held → delivered once each,
 in order, when it appears; quit prints the held line).
 
+## what /quit calls unsent never goes (2026-12-05)
+
+Chaos round 3, B3 `4-unsent-arrived` ×28 (1010885373): chat quit 49s into a reconnect and listed 29 lines as
+`✕ quitting with 29 messages not sent`; the link came back during the teardown, the outbox kept pumping and 27 of
+them reached s1 3s later. `Outbox.close(ms)` now runs before the list: no backoff wait fires and no attempt starts
+after it, and it waits up to 6s (`QUIT_INFLIGHT_MS`, a JetStream ack's own timeout + 1s) for the publish in flight.
+`printUnsent` lists only what never reached a publish as `not sent`; a line an attempt published (ack lost, or
+still in flight) goes under `◌ N messages unconfirmed — sent, no answer from the broker yet; it may have arrived`
+(L114 there: listed `(no answer)`, it had landed). check:chat `quit:` cases.
+
 ## where it runs (hint row, picker, banner)
 
 The hint row under the input right-aligns `mesh <space>[ (remote)] · on <machine>` for the target

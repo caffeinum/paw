@@ -87,6 +87,10 @@ export class Outbox<M> {
   private readonly random: () => number;
   private readonly waiters = new Map<number, (it: OutItem<M>) => void>();
   private readonly o: OutboxOpts<M>;
+  /** Set by {@link close}: nothing more is attempted. */
+  private closed = false;
+  /** The attempt in flight, settled when its publish resolves, fails or is abandoned. */
+  private attempt: Promise<void> | undefined;
 
   constructor(o: OutboxOpts<M>) {
     this.o = o;
@@ -148,6 +152,24 @@ export class Outbox<M> {
     return n;
   }
 
+  /**
+   * Stop sending, for good: no backoff wait fires and no new attempt starts, so what {@link pending} lists afterwards is
+   * exactly what never goes. The attempt already in flight can't be called back: this waits up to `ms` for it to settle
+   * and returns its item when it is still in flight then (it may yet land). A chat that listed its unsent lines and then
+   * kept pumping sent 27 of them while it quit, after the reconnect (chaos 1010885373 round 3, B3 `4-unsent-arrived`).
+   */
+  async close(ms: number): Promise<OutItem<M> | undefined> {
+    this.closed = true;
+    this.cancelWait?.();
+    this.cancelWait = undefined;
+    if (this.busy && this.attempt) {
+      let cancel: (() => void) | undefined;
+      await Promise.race([this.attempt, new Promise<void>((res) => (cancel = this.schedule(res, ms)))]);
+      cancel?.();
+    }
+    return this.busy ? this.q[0] : undefined;
+  }
+
   /** Not yet sent and not failed (in flight, retrying, or queued behind one). */
   pending(): OutItem<M>[] {
     return [...this.q];
@@ -171,7 +193,7 @@ export class Outbox<M> {
   }
 
   private async pump(): Promise<void> {
-    if (this.busy || this.cancelWait) return;
+    if (this.busy || this.cancelWait || this.closed) return;
     const item = this.q[0];
     if (!item) return;
     this.busy = true;
@@ -186,6 +208,8 @@ export class Outbox<M> {
     let ack: { duplicate?: boolean } | void = undefined;
     let abandoned = false;
     const gaveUpWaiting = new Promise<void>((res) => (this.abandon = () => ((abandoned = true), res())));
+    let attempted!: () => void;
+    this.attempt = new Promise<void>((res) => (attempted = res));
     try {
       ack = await Promise.race([this.o.publish(item.msg), gaveUpWaiting]);
     } catch (e) {
@@ -193,6 +217,8 @@ export class Outbox<M> {
     }
     this.abandon = undefined;
     this.busy = false;
+    this.attempt = undefined;
+    attempted();
     if (abandoned) {
       // Not a failure of the message: the link was replaced under it. Resend now, no backoff.
       item.lastError = RECONNECTED;
@@ -224,6 +250,7 @@ export class Outbox<M> {
       this.o.onEvent({ kind: "pending", item, error: text });
     }
     item.state = "retrying";
+    if (this.closed) return;
     const rung = this.backoff[Math.min(item.attempts - 1, this.backoff.length - 1)];
     const wait = Math.min(spreadMs(rung, this.random), Math.max(0, this.giveUpMs - elapsed));
     this.cancelWait = this.schedule(() => {
