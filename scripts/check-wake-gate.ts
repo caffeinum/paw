@@ -352,6 +352,60 @@ try {
     }).catch((e: Error) => (err = e.message));
     assert(err.includes("process is gone (ps row: missing)") && err.includes("no process carrying this launch was ever seen"), "#96 never launched: says no process was ever seen");
   }
+  // --- the rolled-back spawn: accepted, then its OWN uid retired, never reaped as a seat --------------
+  // team2027 2026-12-03 22:44 (`paw restart --full`): agent-browser, beads-d9yzp, devops, qa, release-manager, ux were
+  // accepted, launched, and ~23s later manager.log said only "static retirement <n>: retired 1 issuance(s) bound to uid
+  // <the uid it had accepted>" — no "seat reaped" for it (cotal's orphaned-spawn rollback after the activation CAS timed
+  // out). No retirement refusal came first, so the vercel re-drive (raced) never applied: paw failed the agent.
+  const rolledBack = (space: string, name: string, o: { pids: (n: number) => number[]; reaped?: (uid: string) => string | undefined; retiredUntil: number }) => {
+    const calls: string[] = [];
+    const said: string[] = [];
+    let n = 0;
+    let live = false;
+    transcriptAged(space, name, folder, undefined);
+    const ctl = fakeCtl(() => (live ? [{ name, status: "running", mesh: "idle" }] : []), calls);
+    (ctl as unknown as { spawn: (a: { name: string }) => Promise<unknown> }).spawn = async (a) => {
+      calls.push(`spawn ${a.name}`);
+      n++;
+      if (n > o.retiredUntil) live = true;
+      return { ok: true, data: { name: a.name, owner: "local", actor: `ACTOR${n}`, uid: `uid${n}` } };
+    };
+    let polls = 0;
+    const witness = {
+      pids: () => o.pids(polls++),
+      alive: () => true,
+      retired: (uid: string) => (Number(uid.slice(3)) <= o.retiredUntil ? `static retirement ${name}: retired 1 issuance(s) bound to uid ${uid}` : undefined),
+      reaped: o.reaped ?? (() => undefined),
+      onMesh: async () => false,
+    };
+    return ensureAgentSpawned(ctl, { space, name, cwd: folder, probePresence: healthy, timing: { ...fast, readyMs: 3000, firstSpawnMs: 3000 }, witness, say: (l) => said.push(l), progress: () => {} }).then(
+      (r) => ({ r, err: undefined as Error | undefined, calls, said }),
+      (e: Error) => ({ r: undefined, err: e, calls, said }),
+    );
+  };
+  {
+    // It launched (pid seen), the manager retired its uid and the pid is gone, no reap line → one more spawn, said.
+    const { r, err, calls, said } = await rolledBack("g18", "ux", { pids: (p) => (p < 1 ? [8778] : []), retiredUntil: 1 });
+    console.log(`    → ${said.join(" | ") || err?.message.split("\n")[0]}`);
+    assert(!!r?.spawned && calls.filter((c) => c === "spawn ux").length === 2, `rolled back: no refusal first, a pid seen, still re-driven once (${calls.join()} · ${err?.message.split("\n")[0] ?? ""})`);
+    assert(said.some((l) => l.includes("uid uid1") && l.includes("without ever running it as a seat") && l.includes("bound to uid uid1")), `rolled back: says so, quoting the manager's line (${said.join(" | ")})`);
+  }
+  {
+    // Twice in a row → bounded: the second is loud, naming the retirement and that the seat never ran.
+    const { err, calls } = await rolledBack("g19", "qa", { pids: () => [], retiredUntil: 2 });
+    const m = err?.message ?? "";
+    assert(calls.filter((c) => c === "spawn qa").length === 2 && m.includes("the manager retired it") && m.includes("never ran the seat") && m.includes("uid uid2"), `rolled back twice: one re-drive, then loud (${calls.join()} · ${m.split(" — ").slice(0, 3).join(" — ")})`);
+  }
+  {
+    // A seat that RAN (the manager reaped it, then retired it) is a real launch failure: no re-drive.
+    const { err, calls } = await rolledBack("g20", "devops", { pids: (p) => (p < 1 ? [9191] : []), reaped: (uid) => `seat reaped: devops (UX, uid ${uid}, pid 9191) - its own process exited; exit code 1`, retiredUntil: 1 });
+    assert(calls.filter((c) => c === "spawn devops").length === 1 && !!err && !err.message.includes("never ran the seat"), `reaped then retired: not re-driven, the exit is the verdict (${calls.join()} · ${err?.message.split(" — ")[0]})`);
+  }
+  {
+    // Retired but its pid still runs (#96): never re-driven over a live process — SeatAliveError.
+    const { err, calls } = await rolledBack("g21", "agent-browser", { pids: () => [4711], retiredUntil: 1 });
+    assert(err instanceof SeatAliveError && calls.filter((c) => c === "spawn agent-browser").length === 1, `rolled back, pid alive: SeatAliveError, no second spawn (${calls.join()})`);
+  }
   {
     const { seatPidsIn } = await import("../src/seat-witness.ts");
     const ps = [
@@ -375,6 +429,15 @@ try {
     writeFileSync(log, "2026-11-24T23:36:59.098Z static retirement vercel: no credential-ledger row was ever released under uid 5liql4woj1okjnjh65125x6pmvvmrn7; the barrier's eviction set is empty (SPEC 13.1)\n");
     assert(!!seatRetirement(log, "vercel", "5liql4woj1okjnjh65125x6pmvvmrn7", 0)?.includes("no credential-ledger row"), "seatRetirement: a never-launched incarnation's retirement line counts too");
     assert(!seatRetirement(log, "vercel", "5liql4woj1okjnjh65125x6pmvvmrn", 0), "seatRetirement: a uid prefix is not this uid");
+    const { seatReaped } = await import("../src/manager-log.ts");
+    writeFileSync(
+      log,
+      "2026-12-03T22:39:31.709Z seat reaped: ux (UBUSFUZ, uid ojnzf05o, pid 31598) - this manager stopped it at local.UC23's request; exit detail unavailable from runtime \"pty\"\n" +
+        "2026-12-03T22:44:18.223Z static retirement ux: retired 1 issuance(s) bound to uid ehx7yngera\n",
+    );
+    assert(!!seatReaped(log, "ux", "ojnzf05o", 0) && !seatReaped(log, "ux", "ehx7yngera", 0), "seatReaped: the predecessor ran as a seat, the rolled-back uid never did");
+    assert(!seatReaped(log, "ux", "ojnzf05", 0) && !seatReaped(log, "u", "ojnzf05o", 0), "seatReaped: uid and name are exact");
+
   }
 
   // --- fix 3: the global loop — running + offline + idle transcript, with the fleet offline too ------
@@ -604,10 +667,10 @@ try {
         return { ok: true, data: { name: a.name, owner: "local", actor: `ACTOR${n}`, uid: `uid${n}` } };
       };
       const said: string[] = [];
-      const witness = { pids: () => [], alive: () => false, retired: (uid: string) => (uid === "uid2" ? `static retirement vercel: no credential-ledger row was ever released under uid ${uid}` : undefined), onMesh: async () => undefined };
+      const witness = { pids: () => [], alive: () => false, retired: (uid: string) => (uid === "uid2" ? `static retirement vercel: no credential-ledger row was ever released under uid ${uid}` : undefined), reaped: () => undefined, onMesh: async () => undefined };
       const r = await ensureAgentSpawned(ctl, { space: "g15", name: "vercel", cwd: folder, probePresence: healthy, timing: { ...fast, retireStepMs: 20 }, witness, say: (l) => said.push(l), progress: () => {} });
       assert(!!r.spawned && calls.filter((c) => c === "spawn vercel").length === 3, `retirement race: accepted-then-retired seat is spawned once more (${calls.join()})`);
-      assert(said.some((l) => l.includes("retired the new one before it launched") && l.includes("uid uid2")), `retirement race: said out loud, with the manager's line (${said.join(" | ")})`);
+      assert(said.some((l) => l.includes("without ever running it as a seat") && l.includes("uid uid2")), `retirement race: said out loud, with the manager's line (${said.join(" | ")})`);
       // Bounded: a second accepted-then-retired outcome fails loud, naming the manager's retirement.
       const calls2: string[] = [];
       transcriptAged("g16", "vercel", folder, 1_740_000);

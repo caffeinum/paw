@@ -212,6 +212,27 @@ the full bound — that one is the broker, not paw.
   ~23s for vercel) + those 10s + a spawn call → 578s, under the sleep host's 600s wake deadline (doctor's
   `SPAWN_LOCK_STALE_MS` follows). check:wake-gate walks the worst holder as a timeline, independent of the
   constant's addends, and asserts the wake-deadline margin ("retirement race", "spawn lands", "lock:").
+- **Accepted, then rolled back by the manager** (team2027 2026-12-03 22:44 after `paw restart --full`: agent-browser,
+  beads-d9yzp, devops, qa, release-manager, ux; 2026-12-05 22:40: release-manager). manager.log said only `static
+  retirement <n>: retired 1 issuance(s) bound to uid <U>`, U being the uid the manager had just ACCEPTED — no `seat
+  reaped` for U, no `static reconcile terminal` (the boot reconcile had completed minutes before, so it is NOT a
+  reconcile/spawn race), and paw said "accepted … never reached the mesh within 23s … the manager retired it". Cause, in
+  cotal 0.192's `seat-start.js`: after the acceptance the spawn still runs broker operations — the provisioning mint
+  (withIssuer/withProvisioner) and, after the seat is launched, the `active` CAS on a FRESH `lifecycle-executor` connection
+  (`maxReconnectAttempts: 0`). When one throws — on team2027 a broker that stopped answering (a stalled TLS dial waits out
+  nats' 20s connect timeout: launch 22:43:51 → retirement 22:44:14; 12-05 22:40:35 is the instant paw's broker guard
+  held a connection's requests) — the spawn's `finally` runs the "orphaned spawn" rollback: the exact-op static terminal
+  on U. The seat never entered the manager's table, so freeSlot (the only `seat reaped` writer) never ran, and the
+  error went only to the spawn goal's terminal, which paw does not read. A manual `paw start` worked because nothing
+  was wrong with the agent. Since the vercel re-drive needed a retirement refusal first (`raced`) and no pid ever seen,
+  it never applied. Now the re-drive keys on the rollback itself: THIS uid retired (`seatRetirement`), never reaped
+  (`seatReaped`, src/manager-log.ts), no ps row, no live pid, and the budget never grew past `SPAWN_READY_MS` → one
+  more spawn, said with the manager's line; a second rollback in a row is loud ("the manager never ran the seat … its
+  reason is in the spawn goal"). A uid that WAS reaped (it ran and exited) is a launch failure and is not re-driven; a
+  live pid is still `SeatAliveError` (#96). Reproduced on demand by `scripts/e2e-static-retire.ts`: an authed broker
+  behind a TLS-terminating proxy that stalls the activation-CAS executor of one agent (the 2nd `lifecycle-executor`
+  CONNECT for its new uid) — unfixed paw prints the incident's exact "within 23s … the manager retired it"; check:wake-gate
+  "rolled back". Upstream: the silent rollback and the CAS-after-launch fragility are cotal's (report draft in the PR).
 - **A manager still reconciling at boot** (chaos 4242 round 3b, 2026-12-05): a `paw restart --full` under B5's
   latency/timeout toxics brought up a manager that registered its service (so it answered the readiness ps) but
   refused every spawn with cotal's `unavailable`, `not-executed` "the manager is still reconciling accepted goals at

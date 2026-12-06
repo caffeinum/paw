@@ -82,3 +82,14 @@ export function seatRetirement(path: string, name: string, uid: string, from: nu
     .find((l) => l.includes(want) && names.test(l))
     ?.trim();
 }
+
+/** The manager's `seat reaped: <name> (<id>, uid <uid>…` line for THIS incarnation after `from`, if any. cotal logs it at
+ *  the one chokepoint every managed seat leaves through (freeSlot: despawn, self-stop, reap, exit), so a uid that was
+ *  retired WITHOUT one never entered the manager's table: an accepted spawn that failed inside the manager before it took
+ *  the seat (a provisioning or activation-CAS broker operation that threw — the 2026-12-03/05 team2027 timeouts), which
+ *  cotal's "orphaned spawn" rollback then retired. Undefined when none. */
+export function seatReaped(path: string, name: string, uid: string, from: number): string | undefined {
+  if (!/^[a-z0-9]+$/i.test(uid)) throw new Error(`paw: seatReaped: "${uid}" is not a lifecycle uid`);
+  const names = new RegExp(`, uid ${uid}(?![a-z0-9])`, "i");
+  return seatLines(path, name, from).find((l) => l.startsWith(`seat reaped: ${name} (`) && names.test(l));
+}
