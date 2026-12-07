@@ -28,6 +28,7 @@ const {
   personaFilePath,
   presencePlaneSuspect,
   seatBooting,
+  ownPresenceRow,
   BUSY_GUARD_MS,
   SPAWN_LOCK_HOLD_MS,
   SPAWN_LOCK_OPTS,
@@ -64,7 +65,7 @@ function assert(cond: boolean, msg: string): void {
   }
 }
 
-type Row = { name: string; status?: string; mesh?: string; id?: string };
+type Row = { name: string; status?: string; mesh?: string; id?: string; presenceIdentityVerified?: boolean };
 type Ctl = Parameters<typeof ensureAgentSpawned>[0];
 /** A manager whose ps answers `rows()` (re-read every call), recording despawn/spawn. */
 function fakeCtl(rows: () => Row[], calls: string[]): Ctl {
@@ -131,6 +132,39 @@ try {
     });
     assert(r.starting === true && !r.spawned && r.id === "local.ACTOROLD", `absent + booting: returns starting with its address (${JSON.stringify(r)})`);
     assert(calls.length === 0, `absent + booting: nothing despawned or spawned (${calls.join() || "no calls"})`);
+  }
+  // --- a seat booting after a stop reads its STOPPED incarnation's offline (cotal ps's name fallback) ----------------
+  // chaos 123 round 6r, B4's slow wake: `paw start` had launched s3 (transcript 93s old), the dm's gate read the old
+  // record's `offline`, said "busy, not a zombie", waited 8s and said NOT sent; s3 joined 22s later.
+  {
+    const off = { name: "a", status: "running", mesh: "offline", id: "X" };
+    assert(ownPresenceRow({ ...off, presenceIdentityVerified: false }).mesh === "absent", "ownPresenceRow: an offline that is another incarnation's record → absent (the seat has none of its own)");
+    assert(ownPresenceRow({ ...off, presenceIdentityVerified: true }).mesh === "offline", "ownPresenceRow: the seat's OWN offline stays offline");
+    assert(ownPresenceRow(off).mesh === "offline", "ownPresenceRow: a row without the field (older cotal) reads as it is");
+    assert(ownPresenceRow({ ...off, mesh: "idle", presenceIdentityVerified: false }).mesh === "idle", "ownPresenceRow: only `offline` is rewritten");
+
+    const calls: string[] = [];
+    transcriptAged("g1b", "s3", folder, 93_000);
+    const r = await ensureAgentSpawned(fakeCtl(() => [{ name: "s3", status: "running", mesh: "offline", id: "ACTORNEW", presenceIdentityVerified: false }], calls), {
+      space: "g1b",
+      name: "s3",
+      cwd: folder,
+      probePresence: healthy,
+      timing: fast,
+    });
+    assert(r.starting === true && !r.spawned && r.id === "local.ACTORNEW" && !r.busy, `booting under an old incarnation's offline: starting, with the NEW seat's address — never "busy" (${JSON.stringify(r)})`);
+    assert(calls.length === 0, `booting under an old incarnation's offline: nothing despawned or spawned (${calls.join() || "no calls"})`);
+
+    const own: string[] = [];
+    transcriptAged("g1c", "s3", folder, 93_000);
+    const b = await ensureAgentSpawned(fakeCtl(() => [{ name: "s3", status: "running", mesh: "offline", id: "ACTOROLD", presenceIdentityVerified: true }], own), {
+      space: "g1c",
+      name: "s3",
+      cwd: folder,
+      probePresence: healthy,
+      timing: fast,
+    });
+    assert(b.busy === true && !b.starting && own.length === 0, `its OWN offline + a recent transcript: still busy, not restarted (${JSON.stringify(b)})`);
   }
   // --- a manager still reconciling its accepted goals at boot refuses the spawn "retry shortly": retried, not final ----
   // (chaos 4242 round 3b: `paw restart --full` revived 0/14 and three --wait-for 120 dms failed at once on that refusal)
