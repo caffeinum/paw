@@ -374,7 +374,7 @@ console.log("slow links read as slow, not dead (chaos round 2, item 10)");
   const slowT = probeTimeouts(1500);
   ok(slowT.resolveMs === 18_000 && slowT.psMs === 6000, "a 1.5s link gets timeouts that fit its ~10 round trips (a 1.5s resolve failed every attempt; measured 15s)", slowT);
   const lc = readFileSync(join(REPO, "src", "lifecycle.ts"), "utf8");
-  ok(/const link = await checkLink\(server, linkStepMs\(readyMs\)\);\s*const slow = \(link\.ok && link\.ms >= slowLinkMs\(link\)\) \|\| \(measured !== undefined && measured >= SLOW_LINK_MS\);\s*if \(await managerReady\(space, server, Math\.max\(0, readyMs - \(Date\.now\(\) - t0\)\), probeTimeouts\(link\.ok \? link\.ms : 0\)\)\)/.test(lc), "ensure(): after a failed probe the readiness wait measures the link within its own window (or takes what this process's dials measured, when the window is too short to see a slow greeting) and probes with timeouts that fit it");
+  ok(/const link = await checkLink\(server, linkStepMs\(readyMs\)\);\s*const slowGreetingMs = link\.ok && link\.ms >= slowLinkMs\(link\) \? link\.ms : undefined;\s*const slowDialMs = measured !== undefined && measured >= SLOW_LINK_MS \? measured : undefined;\s*if \(await managerReady\(space, server, Math\.max\(0, readyMs - \(Date\.now\(\) - t0\)\), probeTimeouts\(link\.ok \? link\.ms : 0\)\)\)/.test(lc), "ensure(): after a failed probe the readiness wait measures the link within its own window (or takes what this process's dials measured, when the window is too short to see a slow greeting) and probes with timeouts that fit it");
   ok(/const measured = linkSeen\(server\)\?\.dialMs;\s*if \(deadline !== undefined && readyMs === 0\)\s*throw new DeadlineError\(/.test(lc), "ensure(): a deadline spent before the manager could be asked is said as that (DeadlineError), never \"isn't answering (it had 0s)\"");
   {
     // review of PR #171, finding 5: the link check had no bound — a link that accepts and never greets cost 3 × 5s
@@ -382,7 +382,7 @@ console.log("slow links read as slow, not dead (chaos round 2, item 10)");
     ok(linkStepMs(20_000) === 5_000 && linkStepMs(6_000) === 2_000 && linkStepMs(100) === 250, "linkStepMs: a third of the window per step, capped at 5s, floored at 250ms");
   }
   ok(/resolveMs: t\.resolveMs, only: \["ps"\]/.test(lc), "the readiness probe resolves only `ps` (the one command it sends)");
-  ok(/the broker's greeting took \$\{link\.ms\}ms` : `a connect to the broker took[\s\S]{0,200}isn't answering through a slow link — \$\{how\}, so this says nothing about a hang/.test(lc), "…a slow link that still doesn't carry an answer is said as a slow link (its greeting, or the connects this process measured), never as a hung manager");
+  ok(/`the broker's greeting took \$\{slowGreetingMs\}ms` : slowDialMs !== undefined \? `a connect to the broker took[\s\S]{0,300}isn't answering through a slow link — \$\{how\}, so this says nothing about a hang/.test(lc), "…a slow link that still doesn't carry an answer is said as a slow link (its greeting, or the connects this process measured), never as a hung manager");
   {
     // the refusal vocabulary the chaos oracles hold every non-zero exit to (round 2's second validation: B1 3-no-reason
     // on "didn't answer through a slow link", which used none of its words)

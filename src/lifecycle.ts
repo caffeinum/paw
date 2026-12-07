@@ -2065,10 +2065,12 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
       // link that accepts and never greets cost up to 3 × LINK_STEP_MS of a dm's 20s (review of PR #171). A window too
       // short for this check to see a slow greeting still has what this process's dials measured (src/broker-guard.ts).
       const link = await checkLink(server, linkStepMs(readyMs));
-      const slow = (link.ok && link.ms >= slowLinkMs(link)) || (measured !== undefined && measured >= SLOW_LINK_MS);
+      const slowGreetingMs = link.ok && link.ms >= slowLinkMs(link) ? link.ms : undefined;
+      const slowDialMs = measured !== undefined && measured >= SLOW_LINK_MS ? measured : undefined;
       if (await managerReady(space, server, Math.max(0, readyMs - (Date.now() - t0)), probeTimeouts(link.ok ? link.ms : 0))) return undefined;
-      if (slow) {
-        const how = link.ok && link.ms >= slowLinkMs(link) ? `the broker's greeting took ${link.ms}ms` : `a connect to the broker took ${((measured ?? 0) / 1000).toFixed(1)}s here`;
+      const how =
+        slowGreetingMs !== undefined ? `the broker's greeting took ${slowGreetingMs}ms` : slowDialMs !== undefined ? `a connect to the broker took ${(slowDialMs / 1000).toFixed(1)}s here` : undefined;
+      if (how !== undefined) {
         throw new Error(
           `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering through a slow link — ${how}, so this says nothing about a hang — and paw won't start a second one · retry once the link settles` +
             keeperHangNote(space, running, Date.now()),
