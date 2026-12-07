@@ -157,6 +157,15 @@ and in a full `--profile ci` run (no `--only`) a behaviour the plan could not sc
   `(redelivered, delivery N…)` / `…may be a repeat.)` marker), plus at most ONE more copy that carries the marker —
   cotal's hand-off to the agent is at-least-once and re-injects (marked) what it could not confirm. A second
   unmarked copy, or a third copy of any kind, fails. B1 also bounds the run-wide re-delivery rate at 2%.
+- **"In order"** (B3 rule 2, 2026-12-07) is the order of the FIRST hand-offs — each line's first receipt without cotal's
+  re-delivery marker — read with the "once" accommodation: cotal hands a line over first in stream order (the order paw
+  published it in), and a hand-off lost on the way (the seat's link black-holed under it, a consumer rebuilt mid-fetch)
+  is re-delivered after the DM durable's ack_wait (60s, cotal core `dmDurableConfig`: explicit ack, no
+  `max_ack_pending`) and MARKED to the agent (`(broker redelivery, delivery 2: prior model handoff unknown)`), so it lands
+  after lines typed later. That line is not placed in the order; `2-redelivered` bounds such lines at B1's 2% of a
+  session's delivered lines (`REDELIVERY_RATE_BOUND`, lib.mjs), so a seat that loses first hand-offs systematically fails
+  even when the late copies arrive in order (the old rule passed that). A line paw publishes late still arrives
+  unmarked, out of order: `2-order`. Evidence and the decision: Round 6 below; `pnpm check:chaos-b3`.
 - **A refusal says why** (`vocab.mjs`): a non-zero exit must use a refusal word (`not sent`, `nothing was sent`,
   `not confirmed`, `unreachable`, `offline`, `isn't answering`, `no agent`, `unknown`, `never reached the mesh`,
   `did not come up`, `process is gone`, `first-run`, `blocker`, `log in`) AND name the agent or the

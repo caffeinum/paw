@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "chaos": "node chaos/run.mjs",
+    "check:chaos-b3": "node scripts/check-chaos-b3.ts",
     "check:acp": "node scripts/check-acp.ts",
     "check:sandbox": "node scripts/check-sandbox.ts",
     "check:sandbox-bang": "node scripts/check-sandbox-bang.ts",
