@@ -46,21 +46,23 @@
  *      while it is offline prints the held line.
  *  24. the target RESTARTS mid-chat (same name, new id): lines typed while the old incarnation is offline are held
  *      and reach the new one first, then a line typed after it joined — once each, in order (chaos B3 `2-order`).
+ *  25. a chat to a LIVE target (a roster peer, then the same one by its registered folder) while another command holds
+ *      the lifecycle lock and the manager is SIGSTOPped: the line arrives at once, once — no ensure() for a live target.
  *  PAW_SERVER may name a private nats-server: the test then never touches the operator's local broker.
  *  (1. also covers a peer registered nowhere here that IS on the roster: found → the normal prompt.)
  */
 import "../src/broker-guard-nats.ts"; // paw's patched cotal core retries through it (absent = throw); echoer + ensure() run in this process
 import { spawn as ptySpawn } from "@lydell/node-pty";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CotalEndpoint, type CotalMessage, type Delivery, type MessageMeta } from "@cotal-ai/core";
-import { controlCreds } from "../src/addressing.ts";
+import { controlCreds, setFolderName } from "../src/addressing.ts";
 import { readCursor } from "../src/cursor.ts";
 import { purgeTestSpace } from "../src/prune.ts";
-import { ensure, stop } from "../src/lifecycle.ts";
+import { ensure, managerProcs, stop } from "../src/lifecycle.ts";
 import { pawServer } from "../src/server.ts";
 
 const home = process.env.PAW_HOME?.trim();
@@ -780,6 +782,45 @@ try {
     } finally {
       await first?.stop().catch(() => {});
       await second?.stop().catch(() => {});
+    }
+  }
+
+  // 25. a chat to a LIVE target needs no lifecycle lock and no manager (src/dm.ts liveTargetGate, `paw dm`'s rule):
+  // another command holds the space's lock and the manager is frozen — the line reaches the target at once, by name
+  // (a peer registered nowhere here) and by its registered folder. Before, chat ran ensure() first and queued on the
+  // lock (up to 180s for a live holder), then asked the frozen manager.
+  {
+    const holder = spawn("sleep", ["120"], { stdio: "ignore" });
+    const lock = join(home, "spaces", space, "lifecycle.lock");
+    const managers = managerProcs(space);
+    ok("25. a manager runs to freeze", managers.length > 0, managers.join(","));
+    const folder = join(home, "echoer-folder");
+    mkdirSync(folder, { recursive: true });
+    try {
+      writeFileSync(lock, String(holder.pid));
+      for (const pid of managers) process.kill(pid, "SIGSTOP");
+      for (const [label, line] of [
+        ["a peer by name", "to a live peer behind a held lock"],
+        ["its registered folder", "to a live registered agent behind a held lock"],
+      ] as const) {
+        if (line.includes("registered")) setFolderName(space, realpathSync(folder), "echoer");
+        dms.length = 0;
+        let deliveredMs: number | undefined;
+        const r = await chat(["echoer"], async (io) => {
+          io.write(`${line}\r`);
+          const end = Date.now() + 15_000;
+          while (Date.now() < end && !dms.includes(line)) await sleep(50);
+          if (dms.includes(line)) deliveredMs = io.t();
+          await sleep(300);
+          io.write("/quit\r");
+        });
+        ok(`25. a chat to ${label} delivers while another command holds the lifecycle lock and the manager is frozen`, deliveredMs !== undefined && deliveredMs < 8_000, deliveredMs === undefined ? `not delivered in 15s: ${r.plain.split("\n").slice(-4).join(" | ")}` : `${deliveredMs}ms`);
+        ok(`25. …${label}: exactly once, never "busy"`, dms.filter((d) => d === line).length === 1 && !/busy/.test(r.plain), `${dms.filter((d) => d === line).length} copies`);
+      }
+    } finally {
+      for (const pid of managers) process.kill(pid, "SIGCONT");
+      rmSync(lock, { force: true });
+      holder.kill("SIGKILL");
     }
   }
 } finally {

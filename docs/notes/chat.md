@@ -979,6 +979,22 @@ after it, and it waits up to 6s (`QUIT_INFLIGHT_MS`, a JetStream ack's own timeo
 still in flight) goes under `◌ N messages unconfirmed — sent, no answer from the broker yet; it may have arrived`
 (L114 there: listed `(no answer)`, it had landed). check:chat `quit:` cases.
 
+## a live target needs no ensure() (2026-12-07)
+
+`paw chat` ran ensure() (the lifecycle lock, the mesh, the manager) before anything, so a chat to an agent that was up
+queued behind whoever held the space's lock — a restart's burst, a keeper tick, a manager wait after an outage (180s
+for a live holder) — and then asked a manager it never needed (testing.md round 4's open item; `paw dm` lost the same
+queue in round 4, `dmGate`). Now boot() reads the roster with NO lock first (`liveTargetGate`, src/dm.ts — the dm gate's
+read and its `liveRecordOf`: a live status with a fresh heartbeat). Up → the concurrent startup runs with no ensure()
+(the "you" beacon only if the lock is free this instant, `ensureMailboxIfFree`), the target's id comes off chat's own
+roster, and `managerDeferred` holds the manager until something needs it (`@name` wakes, `/ps`); a target gone by the time
+chat's endpoint looks is woken through the wake gate after ensuring the manager then. Anything else takes ensure()'s
+path as before: a mutating target (`--fresh`, `--name`, `--agent`, a handle), `--restart` (consent the wake gate asks
+for), no live record (a seat that runs here but is off the mesh included — the wake gate may ask to restart it), a
+roster that can't be read in 5s, a read that can't start (no signer). check:chat-tty 25: with another command holding
+the lock and the manager SIGSTOPped, a line reaches a live peer by name and by its registered folder in ~0.4s, once;
+on 2f530d7 it waited on the lock.
+
 ## where it runs (hint row, picker, banner)
 
 The hint row under the input right-aligns `mesh <space>[ (remote)] · on <machine>` for the target

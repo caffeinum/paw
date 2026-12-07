@@ -175,6 +175,32 @@ export function liveRecordOf(roster: Presence[], name: string, now: number): Pre
   return roster.find((p) => p.card.name.toLowerCase() === want && presenceIsLive(p.status) && now - p.ts < ROSTER_FRESH_MS);
 }
 
+/** The least time `paw chat`'s lock-free roster read gets ({@link liveTargetGate}); a read that needs longer (a slow or
+ *  down mesh) is no verdict, and chat takes ensure()'s path as before. */
+export const LIVE_GATE_READ_MS = 5_000;
+
+/**
+ * `paw chat`'s half of {@link dmGate}: does a chat to `name` need ensure() at all? Read the roster with NO lock and no
+ * manager; a live record of the name (a fresh heartbeat) = it is up, and talking to it needs neither the lifecycle lock
+ * nor the manager — ensure() runs only for a wake or a command that drives the manager. Anything else (no live record,
+ * a roster that can't be read in time, a seat that runs here but is off the mesh — chat's wake gate may ask to restart
+ * that one) = false: ensure() as before. The read's endpoint is stopped either way (chat dials its own). A chat started
+ * behind a held lock (a restart's burst, a keeper tick) waited on it for a target that was up (testing.md round 6).
+ */
+export async function liveTargetGate(space: string, server: string, name: string, ms = LIVE_GATE_READ_MS): Promise<boolean> {
+  let read: Awaited<ReturnType<typeof readRoster>>;
+  try {
+    read = await readRoster(space, server, ms);
+  } catch {
+    // A read that can't even start (no signer here, a refused credential) is no verdict either: ensure()'s path runs
+    // next and says what is wrong, loud, as it always has.
+    return false;
+  }
+  if (!read) return false;
+  void read.ep.stop().catch(() => {});
+  return liveRecordOf(read.roster, name, Date.now()) !== undefined;
+}
+
 /** Root pids of `name`'s seat in `space` on THIS machine (cotal's stamps, src/seat-witness.ts), or none. A `ps` that
  *  fails is no evidence either way — the caller then takes the path that needs none. */
 function seatRunsHere(space: string, name: string): number[] {

@@ -413,7 +413,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   still bound it (`paw cotal channel defaults --replay --window 1h`) so `cotal_inbox` doesn't pull it all into context. → [messaging.md#channel-replay-why-a-restarted-agent-gets-flooded](docs/notes/messaging.md#channel-replay-why-a-restarted-agent-gets-flooded)
 
 ### paw chat → [chat.md](docs/notes/chat.md)
-- `src/chat.ts` — the headline REPL as a persistent human peer; bare `paw chat` = `.`, `--all` global,
+- `src/chat.ts` — the headline REPL as a persistent human peer (a target the lock-free roster read sees live skips ensure() — no lifecycle lock, no manager — like `paw dm`'s gate, chat.md#a-live-target-needs-no-ensure-2026-12-07); bare `paw chat` = `.`, `--all` global,
   `@agent` filtered (hidden messages never marked read), `#channel`; `--fresh` is the birth verb (fails
   if an agent exists); follows the conversation only when input is empty; the logs view keeps retrying a
   not-yet-written transcript (`TranscriptNotYet`), never gives up for the session. → [chat.md#srcchatts](docs/notes/chat.md#srcchatts)

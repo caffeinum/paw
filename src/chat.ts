@@ -89,14 +89,14 @@ import {
   stillThere,
   type Attachment,
 } from "./images.ts";
-import { FRESH_SPAWN_MS, LIVE_AGENT_MS, STARTING_JOIN_MS } from "./dm.ts";
+import { FRESH_SPAWN_MS, LIVE_AGENT_MS, liveTargetGate, STARTING_JOIN_MS } from "./dm.ts";
 import { messageText as textOf, type Entry as FeedEntry } from "./feed.ts";
 import { forwardedFrom, isForwardOf, withoutForwardNote } from "./forward-mark.ts";
 import { MAX_PEER_IDS, omittedInView, peerMsg, remoteNoPastIdsNote, readOwnConversation, readPeerTraffic, startEcho, tapAgentTraffic, tapOwnSubject, tapPeerTraffic } from "./chat-own.ts";
 import { backlogSize, earlierDivider, moreCount, moreInsertAt, NOW_DIVIDER, nothingEarlier, pickBacklog } from "./chat-backlog.ts";
 import { dedupeRoster } from "./commands/who.ts";
 import { isContinueKey, joinLines, LEAKED_TAIL, leaksTail, peelContinuation } from "./multiline.ts";
-import { ensure, ensureManagerOn, resolveSpace } from "./lifecycle.ts";
+import { ensure, ensureMailboxIfFree, ensureManagerOn, resolveSpace } from "./lifecycle.ts";
 import { chatAgentInfo } from "./agent-summary.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { HUMAN_PEER, humanPeer } from "./names.ts";
@@ -4309,17 +4309,32 @@ async function chat(argv: string[]): Promise<void> {
       remote: remoteSpace,
       personaHere: targetPersona !== undefined && existsSync(targetPersona),
     });
-    managerDeferred = !needManager;
+    // A target that is UP needs no ensure() — no lifecycle lock, no manager (src/dm.ts liveTargetGate, the dm gate's
+    // rule): the roster says so, read with no lock first. chat ran ensure() before anything, so a chat to a live agent
+    // queued behind whoever held the lock (a restart's burst, a keeper tick) and a manager it never needed. ensure() then
+    // runs only for a wake or a command that drives the manager (withManager / the fallback below). `--restart` keeps
+    // the wake gate's path: it is consent the gate asks for.
+    const liveGate = !mutating && !restart && name !== undefined ? await liveTargetGate(space, server, name) : false;
+    if (signal.aborted) return void (booting = false);
+    /** The live gate skipped ensure() for a target that needs THIS machine's manager when it wakes: a target gone by the
+     *  time chat's own endpoint looks is woken after ensuring it then. */
+    let gateSkippedManager = liveGate && needManager;
+    managerDeferred = liveGate || !needManager;
     try {
       const onMeshUp = (meshUp: () => void) => () => {
         timing("meshUp");
         meshUp();
       };
       const r = await concurrentStartup<HumanInbox, { ep: CotalEndpoint; conn: ReturnType<typeof attachConn> }>({
-        ensure: (meshUp) =>
-          needManager
-            ? ensureManagerOn(startup, { onMeshUp: onMeshUp(meshUp) })
-            : ensure({ needMesh: true, space, onMeshUp: onMeshUp(meshUp) }).then(() => undefined),
+        ensure: async (meshUp) => {
+          if (liveGate) {
+            // the read above reached the mesh: nothing to start; the "you" beacon only if the lock is free this instant
+            // (a holder's ensure() starts it)
+            onMeshUp(meshUp)();
+            return ensureMailboxIfFree(space);
+          }
+          return needManager ? ensureManagerOn(startup, { onMeshUp: onMeshUp(meshUp) }) : ensure({ needMesh: true, space, onMeshUp: onMeshUp(meshUp) }).then(() => undefined);
+        },
         prepareInbox: async () => {
           const p = await prepareHumanInbox(space, server, addressed.mode === "channel" ? [room] : []);
           inboxUid = p.uid;
@@ -4360,7 +4375,19 @@ async function chat(argv: string[]): Promise<void> {
       if (name !== undefined) {
         setPhase("agent");
         try {
-          if (folder) {
+          // The live gate saw it up: its id comes off chat's own roster, no manager asked. Gone by now → the wake gate
+          // below, after ensuring the manager the gate skipped.
+          const upNow = liveGate && lookup !== "pending" ? await waitForPeerId(ep!, name, LIVE_AGENT_MS, signal) : undefined;
+          if (upNow) {
+            setPhase("roster");
+            curId = upNow;
+            fields.status = okSlot(undefined);
+          } else if (folder) {
+            if (gateSkippedManager) {
+              await ensureManagerOn(startup);
+              gateSkippedManager = false;
+              managerDeferred = false;
+            }
             const restartLive = interactive ? (restart ? ("allow" as const) : consent.consent) : cliRestartConsent(restart);
             const r = await ensureAgentSpawned(startup, { space, name, cwd: folder, model, brief, kind, ...(restartLive ? { restartLive } : {}), say: (l) => emit(c.dim(l)) });
             spawned = r.spawned;
