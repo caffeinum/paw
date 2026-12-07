@@ -171,7 +171,12 @@ once the broker is back (cotal's `superviseConnection` → `reestablishLoop`, fo
   cotal's launcher owns the seat: it joins the mesh, then runs `uv run --project <pkg> hermes gateway run`
   (hermes-agent from PyPI, range >=0.18,<0.22 — resolves to 0.19.0; the operator's own `hermes` CLI is
   NOT used) with an in-gateway cotal plugin (platform adapter + hooks + cotal_* tools). A reply to a DM
-  goes back to the sender on its own. No AG-UI event plane ⇒ paw spawns it `events: false` (as kit).
+  goes back to the sender on its own. paw spawns it `events: false` (as kit and acp; `spawnsWithoutEvents`,
+  src/addressing.ts). Until the 0.192 bump that was forced — the connector had no AG-UI event plane, and an armed spawn on
+  one without it was refused; 0.192's connector-hermes declares `eventChannel` and the manager arms it unless the spawn
+  says `events: false`. paw keeps it off: it reads hermes by presence alone and e2e-hermes proved the harness with the
+  plane off; arming it is its own change, with a live run. (`check:hermes` asserted the connector had no plane and went
+  red on the bump; it now pins paw's choice.)
 - **Persona:** `agent: hermes`, `model: grok-4.7`, `provider: xai-oauth` (Hermes' provider id; required),
   optional `baseUrl:` (custom endpoint), `shareTools: none` (its tools come from the plugin). `paw chat
   <folder> --agent hermes --provider xai-oauth --model grok-4.7` births one. `PAW_MODEL` (a claude

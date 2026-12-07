@@ -691,6 +691,15 @@ export function ensurePersonaFile(space: string, name: string, opts?: { brief?: 
 
 /** The harnesses `--agent` can name: paw's claude, cotal's codex/opencode connectors, kit, and hermes. */
 export const AGENT_TYPES = ["claude", "codex", "opencode", KIT_AGENT, HERMES_AGENT, ACP_AGENT] as const;
+
+/** The harnesses paw spawns with `events: false` — no AG-UI event plane. kit and acp publish none (a spawn that armed
+ *  one was refused before cotal 0.192 made an absent choice mean "only where supported"). hermes is paw's CHOICE:
+ *  cotal's connector-hermes gained an event plane by 0.192 (`eventChannel`), which the manager arms by default, but paw
+ *  reads a hermes agent by its presence alone, and the hermes harness was proven (e2e-hermes) with the plane off — arming
+ *  it is a change of its own, with a live run. */
+export function spawnsWithoutEvents(agentType: string | undefined): boolean {
+  return agentType === KIT_AGENT || agentType === HERMES_AGENT || agentType === ACP_AGENT;
+}
 export type AgentTypeSpec = { agent: string; provider?: string; model?: string };
 
 /** Validate an `--agent`/`--provider` pair before anything is registered; returns the harness and the
@@ -1385,10 +1394,10 @@ export async function ensureAgentSpawned(
       assertManagerFeature(opts.space, SEAT_RUNTIME_FEATURE, `"${opts.name}" (runtime: ${seatRuntime} in ${config})`);
       args.runtime = seatRuntime;
     }
+    // No AG-UI event plane for kit, acp and hermes (spawnsWithoutEvents says why for each).
+    if (spawnsWithoutEvents(agentType)) args.events = false;
     if (kit) {
-      // kit publishes no AG-UI event plane (the manager refuses an armed spawn on a connector without
-      // one), and the manager only resolves its binary — building it is the CLI's job, here.
-      args.events = false;
+      // The manager only resolves kit's binary — building it is the CLI's job, here.
       // kit has no MCP client. Without a selection cotal hands a connector every server its config
       // declares FOR it (`connectors.kit.mcpServers`), the kit connector refuses a non-empty set — and
       // it refused AFTER the manager had accepted the spawn, logging nothing, so paw only ever saw
@@ -1416,14 +1425,9 @@ export async function ensureAgentSpawned(
         assertSandboxKitReady(opts.name, { provider: persona.provider, model: model ?? persona.model, kitArgs: persona.kitArgs });
       }
     }
-    // Hermes publishes no AG-UI event plane either (cotal's connector has no eventChannel).
-    if (hermes) args.events = false;
-    // Nor does acp (cotal-connector-acp has no eventChannel); its model lives in the persona's acpCommand.
-    // Its default seat host is paw's Rust binary: a missing one fails here, with the install command.
-    if (acp) {
-      args.events = false;
-      resolveAcpHost(config);
-    }
+    // acp's model lives in the persona's acpCommand. Its default seat host is paw's Rust binary: a missing one fails
+    // here, with the install command.
+    if (acp) resolveAcpHost(config);
     // One re-drive, bounded: a spawn the manager ACCEPTED and then rolled back — it retired the very uid it
     // accepted without ever taking the seat into its table (no `seat reaped` for that uid) — gets one more
     // spawn. cotal does that when a broker operation of the spawn throws after the acceptance: vercel
