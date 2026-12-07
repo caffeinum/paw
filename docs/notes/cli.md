@@ -454,13 +454,21 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   and the same hung pid re-alerted 10 min later.
 - One sweep per space at a time: `spaces/<s>/hangwatch.lock` (src/lock.ts, NOT waited for — a concurrent
   `paw global` skips the space this tick; stale after 5 min). Records are written through a per-pid tmp file.
-- `classifyMiss` (the `ps` error, after the broker already answered): transport words (connection refused, no
-  route, dns failed, hung up, reconnecting) = `unreachable`; a credential/permission refusal on the rail
-  (`rejected credentials`: Authorization/Permissions Violation, expired auth) = `blind`; anything else =
-  `silent`, paw's own `paw: …` errors named by their first clause (never "paw").
+- `classifyMiss` (the failed `ps` reply, after the broker already answered) — the restart judge's rule
+  (lifecycle.md#smart-restart, src/manager-verdict.ts): **only cotal's EP_UNANSWERED marker is silence**
+  (control.ts `ManagerReply.unanswered`): the `ps`, or the describe resolving it, unanswered to its deadline, or no
+  responder on the manager's rails = `silent` (a redialling manager misses like that too; the streak's 10 min is far
+  past its rejoin window). Without the marker: transport words (connection refused, no route, dns failed, hung up,
+  reconnecting) = `unreachable`; a credential/permission refusal on the rail (`rejected credentials`:
+  Authorization/Permissions Violation, expired auth) = `blind`; anything else = `unknown` — a reply the manager sent
+  with an error, a contract mismatch, `not-found`, a local resolve error (paw's own `paw: …` errors named by their
+  first clause), no reason at all, and a `ps` still running at the 30s cap (past its own 20s of deadlines: paw's side
+  stuck). An `unknown` probe neither counts nor ends a streak and feeds the blind record. Until 2026-12-07 anything
+  else was `silent`: a manager answering every probe with an error was reported hung at 10 min (review of PR #171,
+  P0 gap 2's twin; `check:hangwatch` "a manager that answers with an error is never reported hung").
 - State: `spaces/<s>/hangwatch.json` = the current streak of unanswered probes (pids, since, misses,
   calmMisses, last reason, load, `alertedAt`); absent = none. Any answer deletes it; another pid set starts a
-  new streak; an unreachable broker or a blind probe neither counts nor ends it. Malformed → the readers
+  new streak; an unreachable broker, a blind probe or an `unknown` one neither counts nor ends it. Malformed → the readers
   (problems, doctor, ensure()) fail loud ("delete it to reset"); the keeper moves it aside (below).
 - **When it's "hung"** (`sustained`), judged on elapsed TIME: the streak spans ≥10 min with no answer, holds
   ≥3 misses at CALM load (`HANG_MIN_PROBES`, a floor), and the probe raising it is itself calm. A probe already
@@ -494,7 +502,7 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   channels the report reached — on the mesh to the roster's humans AND every peer the report reached (`told.mesh.to`,
   id → name, `withPeers`): chaos seed 1010885373 (round 5) had the report reach observer + you and the end, read off
   a roster that lacked the observer right after the freeze, only you (B8 `2-no-recovery`).
-- **A blind watch is said too** (`spaces/<s>/hangwatch-blind.json`): `unreachable` / `blind` probes never count
+- **A blind watch is said too** (`spaces/<s>/hangwatch-blind.json`): `unreachable` / `blind` / `unknown` probes never count
   as misses, so a watch getting only those would say nothing forever. 2h of nothing else (a gap > 10 min — a
   sleeping laptop — restarts the count) = ONE log line + notification ("can't watch <s>'s manager: … a hang
   would go unreported until this clears"), one line when it sees again. A record that doesn't read (truncated,

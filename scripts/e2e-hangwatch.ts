@@ -39,6 +39,9 @@ const paw = (...args: string[]) => {
   return { ...r, ms: Date.now() - t0 };
 };
 
+// Every paw process installs the broker guard before anything dials (bin/paw.ts): paw's patched cotal retries read
+// their waits from it, and without it the probe's own ps fails "paw patch: no broker guard in this process".
+await import("../src/broker-guard-nats.ts");
 const H = await import("../src/hang-state.ts");
 const W = await import("../src/hangwatch.ts");
 const L = await import("../src/lifecycle.ts");
