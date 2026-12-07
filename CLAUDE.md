@@ -540,7 +540,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   (cotal redelivery); round 6 (no run): B3 "in order" = first hand-offs + `2-redelivered` ≤ 2% (cotal's marked
   re-delivery after ack_wait), chat to a live target skips ensure(), slow links said as slow (measured dials), the
   goodbye flush in every seat bundle, hangwatch silence = the EP_UNANSWERED marker only, broker-backoff B + hermes
-  checks green. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  checks green; round 7 (fresh runs, 5 seeds + a repeat, nothing in chaos/ changed): a seat booting under an older
+  incarnation's `offline` (cotal ps's name fallback) is starting, not "busy" (wake gate), broker-backoff B3 waited for
+  the flow line (it was red 3/9); a forwarder judged by the DM durable's ack floor was REVERTED (it duplicated taken DMs);
+  no seed all-PASS on the final head — still red: B4's slow trial vs B6's `paw start` (every plan), a dm to a live seat
+  stopped seconds later is lost, B2 `1-twice` from the stub's resend after cotal_dm's "outcome unknown", B3 rule 5 on a
+  failed reply, round 5's B1/B2 items. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).

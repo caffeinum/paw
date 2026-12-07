@@ -631,6 +631,64 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
     B1 `delivered-during-reset-bursts` on 1010885373 and B2's outage reply (round 5's plan collision and the broker guard's
     seat-rejoin pacing); red on 2f530d7 and untouched here: check:chat's draft re-head assertion, check:space-routing
     (`plugin` unclassified + two remote/unreachable dm cases), check:acp "a local space's seat gets no CA env added".
+  - **Round 7 (`fix/chaos-round3`, 2026-12-07)** — FRESH `node chaos/run.mjs --profile ci --minutes 30` runs, live verdicts,
+    nothing re-judged, two stacks side by side (OrbStack VM 15.7 GiB / 18 CPUs). Nothing in `chaos/` changed: no oracle, no
+    plan, no fault moved. Heads: 8d991be (round 6, image r6); dcfb3f0 (image r6b) = the final head c68f69e by tree (`git
+    diff dcfb3f0 c68f69e` is empty: c68f69e reverts 94c421d; 123 and 1605893231 ran with HEAD at dcfb3f0, the rest at
+    c68f69e, one image); 94c421d (image r6c, reverted). Fixed, one commit each:
+    - paw (e7c5f1b): cotal's ps falls back to a NAME match when a seat has no presence record of its own
+      (`presenceIdentityVerified: false`), so a seat booting after a stop read the stopped incarnation's `offline` and the
+      wake gate called it "busy, not a zombie; NOT restarting (the message waits in its inbox)", waited 8s and said NOT
+      sent (123 on 8d991be, B4's slow trial: B6's `paw start` had launched s3 82s before, it joined 22s later). That
+      `offline` now reads `absent` in the gate (`ownPresenceRow`) — a recent transcript = starting, the dm waits for the
+      join; the seat's OWN offline is unchanged (busy). check:wake-gate. On the wire: 123 on r6c met the same boot through
+      the gate, said "still starting … a message is sent once it joins" and delivered;
+    - check (dcfb3f0): round 6 called check:broker-backoff part B green; it was red in 3 of 9 runs on 8d991be. B3 read the
+      manager log the instant the control rail answered `ps` after SIGCONT, but the guard held another connection, which
+      logs "✓ … reconnected" on its own redial (watched past a failure: 2s after SIGCONT, ps at 0s). It now waits up to
+      what the guard allows a held connection (`CAP_MS` + one 20s dial); 3/3 green since, the line 3, 7 and 15s after SIGCONT.
+    - tried and REVERTED (94c421d → c68f69e): the forwarder judging a DM to a live seat by the seat's DM durable's ack
+      floor. A floor is contiguous, so a DM the seat took reads "untaken" while an earlier one is unacked: 123 on r6c, s2
+      took three B1 dms at 1722s, the forwarder forwarded them again when s2 restarted (~2018s) — B1 `2-not-once` ×3,
+      B2 `1-twice` ×3, B10 `2-two-in-a-minute`. 4242 on the same head was all-PASS, which does not make up for that.
+    **Round 7 runs** (`vac` = vacuous = FAIL):
+
+    | seed | 8d991be (r6) | final head (r6b, = c68f69e) | 94c421d (r6c, reverted) |
+    |---|---|---|---|
+    | 123 | B2 `1-twice`, B4 vac (slow, gate "busy"); 8 PASS | B4 vac (slow, B6 `start`); 9 PASS | B1/B2/B10 duplicates (the forwarder above); 7 PASS |
+    | 4242 | B4 `1-exit0-lost` ×2 + `4-lost`; 9 PASS | B3 `5-reply-unseen`; 9 PASS | ALL PASS |
+    | 1010885373 | B1 vac (reset-bursts), B2 vac (outage reply); 8 PASS | B1 vac, B2 vac; 8 PASS | — |
+    | 1841650604 | B2 vac (outage reply); 9 PASS | B2 vac (outage reply); 9 PASS | — |
+    | 1605893231 (new) | — | B1 vac (reset-bursts), B2 vac (outage reply), B4 vac (slow, B6 `start`); 7 PASS | — |
+    | 123, repeat | — | B2 `1-twice` (the stub's resend, below); B4 PASS this time; 9 PASS | — |
+
+    STILL OPEN after round 7 (left red, nothing moved or widened; the bar is not met and the weekly schedule stays off):
+    - B4's slow trial meets B6's burst at 1020s in EVERY plan (seeds 1-300 + the five here: the trial within 95s before or 170s after a burst `start`; 995-1016s in the
+      runs here): the burst's
+      `paw start` boots the agent the trial holds down. When a dm then meets that boot on the lock-free gate, paw says
+      `"s3" runs (pid N) but isn't on the mesh — waiting up to 20s for it to rejoin` and NOT sent within its budget, so
+      `slowBootDelivered` is unmet (123 r6b, 1605893231); when it meets the wake gate it waits as for a starting seat and
+      delivers (123/4242 r6c). Two parts: a plan collision (B9's same collision was planned apart in round 4; B6's bursts
+      every 3 min can't be dodged by placement — the burst would have to leave out `start` while a sabotaged trial holds,
+      which takes stimulus from B6: needs a decision), and a paw inconsistency — the lock-free gate calls a seat that has
+      never joined "redialling" and gives it the budget, the wake gate gives the same seat `STARTING_JOIN_MS`;
+    - a dm to a LIVE seat that is stopped seconds later is lost (4242 on 8d991be, B4 `1-exit0-lost` ×2 + `4-lost`: `paw stop
+      s3` waited 14s on the lifecycle lock, the dms went to the still-live s3 and exited 0, the stop deprovisioned its
+      inbox with them untaken 4-9s later). The forwarder settles such a DM on the recipient's next heartbeat; the right
+      evidence is the seat's per-message hand-off, which a consumer's ack floor doesn't give (the reverted attempt above);
+    - B2 `1-twice` (123 on 8d991be and the r6b repeat, the same reply both times): s1's outage reply failed its first try with cotal_dm's `timeout publishing … The send
+      outcome is unknown … Check before resending`, the stub resent (f14f6ea: it retries like an agent), and both were
+      stored. Not paw: two sends, two ids. Making the stub not resend would make B2's outage reply unreachable — every
+      outage-crossing reply in these runs first failed with exactly that error. A resend that reused the message id would
+      be deduped by JetStream; that is cotal_dm's to offer;
+    - B3 `5-reply-unseen` (4242 r6b): s1's reply `re:L69` was sent at 985s as B3's timeout toxic ended and cotal_dm said
+      `timeout publishing … outcome unknown` (`stub.send ok: false`). Rule 5 demands every reply the stub sent, not only the
+      ones whose send succeeded (B2 rule 1 counts only `s.ok`). An oracle question, not changed here;
+    - B1 `delivered-during-reset-bursts` (1010885373, 1605893231): the only reset-burst window (905-923s) sits under B3's
+      latency toxic (905-945s) — round 5's plan collision; the dms say the link is slow (round 6's wording);
+    - B2's outage reply (1010885373, 1841650604, 1605893231): s1 off the mesh after B10's outage (the broker guard's
+      seat-rejoin pacing) or the slow link above — round 5's item;
+    - unchanged from round 6: check:chat's draft re-head assertion, check:space-routing, check:acp's CA env case.
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
