@@ -19,9 +19,16 @@
  *
  * Self-isolating: its own PAW_HOME, cotal root, space (test-backoff-<pid>), nats-server and PAW_SERVER; COTAL_*
  * from the calling shell are dropped. NATS_SERVER overrides the nats-server binary.
- *   node scripts/check-broker-backoff.ts
+ *   node scripts/check-broker-backoff.ts          (part B here, then part A in a fresh child process)
+ *   node scripts/check-broker-backoff.ts A        (part A alone)
+ *
+ * Two processes because the two parts need different guards on the ONE nats-core copy a process has: part B runs
+ * ensure() + ManagerControl in this process, and paw's patched cotal retries read their waits from the guard every paw
+ * process installs first (src/broker-guard-nats.ts, as bin/paw.ts does — without it they throw "paw patch: no broker
+ * guard in this process", the manager's readiness probe failed and part B died in ensure()); part A installs its own
+ * guard with a fixed random, a 40-request budget and a captured log, which a guard already on that copy would replace.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -386,10 +393,19 @@ async function partA(): Promise<void> {
   ok("A5 fresh connects to a dead address back off", attempts.length <= 6, `${attempts.length} connects in 15s`);
 }
 
+const partAOnly = process.argv[2] === "A";
 try {
-  if (!existsSync(NATS)) throw new Error(`no nats-server at ${NATS}`);
-  await partB();
-  await partA();
+  if (partAOnly) await partA();
+  else {
+    if (!existsSync(NATS)) throw new Error(`no nats-server at ${NATS}`);
+    await import("../src/broker-guard-nats.ts"); // what every paw process installs before anything dials
+    await partB();
+    const a = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "A"], { stdio: "inherit", env: process.env });
+    if (a.status !== 0) {
+      console.log(`✗ part A (its own process) exited ${a.status ?? a.signal}`);
+      fails++;
+    }
+  }
 } finally {
   for (const d of [home, cotalRoot, jsDir]) rmSync(d, { recursive: true, force: true });
 }
