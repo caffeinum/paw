@@ -195,6 +195,7 @@ async function partB(): Promise<void> {
   process.env.PAW_SERVER = `nats://127.0.0.1:${proxy.port}`;
   const { ensure, managerLogPath, managerProcs, stop } = await import("../src/lifecycle.ts");
   const { ManagerControl } = await import("../src/control.ts");
+  const { CAP_MS } = await import("../src/broker-guard.ts");
   const { removeMesh } = await import("@cotal-ai/workspace");
   let stopped = false;
   try {
@@ -239,8 +240,14 @@ async function partB(): Promise<void> {
     const back = await until(async () => ((await ctl.ps().catch(() => ({ ok: false }))).ok ? true : undefined), 180_000, 5_000);
     await ctl.close();
     ok("B3 after SIGCONT the manager's control rail answers again", back === true);
-    const again = log().split("\n").find((l) => /paw broker guard: ✓ .* (answers again|reconnected)/.test(l));
-    ok("B3 the manager logs that broker requests flow again", !!again, again);
+    // The rail that answered `ps` is not the connection the guard held: that one comes back on its own redial (or
+    // probe), so the line may follow the answer. Measured over 9 runs on 8d991be: 0-2s after SIGCONT (read at the
+    // instant ps answered it was missing in 3 of 9 — this check's race, not paw's). Bounded by what the guard
+    // allows a held connection: one backoff step at its cap (CAP_MS) plus one dial (NATS_DIAL_TIMEOUT_MS, 20s).
+    const flowBound = CAP_MS + 20_000;
+    const flowLine = () => log().split("\n").find((l) => /paw broker guard: ✓ .* (answers again|reconnected)/.test(l));
+    const again = await until(flowLine, Math.max(0, s1 + flowBound - Date.now()), 500);
+    ok("B3 the manager logs that broker requests flow again", !!again, again ? `${Math.round((Date.now() - s1) / 1000)}s after SIGCONT — ${again}` : `none within ${flowBound / 1000}s of SIGCONT`);
 
     for (const [pid, ts] of ledger.requests) console.log(`    pid ${pid}${pid === manager ? " (manager)" : ""}: ${ts.length} requests, peak ${Ledger.peak(ts)}/60s`);
     for (const [pid, ts] of ledger.dials) console.log(`    pid ${pid}${pid === manager ? " (manager)" : ""}: ${ts.length} dials, peak ${Ledger.peak(ts)}/60s`);
