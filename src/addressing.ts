@@ -56,7 +56,7 @@ import { pawHome } from "./chat-lookup.ts";
 import { assertSandboxable, assertSandboxHostReady } from "./sandbox.ts";
 import { assertSandboxKitReady } from "./sandbox-kit.ts";
 import { defaultTmuxEnv, managerLogPath, readRuntimeMarker } from "./lifecycle.ts";
-import { logOffset, seatDiagnostic, seatExit, seatRetirement } from "./manager-log.ts";
+import { logOffset, seatDiagnostic, seatExit, seatReaped, seatRetirement } from "./manager-log.ts";
 import { pidAlive, seatPids } from "./seat-witness.ts";
 import { assertManagerFeature, codeRootFeatures, describeCodeRoot, KIT_ARGS_FEATURE, KIT_DEFAULTS_FEATURE, runningManagerRoot, SANDBOX_KIT_FEATURE, SEAT_RUNTIME_FEATURE, SLEEP_YIELD_ACK_FEATURE } from "./manager-features.ts";
 import { ensureBypassConsent, managedLaunchesBypass } from "./bypass-consent.ts";
@@ -1033,6 +1033,8 @@ export type SeatWitness = {
   pids: (uid: string | undefined) => number[];
   alive: (pid: number) => boolean;
   retired: (uid: string, logFrom: number) => string | undefined;
+  /** The manager's `seat reaped` line for this uid (it ran as a managed seat), else undefined. */
+  reaped: (uid: string, logFrom: number) => string | undefined;
   onMesh: (id: string) => Promise<boolean | undefined>;
 };
 
@@ -1422,10 +1424,14 @@ export async function ensureAgentSpawned(
       args.events = false;
       resolveAcpHost(config);
     }
-    // One re-drive, bounded: a spawn the manager accepted right behind a retirement refusal, whose new
-    // incarnation it then retired before any process ran (vercel, 2026-11-24 — "no credential-ledger row
-    // was ever released under uid …"), gets one more spawn. A second such outcome fails loud below.
-    let raced = false;
+    // One re-drive, bounded: a spawn the manager ACCEPTED and then rolled back — it retired the very uid it
+    // accepted without ever taking the seat into its table (no `seat reaped` for that uid) — gets one more
+    // spawn. cotal does that when a broker operation of the spawn throws after the acceptance: vercel
+    // 2026-11-24 right behind a retirement refusal ("no credential-ledger row was ever released under uid …"),
+    // team2027 2026-12-03 22:44 (six agents of a `restart --full`, the activation CAS after the launch) and
+    // 2026-12-05 22:40 (release-manager, the provisioning) on a broker that stopped answering for a while.
+    // The reason goes only to the spawn goal's terminal, which paw does not read. A second such outcome
+    // fails loud below.
     for (let attempt = 1; ; attempt++) {
       const logFrom = logOffset(managerLogPath(opts.space));
       const freshSession = lastWrite() === undefined;
@@ -1439,7 +1445,6 @@ export async function ensureAgentSpawned(
         heldMs: attempt === 1 ? SESSION_RELEASE_MS : 0,
         retireStepMs: opts.timing?.retireStepMs,
         onRetiring: () => {
-          raced = true;
           (opts.progress ?? ((l: string) => console.error(`paw: ${l}`)))(`waiting for cotal to finish retiring the old ${opts.name} (up to ${Math.round(retireMs / 1000)}s)…`);
         },
       });
@@ -1506,6 +1511,7 @@ export async function ensureAgentSpawned(
       let pids: number[] = [];
       const everSeen = new Set<number>();
       let retired: string | undefined;
+      let reaped: string | undefined;
       let nextWitness = Date.now() + 2_000; // first look soon: a manager that dropped the seat logs it within ~2s
       const secs = (ms: number) => Math.round(ms / 1000);
       const pidText = (p: number[]) => `pid ${p.join(", ")}`;
@@ -1513,6 +1519,7 @@ export async function ensureAgentSpawned(
         pids = witness.pids(uid).filter((p) => witness.alive(p));
         for (const p of pids) everSeen.add(p);
         if (uid) retired = witness.retired(uid, logFrom);
+        if (uid && retired) reaped = witness.reaped(uid, logFrom);
       };
       opts.progress?.(`the manager accepted it — waiting up to ${secs(readyMs)}s for ${opts.name} to reach the mesh…`);
       for (;;) {
@@ -1551,9 +1558,15 @@ export async function ensureAgentSpawned(
       const waited = secs(Date.now() - waitFrom);
       lookAtSeat();
       const listed = after.ok && !!row && row.status !== "exited";
-      if (raced && attempt === 1 && after.ok && !row && !everSeen.size && retired) {
-        say(`paw: the manager accepted "${opts.name}" right after retiring its old copy, then retired the new one before it launched (manager.log: "${retired}") — starting it once more`);
-        raced = false;
+      // Rolled back: the manager retired THIS uid, never reaped it as a seat, doesn't list it, and no process of it
+      // runs. Only inside the plain budget: a pid that ran past it was a seat booting, not a spawn the manager undid
+      // (and the lock's bound, RETIREMENT_REDRIVE_MS, counts attempt 1 at SPAWN_READY_MS).
+      const rolledBack = after.ok && !row && !pids.length && !!retired && !reaped && limit === readyMs;
+      if (rolledBack && attempt === 1) {
+        say(
+          `paw: the manager accepted "${opts.name}" (uid ${uid}), then retired that incarnation without ever running it as a seat ` +
+            `(manager.log: "${retired}"; no "seat reaped" for it — cotal rolls back a spawn that fails after accepting it, e.g. a broker timeout) — starting it once more`,
+        );
         continue;
       }
 
@@ -1606,6 +1619,10 @@ export async function ensureAgentSpawned(
             ? ` — its process is gone (ps row: ${row ? `status=${row.status}` : "missing"}${everSeen.size ? `; it ran as ${pidText([...everSeen])} and exited` : ""})`
             : "") +
           (gone && retired ? ` — the manager retired it (manager.log: "${retired}")` : "") +
+          (rolledBack
+            ? ` — the manager never ran the seat (no "seat reaped" for uid ${uid}): cotal rolled back a spawn that failed after accepting it, ` +
+              `twice in a row now; its reason is in the spawn goal, not manager.log — look for broker timeouts around it`
+            : "") +
           (diagnostic ? ` — the manager logged: ${diagnostic}` : "") +
           (kitExit
             ? ` — kit exited at launch (${kitExit}); it prints why on its own stderr, which the runtime doesn't keep — ` +
@@ -1872,7 +1889,7 @@ export const BOOT_RECONCILE_WAIT_MS = 20_000;
 
 /**
  * What the one re-drive of an accepted-then-retired spawn adds to a lock holder's time. Attempt 1's
- * readiness wait: no pid was ever seen, so its budget never grew past {@link SPAWN_READY_MS}, and the
+ * readiness wait: the re-drive runs only while its budget never grew past {@link SPAWN_READY_MS}, and the
  * manager's retirement line can land anywhere in it (~23s for vercel, 2026-11-24), plus the witness
  * interval that read it. Then attempt 2's spawnPinned: {@link REDRIVE_RETIRE_MS} of retirement re-drive,
  * no held-name window (nothing ever held the name), and its spawn call. Attempt 2's own readiness wait
@@ -2092,6 +2109,7 @@ export function seatWitness(space: string, name: string, over: Partial<SeatWitne
     pids: over.pids ?? ((uid) => seatPids({ space, name, uid })),
     alive: over.alive ?? pidAlive,
     retired: over.retired ?? ((uid, from) => seatRetirement(managerLogPath(space), name, uid, from)),
+    reaped: over.reaped ?? ((uid, from) => seatReaped(managerLogPath(space), name, uid, from)),
     onMesh:
       over.onMesh ??
       (async (id) => {

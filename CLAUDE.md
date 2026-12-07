@@ -206,7 +206,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `input` = a line into a PTY seat, what `paw type` uses there — keys stay tmux-only);
   **spawn is an acceptance, not an outcome** — paw then waits for the mesh, judging the launched seat by
   its PID (`src/seat-witness.ts`: COTAL_LIFECYCLE_UID = the reply's uid) and the manager log, never ps alone
-  (#96: a seat the manager dropped is `SeatAliveError`, never "gone"; fresh session + live pid → 180s); `sharedManagerControl` for
+  (#96: a seat the manager dropped is `SeatAliveError`, never "gone"; fresh session + live pid → 180s; an accepted spawn
+  the manager ROLLED BACK — its own uid retired, never `seat reaped` — is spawned once more, then loud: `scripts/e2e-static-retire.ts`); `sharedManagerControl` for
   long-running processes, dropped on transport failure or a stale-epoch refusal. `check:rail` covers it.
 
 ### Agents: connector, spawn, attach → [agents.md](docs/notes/agents.md)
