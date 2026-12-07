@@ -537,7 +537,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `due` stamp; round 5 (fresh runs, 4 seeds): B7's pinned port trapping later dials (harness), a hang's end to every
   peer its report reached, a timed-out spawn with no seat process asked again; 123 all-PASS on 50c02e6, still red:
   B1 reset-bursts under B3's latency (plan collision), B2's outage reply in the seat-rejoin window, B3 `2-order`
-  (cotal redelivery). → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  (cotal redelivery); round 6 (no run): B3 "in order" = first hand-offs + `2-redelivered` ≤ 2% (cotal's marked
+  re-delivery after ack_wait), chat to a live target skips ensure(), slow links said as slow (measured dials), the
+  goodbye flush in every seat bundle, hangwatch silence = the EP_UNANSWERED marker only, broker-backoff B + hermes
+  checks green. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).

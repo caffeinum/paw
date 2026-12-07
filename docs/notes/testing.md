@@ -602,6 +602,35 @@ torn down (`docker compose -p chaos-<seed>-<pid>-a down -v --remove-orphans`) un
       NOT all-PASS, and the weekly schedule stays off;
     - unchanged from round 4: the ≥1s-link ensure() wording, `paw chat`'s startup ensure(), the codex/hermes/opencode
       goodbye flush, hangwatch's `classifyMiss`, check:broker-backoff part B, check:hermes.
+  - **Round 6 (`fix/chaos-round3`, 2026-12-07)** — the open list above, one commit each, each with a check that fails on
+    2f530d7 (main after round 5). No chaos run was made in this round: nothing here claims the bar.
+    - B3 `2-order` receiving side — DECIDED: the oracle demanded what cotal's semantics can't give and paw never promised,
+      so the RULE was corrected (not widened). Evidence from the saved round-5 runs: in each failing session exactly one
+      line (of 130-144) has no unmarked receipt; it was typed ~1s into a `timeout` toxic, its only receipt is delivery 2
+      exactly 60.0s after it was typed — the DM durable's ack_wait (cotal `dmDurableConfig`: explicit ack, no
+      `max_ack_pending`, so newer lines flow while it waits) — and every other first hand-off is in typed order. paw's
+      ordering promises are chat's sends (chat.md); holding every later line up to ack_wait at the seat to reorder is a
+      latency cotal deliberately doesn't pay. Rule 2 now orders the first hand-offs; `2-redelivered` bounds lines with no
+      first hand-off at 2% of a session (B1's re-delivery bound; measured 0-0.77% over the 8 saved round-5 runs) and also
+      fails systematic loss that arrives in order, which the old rule passed. "In order" bullet above; check:chaos-b3.
+    - `paw chat` to a live target skips ensure() (chat.md#a-live-target-needs-no-ensure-2026-12-07): check:chat-tty 25 —
+      lock held + manager SIGSTOPped, the line arrives in ~0.36s by name and by registered folder (2f530d7: not in 15s).
+    - a slow link is said as one (messaging.md#paw-dm): the broker guard times its dials (`linkSeen`), a mesh step that
+      timed out is judged by them (`slowLinkOf`); ensure()'s manager wait with no time left says it never asked.
+      check:dm-deadline S1-S5, e2e-slow-link step 3 (1000/1500ms; 2f530d7: "mesh unreachable … (no answer)" and "isn't
+      answering (it had 0s)").
+    - the bounded goodbye flush in every seat bundle (codex host + personal, hermes launch, opencode plugin, the claude
+      connector's structured-host): check:nats-reconnect runs each bundle's own `_closed` (2f530d7: never returned).
+    - hangwatch `classifyMiss`: only cotal's EP_UNANSWERED marker is silence; an error reply is `unknown` (no miss, the
+      blind record). check:hangwatch (2f530d7: an error-answering manager reported hung at 10m); e2e-hangwatch passes on a
+      private broker (it lacked the broker guard every paw process installs, and the old rule read that error as silence).
+    - check:broker-backoff part B (the check process lacked the broker guard; part A now runs in its own process) and
+      check:hermes (cotal 0.192's connector-hermes HAS an event plane; the check now pins paw's `events: false` choice,
+      `spawnsWithoutEvents`) pass. Bounds unchanged.
+    STILL OPEN after round 6: the honest bar (one head, live verdicts, ≥3 seeds never used in tuning, repeats) — no run;
+    B1 `delivered-during-reset-bursts` on 1010885373 and B2's outage reply (round 5's plan collision and the broker guard's
+    seat-rejoin pacing); red on 2f530d7 and untouched here: check:chat's draft re-head assertion, check:space-routing
+    (`plugin` unclassified + two remote/unreachable dm cases), check:acp "a local space's seat gets no CA env added".
 - **CI:** `.github/workflows/chaos.yml` — `workflow_dispatch` (inputs `seed`, `minutes`); never on push/PR.
   Actions pinned by commit SHA, checkout without persisted credentials, the chaos job `contents: read` only; a
   separate `report` job (`issues: write`, runs no repo code) opens or comments on ONE issue labelled `chaos` when a
