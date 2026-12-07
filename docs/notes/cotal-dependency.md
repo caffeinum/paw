@@ -329,6 +329,10 @@ What it does, per process:
   `gateDm` → `setBrokerDeadline`, a process-global `Symbol.for("paw.brokerDeadline")`) owns its waits: a fresh
   connect's backoff never runs past it, and each dial's timeout is clamped to the time left (never below
   `DEADLINE_DIAL_FLOOR_MS` = 2s, restored after the dial). Daemons never set it. `check:dm-deadline` G1/G2.
+- **link** (2026-12-07): every dial the process completes is timed per server, and a dial that times out keeps the time
+  it had — `linkSeen(server)` (the last 60s; `nats://h:p` = `h:p`). A dial cut to the 2s floor on a link whose own dial
+  takes 3s says nothing about the broker: `paw dm` judges a mesh step that timed out by this (src/dm-wait.ts
+  `slowLinkOf`) and says "answers, but slowly", never "mesh unreachable" (messaging.md#paw-dm). `check:dm-deadline` S1-S5.
 - Loud: `paw broker guard: ✕ … budget spent …` once per trip and `✓ … clears` after; `⚠ … holding this connection's
   broker requests` once per hold and `✓ … answers again` / `reconnected` after — in manager.log, the mailbox log, the
   CLI's stderr, the seat's MCP log.

@@ -41,7 +41,8 @@ import {
 } from "./addressing.ts";
 import { isAddressHandle, resolveAddress } from "./address.ts";
 import { classifyEndpointError } from "./conn-state.ts";
-import { absentVerdict, BEAT_OVERDUE_MS, BEAT_SETTLE_MS, beatVerdict, dmDeadline, dmWaitMs, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
+import { absentVerdict, BEAT_OVERDUE_MS, BEAT_SETTLE_MS, beatVerdict, dmDeadline, dmWaitMs, meshExpiredMessage, retryUntil, seenInLedger, unconfirmedMessage, unknownAgentMessage, waitExpiredMessage, waitingForMeshLine, waitingLine } from "./dm-wait.ts";
+import { linkSeen } from "./broker-guard.ts";
 import { draftDm, mayHaveLanded, publishDraft } from "./mesh-publish.ts";
 import { readLedger } from "./peer-ledger.ts";
 import { withManagerControl } from "./control.ts";
@@ -252,7 +253,7 @@ export async function dmGate(argv: string[], space: string, server: string, dead
   }
   if (!read) {
     if (pawStartsMesh(space)) return ensureNow();
-    throw new Error(waitExpiredMessage({ name, space, server, budgetMs, meshUp: false }));
+    throw new Error(meshExpiredMessage({ name, space, server, budgetMs, seen: linkSeen(server) }));
   }
   const { ep, roster } = read;
   const want = name.toLowerCase();
@@ -544,7 +545,7 @@ function startWithin(ep: CotalEndpoint, budget: Budget, ensure?: () => Promise<v
     deadline: budget.deadline,
     retryable: (e) => classifyEndpointError(e) === "transient",
     onWait: () => console.error(errDim(waitingForMeshLine(budget.space, budget.server))),
-    expired: (e) => new Error(waitExpiredMessage({ space: budget.space, server: budget.server, budgetMs: budget.ms, meshUp: false, lastError: e }), { cause: e }),
+    expired: (e) => new Error(meshExpiredMessage({ space: budget.space, server: budget.server, budgetMs: budget.ms, lastError: e, seen: linkSeen(budget.server) }), { cause: e }),
   });
 }
 

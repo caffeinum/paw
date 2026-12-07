@@ -88,9 +88,9 @@ const { loadAllCommands, loadCommandsFor } = await import("../src/command-module
  *  manager wait, the broker guard's connect backoff and dial timeouts (this process is the verb, so the
  *  guard's deadline is process-wide), then the send's presence wait and publish. */
 async function gateDm(ensureFn: (deadline: number) => Promise<unknown>, args: string[], space: string): Promise<void> {
-  const { dmWaitMs, retryUntil, startDmClock, dmDeadline, deadlineSpentMessage, waitExpiredMessage, waitingForMeshLine } = await import("../src/dm-wait.ts");
+  const { dmWaitMs, retryUntil, startDmClock, dmDeadline, deadlineSpentMessage, meshExpiredMessage, waitingForMeshLine } = await import("../src/dm-wait.ts");
   const { DeadlineError, MeshUnreachableError } = await import("../src/lifecycle.ts");
-  const { setBrokerDeadline } = await import("../src/broker-guard.ts");
+  const { linkSeen, setBrokerDeadline } = await import("../src/broker-guard.ts");
   const { pawServer } = await import("../src/server.ts");
   const at = args.indexOf("--wait-for");
   const eq = args.find((a) => a.startsWith("--wait-for="));
@@ -104,7 +104,7 @@ async function gateDm(ensureFn: (deadline: number) => Promise<unknown>, args: st
       deadline,
       retryable: (e) => e instanceof MeshUnreachableError,
       onWait: () => process.stderr.write(`${process.stderr.isTTY ? "\x1b[2m" : ""}${waitingForMeshLine(space, server)}${process.stderr.isTTY ? "\x1b[0m" : ""}\n`),
-      expired: (e) => new Error(waitExpiredMessage({ space, server, budgetMs: waitMs, meshUp: false, lastError: e }), { cause: e }),
+      expired: (e) => new Error(meshExpiredMessage({ space, server, budgetMs: waitMs, lastError: e, seen: linkSeen(server) }), { cause: e }),
     }).then(
       () => undefined,
       (e: unknown) => {

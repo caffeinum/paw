@@ -13,7 +13,8 @@
  *
  * Leaf module (pure + node env parsing) so check:dm tests the decision without a mesh.
  */
-import { backoffMs } from "./broker-guard.ts";
+import { backoffMs, type LinkSeen } from "./broker-guard.ts";
+import { SLOW_LINK_MS } from "./connect-diag.ts";
 import type { Ledger } from "./peer-ledger.ts";
 import { presenceIsLive, reasonOf } from "./ux.ts";
 
@@ -132,6 +133,47 @@ export function waitExpiredMessage(o: { name?: string; space: string; server: st
     `paw: "${o.name}" stayed offline — the mesh is up but it did not come back within ${secs(o.budgetMs)}; nothing was sent ` +
     `(it is known from an earlier sighting, not registered here, so paw can't wake it — \`paw ps\` for live names, PAW_DM_WAIT / --wait-for <s> to wait longer)`
   );
+}
+
+/** A timed-out dial that had fewer than this many of its link's own measured dials says nothing about the broker. */
+export const SLOW_DIAL_FACTOR = 2;
+
+/**
+ * A mesh step that failed as `paw dm`'s budget ran out, judged by the link THIS process measured (src/broker-guard.ts
+ * linkSeen: the slowest dial it completed, the time the last timed-out dial had) — never by a timeout alone. Slow, not
+ * unreachable, when:
+ *  - the broker answered a dial here that took at least {@link SLOW_LINK_MS} (a link that greets fast and then goes
+ *    quiet is trouble, not slowness);
+ *  - the failure is a timeout ("no answer"; no error = a read that didn't finish) — a refused, reset or unresolvable
+ *    broker is unreachable whatever was measured;
+ *  - the last dial that timed out had less than {@link SLOW_DIAL_FACTOR} of that measured dial: it was cut shorter than
+ *    the link needs (past the deadline a dial gets src/broker-guard.ts DEADLINE_DIAL_FLOOR_MS).
+ * Through a 1s link (scripts/measure-dm-link.ts) a dm that needed ensure() spent its 25s on the roster read and
+ * ensure(), its send's connect got the 2s floor against a ~2s dial, timed out, and the dm said "mesh unreachable" of a
+ * broker that had answered every dial of the run. Pure.
+ */
+export function slowLinkOf(lastError: Error | undefined, seen: LinkSeen | undefined): { dialMs: number } | undefined {
+  const dialMs = seen?.dialMs;
+  if (dialMs === undefined || dialMs < SLOW_LINK_MS) return undefined;
+  if (lastError !== undefined && lastReason(lastError) !== "no answer") return undefined;
+  if (seen?.timedOutGivenMs !== undefined && seen.timedOutGivenMs >= SLOW_DIAL_FACTOR * dialMs) return undefined;
+  return { dialMs };
+}
+
+/** The budget ran out on a link {@link slowLinkOf} found slow: what paw measured, and that nothing was sent — never
+ *  "unreachable" of a broker that answered. Pure. */
+export function slowLinkMessage(o: { name?: string; space: string; server: string; budgetMs: number; dialMs: number }): string {
+  return (
+    `paw: space ${o.space}'s broker (${o.server}) answers, but slowly — a connect took ${(o.dialMs / 1000).toFixed(1)}s here; the ${secs(o.budgetMs)} ` +
+    `budget ran out before the dm could finish; ${o.name ? `nothing was sent to "${o.name}"` : "nothing was sent"} (PAW_DM_WAIT / --wait-for <s> to wait longer)`
+  );
+}
+
+/** A mesh the dm couldn't finish with in its budget: {@link slowLinkMessage} when the link this process measured is
+ *  slow ({@link slowLinkOf}), else "mesh unreachable" ({@link waitExpiredMessage}). Pure. */
+export function meshExpiredMessage(o: { name?: string; space: string; server: string; budgetMs: number; lastError?: Error; seen: LinkSeen | undefined }): string {
+  const slow = slowLinkOf(o.lastError, o.seen);
+  return slow ? slowLinkMessage({ ...o, dialMs: slow.dialMs }) : waitExpiredMessage({ ...o, meshUp: false });
 }
 
 /** ensure()'s own wait ran out at `paw dm`'s deadline (lifecycle.ts DeadlineError, naming what it waited on):

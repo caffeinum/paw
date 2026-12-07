@@ -61,7 +61,8 @@ import { assertIssuedStoresRetained } from "./issued-stores.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
 import { ensureShim, hubEnabled, hubModeFile, hubSocketPath, refuseHub } from "./hub/paths.ts";
 import { STAMP_ENV } from "./log-stamp.ts";
-import { checkLink, connectVerdict, diagnoseConnect, explainConnectFailure, LINK_STEP_MS, serverHostPort, slowLinkMs } from "./connect-diag.ts";
+import { checkLink, connectVerdict, diagnoseConnect, explainConnectFailure, LINK_STEP_MS, serverHostPort, SLOW_LINK_MS, slowLinkMs } from "./connect-diag.ts";
+import { linkSeen } from "./broker-guard.ts";
 import { classifyEndpointError, isAuthRefusal } from "./conn-state.ts";
 import { reasonOf } from "./ux.ts";
 import { retryUntil } from "./dm-wait.ts";
@@ -2050,18 +2051,29 @@ async function ensureManagerUp(space: string, server: string, switchRuntime = fa
     if (running.length) {
       // A caller's deadline owns this wait (paw dm --wait-for): it is the time it asked to wait, not 20s.
       const readyMs = msUntil(deadline, MANAGER_READY_MS);
+      // Spent before the manager could be asked (a slow link took it, testing.md round 6: "isn't answering (it had 0s)"
+      // through a 1.5s link): no verdict on a manager nobody asked — the time ran out, said as that.
+      const measured = linkSeen(server)?.dialMs;
+      if (deadline !== undefined && readyMs === 0)
+        throw new DeadlineError(
+          `paw: ${space}'s manager (pid ${running.join(", ")}) was never asked — this command's time ran out first` +
+            (measured !== undefined && measured >= SLOW_LINK_MS ? ` (a slow link: a connect to the broker took ${(measured / 1000).toFixed(1)}s here)` : ""),
+        );
       const t0 = Date.now();
       // The first probe failed: measure the link, so a slow or distant one gets probes that fit it (through a slow link
       // the fast probe failed every attempt and a healthy manager read as hung). The check is the window's time too: a
-      // link that accepts and never greets cost up to 3 × LINK_STEP_MS of a dm's 20s (review of PR #171).
+      // link that accepts and never greets cost up to 3 × LINK_STEP_MS of a dm's 20s (review of PR #171). A window too
+      // short for this check to see a slow greeting still has what this process's dials measured (src/broker-guard.ts).
       const link = await checkLink(server, linkStepMs(readyMs));
-      const slow = link.ok && link.ms >= slowLinkMs(link);
+      const slow = (link.ok && link.ms >= slowLinkMs(link)) || (measured !== undefined && measured >= SLOW_LINK_MS);
       if (await managerReady(space, server, Math.max(0, readyMs - (Date.now() - t0)), probeTimeouts(link.ok ? link.ms : 0))) return undefined;
-      if (slow)
+      if (slow) {
+        const how = link.ok && link.ms >= slowLinkMs(link) ? `the broker's greeting took ${link.ms}ms` : `a connect to the broker took ${((measured ?? 0) / 1000).toFixed(1)}s here`;
         throw new Error(
-          `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering through a slow link — the broker's greeting took ${link.ms}ms, so this says nothing about a hang — and paw won't start a second one · retry once the link settles` +
+          `paw: ${space}'s manager (pid ${running.join(", ")}) isn't answering through a slow link — ${how}, so this says nothing about a hang — and paw won't start a second one · retry once the link settles` +
             keeperHangNote(space, running, Date.now()),
         );
+      }
       // Load is named only when it IS high: "load 3" on 18 cores offered as a cause was a guess.
       const load = loadavg()[0];
       const cores = cpus().length;
