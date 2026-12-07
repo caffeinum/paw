@@ -119,6 +119,69 @@ ok(
   }
 }
 
+// The bounded goodbye flush, run as each copy SHIPS it: the NodeTransport's `_closed` cut out of the bundle and called on a
+// transport whose goodbye write never drains (a dead link with a backed-up send buffer). It must finish — close the
+// socket and resolve `closed()` — about 1s later. Unbounded it never returns, the stale connection is never closed and
+// the seat never redials (the 2026-10-29 15-minute VM outages). Every seat-side bundle runs a resident connection: the
+// claude connector's mcp.cjs had the bound since that incident; its structured-host.cjs and connector-codex/-hermes/
+// -opencode got it 2026-12-07 (testing.md round 6).
+{
+  const { join } = await import("node:path");
+  const root = new URL("..", import.meta.url).pathname;
+  /** `async _closed(<err>, internal = true) {…}` — the node transport's (the bundles' other transport has `_internal`),
+   *  cut by brace matching that skips strings and comments; a template literal or a regex in it is refused, loud. */
+  const closedMethod = (src: string, where: string): string => {
+    const start = src.search(/async _closed\(\s*[A-Za-z0-9_$]+\s*,\s*internal\s*=\s*true\s*\)\s*\{/);
+    if (start < 0) throw new Error(`${where}: no NodeTransport _closed(…, internal = true) in it`);
+    let depth = 0;
+    for (let i = src.indexOf("{", start); i < src.length; i++) {
+      const c = src[i]!;
+      if (c === '"' || c === "'") {
+        for (i++; src[i] !== c; i++) if (src[i] === "\\") i++;
+      } else if (c === "/" && src[i + 1] === "*") i = src.indexOf("*/", i + 2) + 1;
+      else if (c === "/" && src[i + 1] === "/") i = src.indexOf("\n", i);
+      else if (c === "`" || (c === "/" && /[=(,:!&|?{};]\s*$/.test(src.slice(Math.max(0, i - 8), i)))) throw new Error(`${where}: a template or regex literal in _closed — extend the cutter`);
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`${where}: _closed never closes its brace`);
+  };
+  const copies: Array<[string, string]> = [
+    ["@nats-io/transport-node", "lib/node_transport.js"],
+    ["@cotal-ai/connector-claude-code", "dist/mcp.cjs"],
+    ["@cotal-ai/connector-claude-code", "dist/structured-host.cjs"],
+    ["@cotal-ai/connector-codex", "dist/host.js"],
+    ["@cotal-ai/connector-codex", "dist/personal.js"],
+    ["@cotal-ai/connector-hermes", "dist/launch.js"],
+    ["@cotal-ai/connector-opencode", "dist/plugin/index.js"],
+  ];
+  for (const [pkg, file] of copies) {
+    const where = `${pkg}/${file}`;
+    let outcome: string;
+    try {
+      const closed = new Function(`return ({ ${closedMethod(readFileSync(join(root, "node_modules", pkg, file), "utf8"), where)} })._closed;`)() as (this: unknown, err?: Error, internal?: boolean) => Promise<void>;
+      const seen = { destroyed: false, notified: false };
+      const transport = {
+        connected: true,
+        done: false,
+        options: {},
+        socket: { removeAllListeners() {}, destroy: () => void (seen.destroyed = true) },
+        _send: () => new Promise<void>(() => {}), // the kernel never takes the write: it never settles
+        closedNotification: { resolve: () => void (seen.notified = true) },
+      };
+      const t0 = Date.now();
+      let timer: NodeJS.Timeout | undefined; // held (not unref'd): an unbounded _closed leaves nothing else to keep the loop alive
+      const done = await Promise.race([closed.call(transport, undefined, true).then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), 3000)))]);
+      clearTimeout(timer);
+      const ms = Date.now() - t0;
+      outcome = done && seen.destroyed && seen.notified && ms >= 900 && ms < 2000 ? "" : `finished: ${done}, socket destroyed: ${seen.destroyed}, closed() resolved: ${seen.notified}, after ${ms}ms`;
+    } catch (e) {
+      outcome = (e as Error).message;
+    }
+    ok(`${where}: a goodbye write that never drains is given 1s, then the socket is closed`, !outcome, outcome);
+  }
+}
+
 if (fails) {
   console.error(`\n${fails} check(s) failed`);
   process.exit(1);

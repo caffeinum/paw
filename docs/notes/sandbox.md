@@ -447,7 +447,12 @@ destroy whatever the unfinished transport opened (the dialing socket included).
 Round 4 (review of PR #171, finding 8): every OTHER seat-side bundle of nats.js carries the same two edits — the claude
 connector's `dist/structured-host.cjs`, connector-codex's `host.js` + `personal.js`, connector-hermes' `launch.js`,
 connector-opencode's `plugin/index.js` (each a 200KB nats.js line, regenerated with `pnpm patch`); check:nats-reconnect
-asserts each. Those three connectors still lack the bounded goodbye flush (first patch above) — open.
+asserts each. Round 6 (2026-12-07): the same five also carry the bounded goodbye flush (first patch above) — until then
+only the claude connector's `mcp.cjs` had it, and a codex/hermes/opencode seat (or a structured claude host) whose link
+died with its write buffer backed up sat on the stale connection until the kernel gave up on the socket.
+check:nats-reconnect cuts each copy's NodeTransport `_closed` out of its bundle and runs it on a transport whose
+goodbye write never drains: it must close the socket and resolve `closed()` about 1s later (on 2f530d7 the five never
+returned; transport-node and mcp.cjs did).
 
 ## A wedged VM
 
