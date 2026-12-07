@@ -128,11 +128,11 @@ ok("a forward (addressed to the live id) is never re-forwarded — no loop", F.d
   const none = F.decideForward({ ...killed, live: [{ id: QEA, name: "queue-ea" }] });
   ok("…nothing live yet: held as a DM to a dead id (logged once), not awaiting a beat", none.action === "hold" && !none.awaitingBeat, JSON.stringify(none));
   const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "stale-forward.ts"), "utf8");
-  ok("the tail logs a dead id's hold once per seq, and never an awaiting-beat hold", /!d\.awaitingBeat && !holdSaid\.has\(seq\)/.test(src));
+  ok("the tail logs a dead id's hold once per seq, and never an awaiting-beat or awaiting-hand-off hold", /!d\.awaitingBeat && !d\.awaitingHandOff && !holdSaid\.has\(seq\)/.test(src));
   // review of PR #171: cotal refreshes a record on a heartbeat QUIETLY (no `roster` event), and the ledger learned
   // heartbeats only from that event — a DM to a live agent whose last status CHANGE predated it was held until some
   // other peer changed status (up to 30 min in a quiet space), and a stand-in's `last` went stale the same way
-  ok("every decision re-reads the live roster into the ledger and the stand-ins first (heartbeats are quiet)", /const roster = ep\.getRoster\(\);\s*learnRoster\(roster\);\s*const d = decideForward\(/.test(src));
+  ok("every decision re-reads the live roster into the ledger and the stand-ins first (heartbeats are quiet)", /const roster = ep\.getRoster\(\);\s*learnRoster\(roster\);\s*const taken = await handedOver\(recipient, seq, roster\);\s*const d = decideForward\(/.test(src));
   // cross-machine skew: the sender's clock 90s ahead of a live recipient's — its beats stay "before" the DM for 90s
   const skewed = { ...killed, sentAt: 8000 + 90_000 };
   ok("a sender clock ahead of the recipient's keeps a live recipient's DM held on `ts` alone", F.decideForward(skewed).action === "hold");
@@ -143,6 +143,29 @@ ok("a forward (addressed to the live id) is never re-forwarded — no loop", F.d
   const deadSkew = F.decideForward({ ...skewed, beatAtHold: 7900, live: [{ id: NEW, name: "evals" }, { id: QEA, name: "queue-ea" }] });
   ok("…a recipient that never beats again is still forwarded to its next incarnation", deadSkew.action === "forward" && deadSkew.to === NEW, JSON.stringify(deadSkew));
   ok("the hold's first beat is remembered per seq and dropped when it settles", /beatAtHold\.set\(seq, ledger\[recipient\]\.last\)/.test(src) && /beatAtHold\.delete\(seq\)/.test(src));
+}
+
+{
+  // chaos 4242, round 6 run, B4 `1-exit0-lost` ×2 + `4-lost`: `paw stop s3` waited 14s on the lifecycle lock, two dms
+  // (and the observer's) went to the LIVE s3 in that gap, the forwarder settled them "recipient is live" on its next
+  // heartbeat, and the stop deprovisioned s3's inbox with them unread 4-9s later; s3's next incarnation never got them.
+  const ran = { ...base, live: [{ id: OLD, name: "evals" }, { id: QEA, name: "queue-ea" }], ledger: { ...base.ledger, [OLD]: { name: "evals", first: 1000, last: 8100 } }, sentAt: 8000 };
+  const waiting = F.decideForward({ ...ran, handedOver: false });
+  ok("a live seat that beat after the DM but hasn't taken it (its durable's ack floor) is HELD, quietly", waiting.action === "hold" && waiting.awaitingHandOff === true, JSON.stringify(waiting));
+  const took = F.decideForward({ ...ran, handedOver: true });
+  ok("…once it took it, settled as live, quietly", took.action === "skip" && F.QUIET_SKIPS.has(took.reason), JSON.stringify(took));
+  ok("…no durable to read (not a seat): settled on the beat, as before", F.decideForward(ran).action === "skip");
+  const stopped = { ...ran, live: [{ id: QEA, name: "queue-ea" }] };
+  const diedUnread = F.decideForward({ ...stopped, live: [{ id: NEW, name: "evals" }, { id: QEA, name: "queue-ea" }], unreadWhileLive: true });
+  ok("it was stopped with the DM untaken (its durable gone with it): forwarded to the next incarnation", diedUnread.action === "forward" && diedUnread.to === NEW, JSON.stringify(diedUnread));
+  const notYet = F.decideForward({ ...stopped, unreadWhileLive: true });
+  ok("…held as a DM to a dead id while no incarnation is up", notYet.action === "hold" && !notYet.awaitingHandOff && !notYet.awaitingBeat, JSON.stringify(notYet));
+  const stillThere = F.decideForward({ ...stopped, live: [{ id: NEW, name: "evals" }, { id: QEA, name: "queue-ea" }], handedOver: false });
+  ok("…its durable still readable and untaken after it died: forwarded too", stillThere.action === "forward" && stillThere.to === NEW, JSON.stringify(stillThere));
+  ok("a dead recipient never read untaken stays \"alive when it was sent\" (unchanged)", F.decideForward({ ...stopped, live: [{ id: NEW, name: "evals" }, { id: QEA, name: "queue-ea" }] }).action === "skip");
+  const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "stale-forward.ts"), "utf8");
+  ok("an untaken DM is persisted as unread when first held (a stop deprovisions the durable; the mailbox may restart)", /if \(d\.action === "hold" && d\.awaitingHandOff && !unread\.has\(seq\)\) \{\s*unread\.add\(seq\);\s*state\.unread = \[\.\.\.unread\];\s*writeState\(space, state\);/.test(src));
+  ok("the hand-off is the seat's own durable (kind agent + its lifecycle), a missing durable is no evidence, anything else throws", /p\.card\.kind === "agent"/.test(src) && /dmDurable\(key\.owner, key\.actor/.test(src) && /JetStreamApiCodes\.ConsumerNotFound\) return undefined;\s*throw e;/.test(src));
 }
 
 const now = 100_000;

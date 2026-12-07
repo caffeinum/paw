@@ -26,9 +26,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CotalEndpoint, createSpaceStreams, dmStream, parsePrincipalKey, spacePrefix, unicastSubject, type Presence } from "@cotal-ai/core";
+import { CotalEndpoint, createSpaceStreams, dmDurable, dmStream, parsePrincipalKey, spacePrefix, unicastSubject, type Presence } from "@cotal-ai/core";
 import { connect } from "@nats-io/transport-node";
-import { DeliverPolicy, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { DeliverPolicy, JetStreamApiCodes, JetStreamApiError, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { backoffMs } from "./broker-guard.ts";
 import { dmSender } from "./sleep-host.ts";
 import { isAsleep, readSleepRecord, readWakingRecord } from "./sleep-state.ts";
@@ -53,7 +53,7 @@ export type ForwardDecision =
   | { action: "skip"; reason: string }
   /** `awaitingBeat`: the recipient reads live but hasn't heartbeated since the DM — the ordinary state of a DM to a
    *  live agent for up to one heartbeat, so it is held without a log line. */
-  | { action: "hold"; reason: string; awaitingBeat?: true }
+  | { action: "hold"; reason: string; awaitingBeat?: true; awaitingHandOff?: true }
   | { action: "forward"; name: string; to: string };
 
 /** The reasons a DM is settled without a log line: the everyday outcome for a DM to a live agent. */
@@ -80,12 +80,25 @@ export function decideForward(a: {
   /** Does the sleep host read this recipient's subject for `name` (its stand-in, or the incarnation it slept)? Absent:
    *  every DM of an asleep/waking name is the sleep host's. */
   sleepReads?: (name: string, recipient: string) => boolean;
+  /** The recipient seat's own DM durable, read now: `true` = it acked this DM (handed it to its agent), `false` = the
+   *  durable exists and hasn't, absent = there is no durable to read (not a seat, or already deprovisioned). */
+  handedOver?: boolean;
+  /** This forwarder read the recipient's durable while it was live and the DM wasn't handed over (persisted). */
+  unreadWhileLive?: boolean;
 }): ForwardDecision {
   if (a.alreadyForwarded) return { action: "skip", reason: "already forwarded" };
   const seen = a.ledger[a.recipient];
   const isLive = a.live.some((p) => p.id === a.recipient);
-  if (seen && seen.last >= a.sentAt) return { action: "skip", reason: isLive ? "recipient is live" : "recipient was alive when it was sent" };
-  if (seen && a.beatAtHold !== undefined && seen.last >= a.beatAtHold + 2 * HEARTBEAT_MS) return { action: "skip", reason: isLive ? "recipient is live" : "recipient was alive when it was sent" };
+  const beatAfter = !!seen && (seen.last >= a.sentAt || (a.beatAtHold !== undefined && seen.last >= a.beatAtHold + 2 * HEARTBEAT_MS));
+  if (beatAfter) {
+    // A beat after the DM proves the recipient RAN after it, not that it took it: a live idle seat whose hand-off was
+    // still pending was stopped 4-7s later and the DM died with its inbox (chaos 4242, round 6 run, B4 `1-exit0-lost` ×2
+    // + `4-lost`: `paw stop s3` waited 14s on the lifecycle lock, the dms went to the live s3, both settled "recipient is
+    // live"). Where the seat's durable can be read, its ack decides: not taken while live → held; it died without taking
+    // it → forwarded to its next incarnation like any DM to a dead id.
+    if (a.handedOver === false && isLive) return { action: "hold", reason: "recipient is live but hasn't taken the DM yet", awaitingHandOff: true };
+    if (isLive || (a.handedOver !== false && !a.unreadWhileLive)) return { action: "skip", reason: isLive ? "recipient is live" : "recipient was alive when it was sent" };
+  }
   // Reads live, but no heartbeat since the DM: a seat SIGKILLed a moment ago reads `idle` for seconds (cotal
   // can't publish its offline), and settling "live" on that record lost the DM for good (chaos B4 `1-exit0-lost`,
   // `4-lost`). Held and re-decided each tick: its next heartbeat settles it, or its record goes stale and the
@@ -125,7 +138,9 @@ export function forwardEnvelope(data: Record<string, unknown>, origId: string, o
   return { ...data, id: forwardId(origId, to), to, parts: [{ kind: "text", text: forwardNote(oldId) }, ...parts] };
 }
 
-type State = { cursor: number; pending: Array<{ seq: number; since: number }>; done: string[] };
+/** `unread`: seqs whose recipient was read live without having taken them (its DM durable's ack floor below the seq) —
+ *  kept across a mailbox restart, since a stopped seat's durable is deprovisioned with it and can't be read after. */
+type State = { cursor: number; pending: Array<{ seq: number; since: number }>; done: string[]; unread?: number[] };
 
 function statePath(space: string): string {
   const root = process.env.PAW_HOME?.trim() || join(homedir(), ".paw");
@@ -210,6 +225,24 @@ export async function startStaleForwarder(space: string, server: string): Promis
     const rec = readSleepRecord(space, name) ?? readWakingRecord(space, name);
     return !rec || recipient === rec.lastId || isStandIn(space, name, recipient);
   };
+  const unread = new Set(state.unread ?? []);
+  /** Why each held seq is held (the give-up line names it). */
+  const heldFor = new Map<number, string>();
+  /** Did the recipient SEAT take stream seq `seq` — its own DM durable's ack floor (cotal acks a DM once it is handed to
+   *  the agent)? Read only for a seat on the roster (kind agent, a lifecycle on its record); undefined = nothing to read
+   *  (not a seat, or its durable already deprovisioned with a stop). */
+  const handedOver = async (recipient: string, seq: number, roster: Presence[]): Promise<boolean | undefined> => {
+    const rec = roster.find((p) => p.card.id === recipient && p.card.kind === "agent" && typeof p.lifecycleUid === "string" && p.lifecycleUid);
+    const key = rec ? parsePrincipalKey(recipient) : undefined;
+    if (!rec || !key) return undefined;
+    try {
+      const ci = await jsm.consumers.info(stream, dmDurable(key.owner, key.actor, rec.lifecycleUid as string));
+      return ci.ack_floor.stream_seq >= seq;
+    } catch (e) {
+      if (e instanceof JetStreamApiError && e.code === JetStreamApiCodes.ConsumerNotFound) return undefined;
+      throw e;
+    }
+  };
   /** Held seqs whose hold was logged (a dead id's hold is said once, never on every tick). */
   const holdSaid = new Set<number>();
   /** Held seqs awaiting a beat → the recipient's last heartbeat `ts` when the hold began (decideForward `beatAtHold`). */
@@ -228,6 +261,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
     const origId = data.id;
     const roster = ep.getRoster();
     learnRoster(roster);
+    const taken = await handedOver(recipient, seq, roster);
     const d = decideForward({
       recipient,
       sender,
@@ -240,12 +274,20 @@ export async function startStaleForwarder(space: string, server: string): Promis
       sentAt: typeof data.ts === "number" ? data.ts : Date.now(),
       standIn: standIns.get(recipient),
       ...(beatAtHold.has(seq) ? { beatAtHold: beatAtHold.get(seq)! } : {}),
+      ...(taken !== undefined ? { handedOver: taken } : {}),
+      unreadWhileLive: unread.has(seq),
     });
+    if (d.action === "hold" && d.awaitingHandOff && !unread.has(seq)) {
+      unread.add(seq);
+      state.unread = [...unread];
+      writeState(space, state);
+    }
     if (d.action === "hold" && d.awaitingBeat && !beatAtHold.has(seq) && ledger[recipient]) beatAtHold.set(seq, ledger[recipient].last);
     if (d.action !== "hold" || !d.awaitingBeat) beatAtHold.delete(seq);
     if (d.action === "hold") {
+      heldFor.set(seq, d.reason);
       // Said once per seq, and only once it is about a dead id: a held DM to a live agent is settled by its next heartbeat.
-      if (!d.awaitingBeat && !holdSaid.has(seq)) {
+      if (!d.awaitingBeat && !d.awaitingHandOff && !holdSaid.has(seq)) {
         holdSaid.add(seq);
         fwdLog(`seq ${seq} to ${recipient}: holding — ${d.reason} (up to ${PENDING_MS / 60_000}m)`);
       }
@@ -313,7 +355,7 @@ export async function startStaleForwarder(space: string, server: string): Promis
       const settled = new Set<number>();
       for (const p of [...state.pending]) {
         if (Date.now() - p.since > PENDING_MS) {
-          fwdLog(`seq ${p.seq}: gave up — no live instance of its recipient's agent within ${PENDING_MS / 60_000}m`);
+          fwdLog(`seq ${p.seq}: gave up after ${PENDING_MS / 60_000}m — ${heldFor.get(p.seq) ?? "no live instance of its recipient's agent"}`);
           settled.add(p.seq);
           continue;
         }
@@ -340,8 +382,11 @@ export async function startStaleForwarder(space: string, server: string): Promis
           fetched.delete(seq);
           holdSaid.delete(seq);
           beatAtHold.delete(seq);
+          unread.delete(seq);
+          heldFor.delete(seq);
         }
         state.pending = state.pending.filter((p) => !settled.has(p.seq));
+        state.unread = [...unread];
         writeState(space, state);
       }
       if (ledgerDirty) {
