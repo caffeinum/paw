@@ -23,7 +23,7 @@ process.env.PAW_BEADS_DIR = join(home, "beads");
 
 const { hermesLaunch, readHermesPersona, hermesConfigYaml, hasHermesLogin, pawHermesConnector } = await import("../src/hermes.ts");
 const { hermesProfileId, hermesHomeFor, hermesRoot, HERMES_AGENT } = await import("../src/hermes-profile.ts");
-const { applyAgentType, checkAgentSpec, setFolderName } = await import("../src/addressing.ts");
+const { applyAgentType, checkAgentSpec, setFolderName, spawnsWithoutEvents } = await import("../src/addressing.ts");
 const { readAgentType, readShareTools, personaValue } = await import("../src/session.ts");
 const { liveTurn, sessionRef } = await import("../src/status.ts");
 const { openAgentLog } = await import("../src/log.ts");
@@ -109,7 +109,10 @@ ok("adopted: a --model override refuses", throws(() => hermesLaunch(opts(persona
 
 // ── connector wiring ──────────────────────────────────────────────────────────────────────────
 ok("connector: named hermes, uv required, fresh starts", pawHermesConnector.name === HERMES_AGENT && pawHermesConnector.requires?.includes("uv") === true && pawHermesConnector.supportsFreshStart === true);
-ok("connector: no AG-UI event plane (paw spawns it events:false)", (pawHermesConnector as { eventChannel?: unknown }).eventChannel === undefined);
+// cotal's connector-hermes gained an AG-UI event plane by 0.192 (`eventChannel`), which the manager arms unless the spawn
+// says `events: false`. paw keeps it off (spawnsWithoutEvents, src/addressing.ts): what this check pins is paw's choice,
+// not the connector's shape — the old assertion ("the connector has none") went red on the 0.192 bump.
+ok("spawn: paw spawns hermes with events: false (no AG-UI event plane), as kit and acp", spawnsWithoutEvents(HERMES_AGENT) && spawnsWithoutEvents("kit") && spawnsWithoutEvents("acp") && !spawnsWithoutEvents("claude") && !spawnsWithoutEvents(undefined));
 
 // ── addressing ────────────────────────────────────────────────────────────────────────────────
 ok("checkAgentSpec: hermes needs --provider", throws(() => checkAgentSpec({ agent: "hermes" }), /needs --provider/));

@@ -71,6 +71,22 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   up at 7.8s on `manager isn't answering (read ECONNRESET)`); nothing was spawned yet, so the re-run is safe.
   `pnpm check:dm-deadline` (hermetic: guard clamp, publish loop, lock queue), e2e-dm-wait step 8 (lock held by
   a live pid, manager SIGSTOPped: each dm ends at its budget).
+- **A slow link is said as one, by what was measured** (2026-12-07, testing.md round 6): through a 1s link a dm that
+  needs ensure() (`--wait-for 25` to a known name that stays away) spent ~8s on the gate's roster read and ~24s in
+  ensure() (its manager probe, timeouts fitted to the link), so its send's connect got the 2s dial floor past the
+  deadline against a ~2s dial, timed out, and the dm said `mesh unreachable — … did not come back within 25s (no
+  answer)` of a broker that had answered every dial of the run; through 1.5s it said the manager `isn't answering … (it
+  had 0s)` — a manager nobody asked (scripts/measure-dm-link.ts). The broker guard now keeps what this process measured
+  of each link (`linkSeen`: the slowest dial it completed in the last 60s, the time the last timed-out dial had), and a
+  mesh step that gives up is judged by it (`slowLinkOf`, src/dm-wait.ts): a dial that answered in ≥ SLOW_LINK_MS, a
+  timeout (not a refusal, reset or DNS failure), and a timed-out dial given less than 2× that measured dial = a SLOW
+  link → `space X's broker (…) answers, but slowly — a connect took 3.0s here; the 25s budget ran out before the dm
+  could finish; nothing was sent …`; anything else stays `mesh unreachable` (a fast link gone quiet — the timeout toxic
+  — a refused broker, a link never measured). Used by the gate's roster read, gateDm's ensure() expiry and the send's
+  `startWithin`. ensure()'s manager wait with nothing left says `was never asked — this command's time ran out first`
+  (DeadlineError → `nothing was sent`), and its slow-link branch also takes the measured dial when its own window is too
+  short to see a slow greeting. check:dm-deadline S1-S5; `scripts/e2e-slow-link.ts` step 3 (1000/1500ms: nothing was
+  sent, never "unreachable"/"isn't answering", inside B1's 25-40s; on 2f530d7 both said the wrong thing).
 - **A never-seen name answers at once** (2026-12-05, chaos round 2 B1 `4-unknown-slow`, every seed): the gate queued
   EVERY dm on the space's lifecycle lock and the manager wait before the name was looked up — 18-25s behind a burst of
   restarts (or a 107s keeper tick), then `space beta is busy … nothing was sent`, never "no agent". `refuseUnknownName`

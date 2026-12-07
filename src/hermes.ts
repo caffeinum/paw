@@ -21,7 +21,8 @@
  * id, e.g. `xai-oauth`; required), `baseUrl:` (optional custom endpoint), `hermesHome:` (optional).
  * An OAuth provider needs a login IN the profile — paw checks for it and prints the command.
  *
- * Hermes publishes no AG-UI event plane, so paw spawns it with `events: false` (as kit).
+ * paw spawns it with `events: false` (as kit and acp): cotal's connector-hermes has an AG-UI event plane since the 0.192
+ * line, but paw reads a hermes agent by presence alone and runs it with the plane off (addressing.ts spawnsWithoutEvents).
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";

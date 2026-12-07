@@ -8,7 +8,12 @@
  *   1. through a 0ms link, `paw status` brings the space up (mesh, manager, mailbox) and answers;
  *   2. the link turns slow (1500ms downstream): `paw status --json` still answers — never "mesh unreachable", never
  *      "isn't answering";
- *   3. teardown: `paw down`, proxy and broker stopped, temp dirs removed (E2E_KEEP=1 keeps them).
+ *   3. through a 1000ms and a 1500ms link, a dm that needs ensure() — `--wait-for 25` to a name the mailbox's ledger
+ *      knows and that stays away — runs out of its budget on the slow link: it says so (the broker answers, slowly;
+ *      nothing was sent), never "mesh unreachable", never "isn't answering"; inside chaos B1's 25-40s window
+ *      (testing.md round 6 — scripts/measure-dm-link.ts measured "mesh unreachable … (no answer)" at 1000ms and
+ *      "isn't answering … (it had 0s)" at 1500ms);
+ *   4. teardown: `paw down`, proxy and broker stopped, temp dirs removed (E2E_KEEP=1 keeps them).
  *
  * Isolation: own nats-server on a free port behind the proxy (PAW_SERVER = the proxy, never 4222), PAW_HOME /
  * COTAL_HOME / HOME / CLAUDE_CONFIG_DIR / PAW_COTAL_ROOT temp dirs under /tmp, PAW_SPACE=test-sl-<pid>, PAW_RELEASE=dev.
@@ -16,7 +21,7 @@
  *   node scripts/e2e-slow-link.ts      (NATS_SERVER=<path> to pick the broker binary; default: the one in node_modules)
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,6 +118,34 @@ try {
   ok(!/mesh unreachable/.test(slow.out), "a slow broker is never \"mesh unreachable\"", slow.out);
   ok(!/isn't answering — paw won't start a second one/.test(slow.out), "a slow link is never reported as a hung manager", slow.out);
   ok(slow.code === 0, `\`paw status --json\` answers through it (${slow.ms}ms)`, slow.out);
+
+  // 3. a dm that needs ensure(): a name the mailbox's ledger saw, that stays away (its seat dials the broker directly)
+  delayMs = 0;
+  process.env.PAW_HOME = env.PAW_HOME;
+  process.env.PAW_SPACE = space;
+  await import("../src/broker-guard-nats.ts");
+  const { CotalEndpoint } = await import("@cotal-ai/core");
+  const away = new CotalEndpoint({ space, servers: `nats://127.0.0.1:${brokerPort}`, channels: [], registerPresence: true, consume: true, watchPresence: false, card: { name: "away1", kind: "agent" } });
+  away.on("error", () => {});
+  away.on("warning", () => {});
+  await away.start();
+  const ledger = join(env.PAW_HOME!, "spaces", space, "peers.json");
+  for (let i = 0; i < 60 && !(existsSync(ledger) && readFileSync(ledger, "utf8").includes("away1")); i++) await new Promise((r) => setTimeout(r, 500));
+  await away.stop();
+  ok(existsSync(ledger) && readFileSync(ledger, "utf8").includes("away1"), "the mailbox's ledger knows away1 (seen, then gone)");
+  await new Promise((r) => setTimeout(r, 8_000)); // past the presence TTL: the dm needs ensure() and waits
+  for (const L of [1000, 1500]) {
+    delayMs = L;
+    await new Promise((r) => setTimeout(r, 1000));
+    const dm = await pawAsync("dm", "away1", "nobody home", "--space", space, "--wait-for", "25");
+    const said = dm.out.split("\n").filter((l) => !/PAW_RELEASE=dev/.test(l)).join(" | ");
+    console.log(`  ${L}ms link, \`paw dm away1 --wait-for 25\` → exit ${dm.code} in ${dm.ms}ms: ${said}`);
+    ok(dm.code !== 0 && /nothing was sent/.test(dm.out), `${L}ms: a dm that needs ensure() ends saying nothing was sent (exit ${dm.code}, ${dm.ms}ms)`, said);
+    ok(!/mesh unreachable/.test(dm.out), `${L}ms: …never "mesh unreachable" of a broker that answers, slowly`, said);
+    ok(!/isn't answering/.test(dm.out), `${L}ms: …never a manager "isn't answering" it never asked`, said);
+    ok(dm.ms >= 25_000 && dm.ms <= 40_000, `${L}ms: …inside chaos B1's 25-40s window for a --wait-for 25 dm (${dm.ms}ms)`, said);
+  }
+  delayMs = 0;
 } catch (e) {
   fails++;
   console.error("✗ e2e aborted:", (e as Error).stack ?? e);

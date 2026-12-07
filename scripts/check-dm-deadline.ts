@@ -16,6 +16,10 @@
  *   R1 a seat not on the mesh yet is waited for as long as the budget has left (never below the floors)
  *   R2 one that never shows up: the DM was NOT sent (a NotJoinedError, in the refusal vocabulary)
  *   R3 any failure resolving the target (a spawn the manager didn't answer) says the DM was NOT sent, once
+ *   S1-S5 a mesh step that timed out is judged by the link the guard MEASURED (src/dm-wait.ts slowLinkOf): a dial cut
+ *      shorter than the link's own dial (a 1.5s link, the deadline's 2s floor) is a slow link — "answers, but slowly …
+ *      nothing was sent", never "mesh unreachable"; a fast link gone quiet, a refused broker, an unmeasured one stay
+ *      "mesh unreachable"
  *
  *   node scripts/check-dm-deadline.ts
  */
@@ -195,6 +199,76 @@ try {
     holder.kill("SIGKILL");
     rmSync(join(pawDir(space), "lifecycle.lock"), { force: true });
   }
+
+  // ── S: a mesh step that times out is judged by the link this process MEASURED, never by the timeout alone ────
+  // A fake broker whose INFO and PONG each come `delayMs` late (a downstream latency, as toxiproxy's), or never.
+  const { slowLinkOf, meshExpiredMessage, SLOW_DIAL_FACTOR } = await import("../src/dm-wait.ts");
+  const fakeBroker = async (o: { delayMs: number; silent?: boolean }) => {
+    const socks = new Set<net.Socket>();
+    const server = net.createServer((s) => {
+      socks.add(s);
+      s.on("error", () => {});
+      s.on("close", () => socks.delete(s));
+      const later = (line: string) => setTimeout(() => !o.silent && !s.destroyed && s.write(line), o.delayMs);
+      later('INFO {"server_id":"slow","version":"2.12.0","proto":1,"max_payload":8388608,"headers":true}\r\n');
+      let buf = "";
+      s.on("data", (d) => {
+        buf += d.toString("latin1");
+        for (let i = buf.indexOf("\r\n"); i >= 0; i = buf.indexOf("\r\n")) {
+          if (buf.slice(0, i).startsWith("PING")) later("PONG\r\n");
+          buf = buf.slice(i + 2);
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return { at: `nats://127.0.0.1:${(server.address() as net.AddressInfo).port}`, o, close: () => (socks.forEach((x) => x.destroy()), server.close()) };
+  };
+  const dialTo = (at: string) => connect({ servers: at, maxReconnectAttempts: 0 }).then((c) => c.close());
+  // a 1.5s link: a dial (INFO + PONG) takes ~3s — more than the 2s a dial past the deadline gets
+  const slowB = await fakeBroker({ delayMs: 1_500 });
+  try {
+    G.setBrokerDeadline(undefined);
+    await dialTo(slowB.at);
+    const s1 = G.linkSeen(slowB.at);
+    ok("S1 the guard measures the slowest dial it completed per broker", (s1?.dialMs ?? 0) >= 2_900 && (s1?.dialMs ?? 0) < 4_500 && G.linkSeen(slowB.at.replace("nats://", ""))?.dialMs === s1?.dialMs, JSON.stringify(s1));
+    skew += 120_000;
+    G.setBrokerDeadline(Date.now() + skew - 1_000); // spent: this dial gets the floor
+    const late = await timed(() => dialTo(slowB.at));
+    G.setBrokerDeadline(undefined);
+    const s2 = G.linkSeen(slowB.at);
+    ok("S2 …and the time a dial that timed out had (past the deadline: the floor)", late.error?.name === "TimeoutError" && s2?.timedOutGivenMs === G.DEADLINE_DIAL_FLOOR_MS, `${late.error?.name}, ${JSON.stringify(s2)}`);
+    const slow = slowLinkOf(late.error, s2);
+    ok("S3 a dial cut shorter than the link's own measured dial is a SLOW link, not an unreachable mesh", slow !== undefined && slow.dialMs === s2?.dialMs, JSON.stringify(slow));
+    const said = meshExpiredMessage({ name: "evals", space, server: slowB.at, budgetMs: 25_000, lastError: late.error, seen: s2 });
+    ok(
+      "S3 …said as that: it answers but slowly, nothing was sent — never \"mesh unreachable\" — in the refusal vocabulary",
+      /answers, but slowly — a connect took 3\.\d+s here; the 25s budget ran out before the dm could finish; nothing was sent to "evals"/.test(said) && !/unreachable/.test(said) && refusalReason(said, "evals"),
+      said,
+    );
+  } finally {
+    G.setBrokerDeadline(undefined);
+    slowB.close();
+  }
+  // the timeout toxic: a link that greeted in ms, then accepts and never answers — the 2s it had is evidence
+  const flaky = await fakeBroker({ delayMs: 0 });
+  try {
+    await dialTo(flaky.at);
+    flaky.o.silent = true;
+    skew += 120_000;
+    G.setBrokerDeadline(Date.now() + skew - 1_000);
+    const dead = await timed(() => dialTo(flaky.at));
+    G.setBrokerDeadline(undefined);
+    const seen = G.linkSeen(flaky.at);
+    ok("S4 a fast link that stops answering is NOT slow: its timed-out dial had far more than its measured dial", dead.error?.name === "TimeoutError" && slowLinkOf(dead.error, seen) === undefined && (seen?.timedOutGivenMs ?? 0) >= SLOW_DIAL_FACTOR * (seen?.dialMs ?? Infinity), JSON.stringify(seen));
+    ok("S4 …it is \"mesh unreachable\", as before", /^paw: mesh unreachable — space /.test(meshExpiredMessage({ space, server: flaky.at, budgetMs: 25_000, lastError: dead.error, seen })));
+  } finally {
+    G.setBrokerDeadline(undefined);
+    flaky.close();
+  }
+  const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { name: "ConnectionError" });
+  ok("S5 a refused broker is unreachable whatever was measured (the proxy-disable shape)", slowLinkOf(refused, { dialMs: 3_000, timedOutGivenMs: 2_000 }) === undefined);
+  ok("S5 …a link never measured is too", slowLinkOf(Object.assign(new Error("timeout"), { name: "TimeoutError" }), undefined) === undefined);
+  ok("S5 …a read that didn't finish (no error) on a measured slow link is slow", slowLinkOf(undefined, { dialMs: 3_000 })?.dialMs === 3_000);
 } finally {
   for (const d of [home, cotalRoot]) rmSync(d, { recursive: true, force: true });
 }

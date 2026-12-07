@@ -118,6 +118,10 @@ export function receipts(ix, nonce, pred = () => true) {
  *  (a fault mid-turn), marked so the agent can tell. A second UNMARKED copy (a second message) or a third copy of
  *  any kind is a failure. Pull-only `(history)` replays are not deliveries. Returns null when it holds. */
 export const REDELIVERY_BOUND = 1;
+/** The share of messages cotal may re-deliver over a run (B1's "fewer than 2% re-deliveries"), and of a chat session's
+ *  lines whose first hand-off never reached the agent (B3 `2-redelivered`): cotal's at-least-once recovery, bounded, so
+ *  a seat that loses hand-offs systematically still fails. */
+export const REDELIVERY_RATE_BOUND = 0.02;
 export function notOnce(r) {
   if (r.first.length > 1) return `${r.first.length} distinct messages`;
   if (r.live.length > 1 + REDELIVERY_BOUND) return `${r.live.length} deliveries (at most ${1 + REDELIVERY_BOUND}, the extra one marked as re-delivered)`;

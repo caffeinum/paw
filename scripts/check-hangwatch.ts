@@ -161,47 +161,89 @@ console.log("record file");
   assert(H.readHangState("rec") === undefined && !existsSync(H.hangStatePath("rec")), "clear removes it");
 }
 
-console.log("classifyMiss");
+console.log("classifyMiss: only cotal's EP_UNANSWERED marker is silence");
 {
-  const v = (e: string | undefined) => JSON.stringify(W.classifyMiss(e));
-  assert(v("no manager answered on the endpoint rails (no-responders: x)") === JSON.stringify({ kind: "silent", why: "no manager answered" }), "no responders → silent");
-  assert(v("timeout") === JSON.stringify({ kind: "silent", why: "no answer" }) && v("deadline-exceeded: describe") === JSON.stringify({ kind: "silent", why: "no answer" }), "a timeout / resolve deadline → silent");
-  assert(v("connect ECONNREFUSED 127.0.0.1:4222") === JSON.stringify({ kind: "unreachable", why: "connection refused" }), "connection refused → unreachable (the broker, not the manager)");
-  assert(v("Authorization Violation") === JSON.stringify({ kind: "blind", why: "rejected credentials" }), "rejected credentials after the broker answered → blind (the watch can't judge), never unreachable");
-  assert(v('Permissions Violation for Publish to "ep.inst.x.y.ps"') === JSON.stringify({ kind: "blind", why: "rejected credentials" }) && v("user authentication expired") === JSON.stringify({ kind: "blind", why: "rejected credentials" }), "a permission / expired-auth refusal on the rail → blind");
+  type Reply = Omit<import("../src/hangwatch.ts").ProbeReply, "ok">;
+  const v = (r: Reply) => W.classifyMiss(r);
+  const marked = (command: string, code: string, error: string): Reply => ({ error: `no manager answered on the endpoint rails (${code}: ${error})`, code, unanswered: { command } });
+  assert(JSON.stringify(v(marked("ps", "deadline-exceeded", "no reply within 10000ms"))) === JSON.stringify({ kind: "silent", why: "no answer to ps" }), "the marker: the ps itself unanswered to its deadline → silent");
+  assert(JSON.stringify(v(marked("describe", "deadline-exceeded", "no describe reply from manager within 10000ms on the ep rail"))) === JSON.stringify({ kind: "silent", why: "no answer to the describe" }), "the marker: the describe resolving it unanswered → silent");
+  assert(JSON.stringify(v(marked("describe", "unavailable", "no responders"))) === JSON.stringify({ kind: "silent", why: "no responder on its rails" }), "the marker: no responder on the manager's rails → silent");
+  assert(v(marked("ps", "internal", "x")).kind === "unknown", "the marker with a code that is no timeout or no-responder → unknown", v(marked("ps", "internal", "x")));
+  const unmarked: Array<[string, Reply]> = [
+    ["a reply the manager sent with an error ({ok:false})", { error: "internal: ps failed", code: "internal" }],
+    ["a contract mismatch", { error: "contract-mismatch: pinned digests a/b do not match the served contract c/d", code: "contract-mismatch" }],
+    ["not-found", { error: "not-found: no command ps", code: "not-found" }],
+    ["deadline-exceeded WITHOUT the marker (raised where something answered)", { error: "deadline-exceeded: a reply arrived after the deadline", code: "deadline-exceeded" }],
+    ["unavailable WITHOUT the marker", { error: "unavailable: the endpoint is draining", code: "unavailable" }],
+    ["a bare timeout from no producer that marks it", { error: "timeout" }],
+    ["paw's own resolve error", { error: 'paw: no manager of this machine has registered in remote space "team2027" yet (no instance identity under /x) — refusing …' }],
+    ["an empty error", { error: "" }],
+    ["no error at all", {}],
+  ];
+  for (const [what, r] of unmarked) assert(v(r).kind === "unknown", `${what} → unknown, never silent`, v(r));
   assert(
-    v('paw: no manager of this machine has registered in remote space "team2027" yet (no instance identity under /x) — refusing …') === JSON.stringify({ kind: "silent", why: 'no manager of this machine has registered in remote space "team2027" yet' }),
+    (v(unmarked[6]![1]) as { why: string }).why === 'no manager of this machine has registered in remote space "team2027" yet — an error, not silence',
     "paw's own error: its first clause, never `paw`",
-    W.classifyMiss('paw: no manager of this machine has registered in remote space "team2027" yet (no instance identity under /x) — refusing …'),
+    v(unmarked[6]![1]),
   );
-  assert(W.classifyMiss(undefined).kind === "silent" && W.classifyMiss("").kind === "silent", "a refusal with no text is still a miss");
+  assert(JSON.stringify(v({ error: "connect ECONNREFUSED 127.0.0.1:4222" })) === JSON.stringify({ kind: "unreachable", why: "connection refused" }), "connection refused → unreachable (the broker, not the manager)");
+  assert(JSON.stringify(v({ error: "Authorization Violation" })) === JSON.stringify({ kind: "blind", why: "rejected credentials" }), "rejected credentials after the broker answered → blind (the watch can't judge), never unreachable");
+  assert(
+    JSON.stringify(v({ error: 'Permissions Violation for Publish to "ep.inst.x.y.ps"' })) === JSON.stringify({ kind: "blind", why: "rejected credentials" }) && JSON.stringify(v({ error: "user authentication expired" })) === JSON.stringify({ kind: "blind", why: "rejected credentials" }),
+    "a permission / expired-auth refusal on the rail → blind",
+  );
+}
+
+console.log("a manager that answers with an error is never reported hung");
+{
+  // 25 minutes of a probe whose ps the manager ANSWERS with an error (no marker): no streak, no report — and the blind
+  // record says the watch couldn't judge it after 2h. (Before: each such probe was a silent miss, reported at 10 min.)
+  const answering: import("../src/hangwatch.ts").ProbeDeps = { broker: async () => true, ps: async () => ({ ok: false, error: "internal: ps failed", code: "internal" }), capMs: 1000 };
+  const verdict = await W.probeManager("s", "nats://x", answering);
+  assert(verdict.kind === "unknown", "the probe's verdict on an error reply is unknown", verdict);
+  const run = drive(undefined, minutes(T0, 25, { verdict }));
+  assert(run.cur === undefined && run.events.length === 0, "25 minutes of error replies: no streak, no report", run);
+  const mid = drive(undefined, [...minutes(T0, 3), ...minutes(T0 + 3 * MIN, 20, { verdict })]);
+  assert(mid.cur?.misses === 3 && mid.events.every((e) => e.e.kind === "started"), "error replies mid-streak neither count nor end it", mid.cur);
+  let b: import("../src/hang-state.ts").BlindState | undefined;
+  const told: string[] = [];
+  for (let t = 0; t <= 121; t++) {
+    const r = H.blindStep(b, { space: "s", verdict, now: T0 + t * MIN });
+    b = r.next;
+    for (const e of r.events) told.push(H.blindSay(e, T0 + t * MIN).log);
+  }
+  assert(told.length === 1 && /can't watch s's manager: the keeper's probe fails without an answer \(internal — an error, not silence\) for 2h/.test(told[0]!), "2h of error replies: the blind watch is said once", told);
 }
 
 console.log("probe: hard cap against a fake manager");
 {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const deps = (ps: () => Promise<{ ok: boolean; error?: string }>, broker: () => Promise<true | string> = async () => true): import("../src/hangwatch.ts").ProbeDeps => ({ broker, ps, capMs: 1000 });
+  const deps = (ps: () => Promise<import("../src/hangwatch.ts").ProbeReply>, broker: () => Promise<true | string> = async () => true): import("../src/hangwatch.ts").ProbeDeps => ({ broker, ps, capMs: 1000 });
   const timed = async (f: () => Promise<ProbeVerdict>) => {
     const t0 = Date.now();
     const v = await f();
     return { v, ms: Date.now() - t0 };
   };
+  // A real ps ends by its own deadlines (resolve + ps, 20s, under the 30s cap): one still running at the cap is paw's side stuck.
   let r = await timed(() => W.probeManager("s", "nats://x", deps(() => new Promise(() => {}))));
-  assert(r.v.kind === "silent" && (r.v as { why: string }).why === "no answer in 1s" && r.ms < 1400, "a manager that NEVER answers: silent at the cap, not a second later", r);
+  assert(r.v.kind === "unknown" && /didn't finish in 1s/.test((r.v as { why: string }).why) && r.ms < 1400, "a ps that NEVER returns: no verdict at the cap, not a second later — not the manager's silence", r);
   r = await timed(() => W.probeManager("s", "nats://x", deps(async () => (await sleep(400), { ok: true }))));
   assert(r.v.kind === "answered" && r.ms < 1000, "a manager that answers LATE but inside the cap: answered", r);
   r = await timed(() => W.probeManager("s", "nats://x", deps(async () => (await sleep(1500), { ok: true }))));
-  assert(r.v.kind === "silent" && r.ms < 1400, "a manager that answers after the cap: a miss (the tick moved on)", r);
+  assert(r.v.kind === "unknown" && r.ms < 1400, "a ps that returns after the cap: no verdict (the tick moved on)", r);
   r = await timed(() => W.probeManager("s", "nats://x", deps(async () => (await sleep(1200), Promise.reject(new Error("late boom"))))));
   await sleep(400); // the late rejection lands here: it must not be an unhandled one (this process would die)
-  assert(r.v.kind === "silent", "a rejection after the cap is swallowed, not an unhandled rejection");
+  assert(r.v.kind === "unknown", "a rejection after the cap is swallowed, not an unhandled rejection");
   r = await timed(() => W.probeManager("s", "nats://x", deps(async () => ({ ok: true }), () => new Promise(() => {}))));
   assert(r.v.kind === "unreachable" && (r.v as { why: string }).why === "no answer from the broker in 1s", "a broker check that hangs: unreachable at the cap (never a manager miss)", r);
   let asked = 0;
   r = await timed(() => W.probeManager("s", "nats://x", deps(async () => (asked++, { ok: true }), async () => "connection refused")));
   assert(r.v.kind === "unreachable" && asked === 0, "a broker that refuses: unreachable, the manager is never asked", r);
-  r = await timed(() => W.probeManager("s", "nats://x", deps(async () => ({ ok: false, error: "no manager answered on the endpoint rails (503)" }))));
-  assert(r.v.kind === "silent", "no responders from the manager: silent", r);
+  r = await timed(() => W.probeManager("s", "nats://x", deps(async () => ({ ok: false, error: "no manager answered on the endpoint rails (unavailable: no responders)", code: "unavailable", unanswered: { command: "ps" } }))));
+  assert(r.v.kind === "silent", "no responders from the manager (the marker): silent", r);
+  r = await timed(() => W.probeManager("s", "nats://x", deps(async () => ({ ok: false, error: "no manager answered on the endpoint rails (deadline-exceeded: no reply)", code: "deadline-exceeded", unanswered: { command: "ps" } }))));
+  assert(r.v.kind === "silent", "a ps unanswered to its deadline (the marker): silent", r);
 }
 
 console.log("probe: the real broker check against a fake broker on a socket");
@@ -284,12 +326,13 @@ console.log("sweep");
   const rec = await W.hangwatchSweep({ ...base, spaces: () => ["a"], managers: () => ({ ours: [111], unknown: [] }), notify: () => { throw new Error("no GUI here"); } });
   assert(rec[0]!.events[0]?.kind === "ended" && logs.some((l) => /a's manager \(pid 111\) answers again/.test(l)) && logs.some((l) => /couldn't send the desktop notification of that \(no GUI here\) — the line above is the report/.test(l)) && !existsSync(H.hangStatePath("a")), "it answers: one recovery line; a notifier that throws is logged", logs.slice(-3));
   assert(told.length === 2 && /^a nats:\/\/fake\/a ✓ on aleks-mac-mini: a's manager \(pid 111\) answers again/.test(told[1]!), "the end goes to the mesh too, once", told);
-  // Bounded and concurrent: two spaces whose managers never answer finish together, at the cap.
+  // Bounded and concurrent: two spaces whose probes never return finish together, at the cap (no verdict: a ps past
+  // its own deadlines is paw's side stuck, not the manager's silence).
   const t0 = Date.now();
   const never: import("../src/hangwatch.ts").ProbeDeps = { broker: async () => true, ps: () => new Promise(() => {}), capMs: 800 };
   const out = await W.hangwatchSweep({ ...base, spaces: () => ["x", "y"], managers: () => ({ ours: [1], unknown: [] }), probe: (s, server) => W.probeManager(s, server, never) });
   const took = Date.now() - t0;
-  assert(out.every((o) => o.verdict?.kind === "silent") && took < 1300, `two hung managers are probed concurrently, the sweep ends at the cap (${took}ms)`, out);
+  assert(out.every((o) => o.verdict?.kind === "unknown") && took < 1300, `two probes that never return run concurrently, the sweep ends at the cap (${took}ms)`, out);
   H.clearHangState("x");
   H.clearHangState("y");
 }

@@ -691,6 +691,15 @@ export function ensurePersonaFile(space: string, name: string, opts?: { brief?: 
 
 /** The harnesses `--agent` can name: paw's claude, cotal's codex/opencode connectors, kit, and hermes. */
 export const AGENT_TYPES = ["claude", "codex", "opencode", KIT_AGENT, HERMES_AGENT, ACP_AGENT] as const;
+
+/** The harnesses paw spawns with `events: false` — no AG-UI event plane. kit and acp publish none (a spawn that armed
+ *  one was refused before cotal 0.192 made an absent choice mean "only where supported"). hermes is paw's CHOICE:
+ *  cotal's connector-hermes gained an event plane by 0.192 (`eventChannel`), which the manager arms by default, but paw
+ *  reads a hermes agent by its presence alone, and the hermes harness was proven (e2e-hermes) with the plane off — arming
+ *  it is a change of its own, with a live run. */
+export function spawnsWithoutEvents(agentType: string | undefined): boolean {
+  return agentType === KIT_AGENT || agentType === HERMES_AGENT || agentType === ACP_AGENT;
+}
 export type AgentTypeSpec = { agent: string; provider?: string; model?: string };
 
 /** Validate an `--agent`/`--provider` pair before anything is registered; returns the harness and the
@@ -951,10 +960,22 @@ export function wirePrincipal(id: string): string {
  *  by re-splitting the id with `parsePrincipalKey` to find each agent's inbox lag. */
 /** `instanceId` = the manager instance that spawned the seat, `lifecycleUid` = its incarnation (both on
  *  every cotal ≥0.84 ps row; read by the remote-space "hosted here" check and the inbox-lag query). */
-export type PsRow = { name: string; status?: string; mesh?: string; id?: string; agent?: string; cwd?: string; model?: string; instanceId?: string; lifecycleUid?: string };
+export type PsRow = { name: string; status?: string; mesh?: string; id?: string; agent?: string; cwd?: string; model?: string; instanceId?: string; lifecycleUid?: string; presenceIdentityVerified?: boolean };
 
 /** Presence an agent publishes only while its process runs: it answers, it is alive. */
 const LIVE_PRESENCE = new Set(["idle", "working", "waiting"]);
+
+/**
+ * The row as the SEAT's own presence reads. cotal's ps falls back to a NAME match when the seat has no record of
+ * its own (`presenceIdentityVerified: false`), so a seat still booting after a stop reads the stopped
+ * incarnation's `offline` — and the wake gate judged that boot "busy, not a zombie", gave the dm 8s and said NOT
+ * sent (chaos 123 round 6r, B4's slow wake: `paw start` had launched s3 82s before, it joined 22s later). An
+ * `offline` that isn't the seat's own is no reading of the seat: it is `absent` (mid-start), judged like any other
+ * boot. A row without the field (older cotal) is taken as it reads. Pure; check:wake-gate.
+ */
+export function ownPresenceRow(row: PsRow): PsRow {
+  return row.presenceIdentityVerified === false && row.mesh === "offline" ? { ...row, mesh: "absent" } : row;
+}
 
 /**
  * Is this ps row a REACHABLE agent (vs a zombie the manager still lists)? "absent" (mid-start) counts
@@ -1153,7 +1174,7 @@ export async function ensureAgentSpawned(
   return withFileLockAsync(spawnLockPath(opts.space, opts.name), async () => {
     const ps = await ctl.ps();
     if (!ps.ok) throw new Error(`paw: manager isn't answering (${ps.error ?? "no reply"})`);
-    const rows = (ps.data as PsRow[]) ?? [];
+    const rows = ((ps.data as PsRow[]) ?? []).map(ownPresenceRow);
     let action = spawnAction(rows, opts.name);
     if (action === "reuse" && rows.find((r) => r.name === opts.name)?.mesh === "absent") {
       // "absent" means MID-START, and the gate calls that alive so a legitimate boot isn't killed. But
@@ -1385,10 +1406,10 @@ export async function ensureAgentSpawned(
       assertManagerFeature(opts.space, SEAT_RUNTIME_FEATURE, `"${opts.name}" (runtime: ${seatRuntime} in ${config})`);
       args.runtime = seatRuntime;
     }
+    // No AG-UI event plane for kit, acp and hermes (spawnsWithoutEvents says why for each).
+    if (spawnsWithoutEvents(agentType)) args.events = false;
     if (kit) {
-      // kit publishes no AG-UI event plane (the manager refuses an armed spawn on a connector without
-      // one), and the manager only resolves its binary — building it is the CLI's job, here.
-      args.events = false;
+      // The manager only resolves kit's binary — building it is the CLI's job, here.
       // kit has no MCP client. Without a selection cotal hands a connector every server its config
       // declares FOR it (`connectors.kit.mcpServers`), the kit connector refuses a non-empty set — and
       // it refused AFTER the manager had accepted the spawn, logging nothing, so paw only ever saw
@@ -1416,14 +1437,9 @@ export async function ensureAgentSpawned(
         assertSandboxKitReady(opts.name, { provider: persona.provider, model: model ?? persona.model, kitArgs: persona.kitArgs });
       }
     }
-    // Hermes publishes no AG-UI event plane either (cotal's connector has no eventChannel).
-    if (hermes) args.events = false;
-    // Nor does acp (cotal-connector-acp has no eventChannel); its model lives in the persona's acpCommand.
-    // Its default seat host is paw's Rust binary: a missing one fails here, with the install command.
-    if (acp) {
-      args.events = false;
-      resolveAcpHost(config);
-    }
+    // acp's model lives in the persona's acpCommand. Its default seat host is paw's Rust binary: a missing one fails
+    // here, with the install command.
+    if (acp) resolveAcpHost(config);
     // One re-drive, bounded: a spawn the manager ACCEPTED and then rolled back — it retired the very uid it
     // accepted without ever taking the seat into its table (no `seat reaped` for that uid) — gets one more
     // spawn. cotal does that when a broker operation of the spawn throws after the acceptance: vercel

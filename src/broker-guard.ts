@@ -27,6 +27,9 @@
  *  - DEADLINE: a one-shot verb with a budget of its own (`paw dm --wait-for`) sets {@link setBrokerDeadline}; no
  *    fresh-connect backoff then waits past it, and no dial's timeout outlasts it by more than
  *    {@link DEADLINE_DIAL_FLOOR_MS}. The verb's budget, not this guard's pacing, says when it gives up.
+ *  - LINK: every dial this process completes is timed, per server, and a dial that ran out of time keeps the time it had
+ *    ({@link linkSeen}, the last {@link WINDOW_MS}) — what a one-shot verb judges a step that timed out by: a slow link
+ *    is not an unreachable broker (src/dm-wait.ts slowLinkOf).
  *  - TEARDOWN: a flush or drain on a connection that closes rejects (ClosedConnectionError) instead of hanging the
  *    event loop out from under a CLI's top-level await (exit 13) — {@link guardTeardown}.
  *  - RETRY DELAYS: cotal's own fixed-cadence retry loops (describe re-publish, creds refresh, control dials, static
@@ -258,6 +261,39 @@ const isTimeout = (e: unknown): boolean => (e as Error | undefined)?.name === "T
 const serverUnreachable = (e: unknown): boolean => ["ConnectionError", "TimeoutError"].includes((e as Error | undefined)?.name ?? "");
 const serverOf = (o: Options): string => [o.servers ?? []].flat().join(",");
 
+/** What this process measured of a broker's link lately ({@link linkSeen}). */
+export interface LinkSeen {
+  /** The slowest dial it completed in the last {@link WINDOW_MS}: TCP, the INFO greeting, CONNECT + PONG — the link as
+   *  its connections see it now. */
+  dialMs?: number;
+  /** The time the last dial that ran out of time in that window had (a deadline's floor cuts it short). */
+  timedOutGivenMs?: number;
+}
+type Dials = { done: Array<{ at: number; ms: number }>; timedOut?: { at: number; givenMs: number } };
+/** Per process, not per guard: every nats-core copy here dials the same links. */
+const LINKS_SEEN = Symbol.for("paw.brokerLinks");
+const linksSeen = (): Map<string, Dials> => ((globalThis as unknown as Record<symbol, Map<string, Dials>>)[LINKS_SEEN] ??= new Map());
+const hostPort = (server: string): string => server.replace(/^[a-z]+:\/\//i, "");
+function noteDial(server: string, at: number, seen: { ms: number } | { timedOutGivenMs: number }): void {
+  const key = hostPort(server);
+  const d = linksSeen().get(key) ?? { done: [] };
+  d.done = d.done.filter((x) => at - x.at < WINDOW_MS);
+  if ("ms" in seen) d.done.push({ at, ms: seen.ms });
+  else d.timedOut = { at, givenMs: seen.timedOutGivenMs };
+  linksSeen().set(key, d);
+}
+/** What this process's dials of the last {@link WINDOW_MS} measured of `server`'s link (`nats://h:p` and `h:p` are one
+ *  link), or undefined when none: a one-shot verb's evidence for judging a step that timed out (src/dm-wait.ts
+ *  slowLinkOf, lifecycle.ts' manager wait). Older dials say nothing about the link now. */
+export function linkSeen(server: string, at = Date.now()): LinkSeen | undefined {
+  const d = linksSeen().get(hostPort(server));
+  if (!d) return undefined;
+  const recent = d.done.filter((x) => at - x.at < WINDOW_MS);
+  const timedOut = d.timedOut && at - d.timedOut.at < WINDOW_MS ? d.timedOut.givenMs : undefined;
+  if (!recent.length && timedOut === undefined) return undefined;
+  return { ...(recent.length ? { dialMs: Math.max(...recent.map((x) => x.ms)) } : {}), ...(timedOut !== undefined ? { timedOutGivenMs: timedOut } : {}) };
+}
+
 /** Wrap one nats-core copy's classes. Idempotent per copy: a second call returns the first guard. */
 export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): BrokerGuard {
   const host = nats.ProtocolHandler as unknown as Record<symbol, BrokerGuard | undefined>;
@@ -358,8 +394,14 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
     const left = untilDeadline();
     const own = this.options.timeout;
     if (left !== Infinity) this.options.timeout = Math.min(own || NATS_DIAL_TIMEOUT_MS, Math.max(DEADLINE_DIAL_FLOOR_MS, left));
+    const given = this.options.timeout || NATS_DIAL_TIMEOUT_MS;
+    const t0 = now();
     try {
       await dial.call(this, srv);
+      noteDial(serverOf(this.options), Date.now(), { ms: now() - t0 });
+    } catch (e) {
+      if ((e as Error | undefined)?.name === "TimeoutError") noteDial(serverOf(this.options), Date.now(), { timedOutGivenMs: given });
+      throw e;
     } finally {
       this.options.timeout = own;
     }

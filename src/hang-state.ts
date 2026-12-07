@@ -30,7 +30,8 @@
  *    misses at ANY load is hung too, so a manager that hung during a long starvation still surfaces the same
  *    day, with the load named.
  * A broker that can't be reached (wifi down, a fly redeploy) says nothing about the manager: that probe
- * neither counts nor ends the streak. Any answer ends it; a different pid set starts a new one.
+ * neither counts nor ends the streak; nor does a probe that failed with an error rather than silence
+ * (`unknown`). Any answer ends it; a different pid set starts a new one.
  *
  * WHO IS TOLD (`told`): the report goes to the keeper's log once, and to each of two channels until it lands —
  * the desktop (`osascript`, this machine's screen) and the MESH (a DM from the peer `keeper` to every human
@@ -42,9 +43,10 @@
  * or not (chaos B8 `2-no-recovery`, seed 1010885373: the report reached observer + you, the end only you).
  *
  * A BLIND watch (`spaces/<s>/hangwatch-blind.json`): a probe that can't judge the manager — the broker
- * unreachable, or the broker answering but refusing the probe's credentials — is no miss, so a watch that
- * only ever gets such verdicts would say nothing forever. {@link BLIND_MS} (2h) of nothing but those is said
- * once (log + desktop), and once more when the watch sees again.
+ * unreachable, the broker answering but refusing the probe's credentials, or a probe failing without cotal's
+ * EP_UNANSWERED marker (`unknown`: an error is not silence, the restart judge's rule — src/manager-verdict.ts) —
+ * is no miss, so a watch that only ever gets such verdicts would say nothing forever. {@link BLIND_MS} (2h) of
+ * nothing but those is said once (log + desktop), and once more when the watch sees again.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -83,12 +85,16 @@ export interface Tell {
 /** What one probe of a manager found. */
 export type ProbeVerdict =
   | { kind: "answered"; ms: number }
-  /** The broker answered and the manager did not (timeout, no responders, a resolve that never came back). */
+  /** The broker answered and the manager did not: cotal's EP_UNANSWERED marker on the probe (its `ps` or the describe
+   *  resolving it ran to its deadline, or nothing serves the manager's rails) — the one miss a streak counts. */
   | { kind: "silent"; why: string }
   /** The probe couldn't reach the broker — says nothing about the manager. */
   | { kind: "unreachable"; why: string }
   /** The broker answered but refused the probe (credentials, permissions) — the watch can't judge the manager. */
-  | { kind: "blind"; why: string };
+  | { kind: "blind"; why: string }
+  /** The probe failed WITHOUT the marker: a reply the manager sent with an error, a contract mismatch, a local resolve
+   *  error, a probe that outlived its own deadlines — no verdict on the manager, so neither a miss nor an answer. */
+  | { kind: "unknown"; why: string };
 
 export interface HangState {
   v: 1;
@@ -211,7 +217,7 @@ export function hangStep(
     if (cur?.alertedAt !== undefined) events.push({ kind: "ended", how: "answers", state: cur });
     return { next: undefined, events };
   }
-  if (v.kind === "unreachable" || v.kind === "blind") return { next: cur ? { ...cur, lastProbe: o.now } : undefined, events };
+  if (v.kind === "unreachable" || v.kind === "blind" || v.kind === "unknown") return { next: cur ? { ...cur, lastProbe: o.now } : undefined, events };
   const calm = !starved(o.load, o.cores);
   const next: HangState = {
     ...(cur ?? { v: 1 as const, space: o.space, pids: sortedPids(o.pids), since: o.now, misses: 0, calmMisses: 0 }),
@@ -318,8 +324,8 @@ export function hangMeshText(e: HangEvent, now: number, machine: string): string
 export interface BlindState {
   v: 1;
   space: string;
-  /** What the probes got: the broker unreachable, or the broker refusing the probe. */
-  kind: "unreachable" | "blind";
+  /** What the probes got: the broker unreachable, the broker refusing the probe, or a probe failing with no verdict. */
+  kind: "unreachable" | "blind" | "unknown";
   since: number;
   lastProbe: number;
   probes: number;
@@ -344,7 +350,7 @@ export function readBlindState(space: string, home = pawHome()): BlindState | un
     throw new Error(`paw: hang watch record ${p} is not JSON (${(e as Error).message}) — delete it to reset`);
   }
   const nums = [s?.since, s?.lastProbe, s?.probes];
-  if (s?.v !== 1 || s.space !== space || (s.kind !== "unreachable" && s.kind !== "blind") || !nums.every((n) => typeof n === "number" && Number.isFinite(n)) || typeof s.why !== "string" || (s.toldAt !== undefined && !Number.isFinite(s.toldAt)))
+  if (s?.v !== 1 || s.space !== space || (s.kind !== "unreachable" && s.kind !== "blind" && s.kind !== "unknown") || !nums.every((n) => typeof n === "number" && Number.isFinite(n)) || typeof s.why !== "string" || (s.toldAt !== undefined && !Number.isFinite(s.toldAt)))
     throw new Error(`paw: hang watch record ${p} has an unexpected shape — delete it to reset`);
   return s;
 }
@@ -375,7 +381,12 @@ export function blindStep(prev: BlindState | undefined, o: { space: string; verd
 export function blindSay(e: BlindEvent, now: number): HangSay {
   const s = e.state;
   if (e.kind === "sees") return { log: `paw keeper: ✓ the hang watch sees ${s.space}'s manager again (it couldn't for ${spanText(s.lastProbe - s.since)}: ${s.why})` };
-  const what = s.kind === "unreachable" ? `the broker hasn't answered (${s.why})` : `the broker refuses the keeper's probe (${s.why})`;
+  const what =
+    s.kind === "unreachable"
+      ? `the broker hasn't answered (${s.why})`
+      : s.kind === "blind"
+        ? `the broker refuses the keeper's probe (${s.why})`
+        : `the keeper's probe fails without an answer (${s.why})`;
   const body = `${what} for ${spanText(now - s.since)}, ${probes(s.probes)} — a hang of ${s.space}'s manager would go unreported until this clears`;
   return { log: `paw keeper: ⚠ can't watch ${s.space}'s manager: ${body}`, notify: { title: `paw: can't watch ${s.space}'s manager`, body } };
 }

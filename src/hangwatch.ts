@@ -86,25 +86,40 @@ export const PROBE_CAP_MS = 30_000;
 /** Reason words about the way to the broker (the link dropped mid-probe): such a miss says nothing about the manager. */
 const TRANSPORT_WORDS = new Set(["connection refused", "no route", "dns failed", "hung up", "reconnecting"]);
 
-/** A failed `ps` reply's error as a verdict. The broker already answered when `ps` ran, so a refusal of the
- *  probe's credentials or permissions is `blind` (the watch can't judge), never a hang and never silence. Pure. */
-export function classifyMiss(error: string | undefined): ProbeVerdict {
-  if (error === undefined || !error.trim()) return { kind: "silent", why: "a refusal with no reason" };
-  const text = error.trim().replace(/^paw: /, "");
+/** A failed probe `ps` — control.ts' `ManagerReply`: `unanswered` = cotal's EP_UNANSWERED marker was on it. */
+export type ProbeReply = { ok: boolean; error?: string; code?: string; unanswered?: { command: string | undefined } };
+
+/** A failed `ps` reply as a verdict — the restart judge's rule (src/manager-verdict.ts classifyPsMiss): only cotal's
+ *  EP_UNANSWERED marker is evidence of silence. With it, the `ps` (or the describe resolving it) ran to its deadline, or
+ *  nothing serves the manager's rails — `silent`: a manager still redialling after a broker restart misses like that
+ *  too, which the judge waits out for its rejoin window (MANAGER_REJOIN_MS, 80s); a streak is ten minutes. Without it: the
+ *  link's words are `unreachable`, a refusal of the probe's credentials or permissions is `blind` (the broker answered:
+ *  the watch can't judge, never a hang), and anything else — a reply the manager sent with an error, a contract or
+ *  digest mismatch, `not-found`, a local resolve error, no reason at all — is `unknown`: reading those as silence
+ *  reported a manager that was answering as hung. Pure. */
+export function classifyMiss(r: Omit<ProbeReply, "ok">): ProbeVerdict {
+  if (r.unanswered) {
+    const what = r.unanswered.command === "describe" ? "the describe" : (r.unanswered.command ?? "the request");
+    if (r.code === "unavailable") return { kind: "silent", why: "no responder on its rails" };
+    if (r.code === "deadline-exceeded") return { kind: "silent", why: `no answer to ${what}` };
+    return { kind: "unknown", why: `${what} went unanswered with code ${r.code ?? "none"} — not a timeout` };
+  }
+  const error = r.error?.trim() ?? "";
+  if (!error) return { kind: "unknown", why: "the probe failed and gave no reason" };
+  const text = error.replace(/^paw: /, "");
   const word = reasonWord(text);
   if (word && TRANSPORT_WORDS.has(word)) return { kind: "unreachable", why: word };
   if (word === "rejected credentials") return { kind: "blind", why: word };
-  if (word) return { kind: "silent", why: word };
   // paw's own errors are sentences: their first clause, not reasonOf's first three words.
-  const why = text === error.trim() ? reasonOf(text) : text.split(/ — |\n| \(/)[0]!.trim().slice(0, 100);
-  return { kind: "silent", why: why || "no reason given" };
+  const why = word ?? (text === error ? reasonOf(text) : text.split(/ — |\n| \(/)[0]!.trim().slice(0, 100));
+  return { kind: "unknown", why: `${why}${r.code && why !== r.code ? ` (${r.code})` : ""} — an error, not silence` };
 }
 
 export interface ProbeDeps {
   /** true = the broker answers; a string = why it doesn't. Throws only when the server can't be checked at all. */
   broker: (server: string) => Promise<true | string>;
   /** One `ps` on the manager's control rail. */
-  ps: (space: string, server: string) => Promise<{ ok: boolean; error?: string }>;
+  ps: (space: string, server: string) => Promise<ProbeReply>;
   capMs: number;
 }
 
@@ -126,7 +141,9 @@ export const realProbeDeps: ProbeDeps = {
   capMs: PROBE_CAP_MS,
 };
 
-/** One probe: the broker first (a broker that doesn't answer says nothing about the manager), then `ps`. Never outlives `capMs`. */
+/** One probe: the broker first (a broker that doesn't answer says nothing about the manager), then `ps`. Never outlives
+ *  `capMs`. A `ps` still running at the cap outlived its own deadlines (resolve + `ps`, 20s): paw's side is stuck, which
+ *  says nothing about the manager — `unknown`; a manager that doesn't answer is the marker's `silent`, inside them. */
 export async function probeManager(space: string, server: string, deps: ProbeDeps = realProbeDeps): Promise<ProbeVerdict> {
   let stage: "broker" | "manager" = "broker";
   const secs = `${Math.round(deps.capMs / 1000)}s`;
@@ -136,12 +153,20 @@ export async function probeManager(space: string, server: string, deps: ProbeDep
     stage = "manager";
     const t0 = Date.now();
     const r = await deps.ps(space, server);
-    return r.ok ? { kind: "answered", ms: Date.now() - t0 } : classifyMiss(r.error);
+    return r.ok ? { kind: "answered", ms: Date.now() - t0 } : classifyMiss(r);
   })();
   run.catch(() => {}); // a rejection after the cap won must not become an unhandled one
   let timer: NodeJS.Timeout | undefined;
   const cap = new Promise<ProbeVerdict>((resolve) => {
-    timer = setTimeout(() => resolve(stage === "broker" ? { kind: "unreachable", why: `no answer from the broker in ${secs}` } : { kind: "silent", why: `no answer in ${secs}` }), deps.capMs);
+    timer = setTimeout(
+      () =>
+        resolve(
+          stage === "broker"
+            ? { kind: "unreachable", why: `no answer from the broker in ${secs}` }
+            : { kind: "unknown", why: `the probe's ps didn't finish in ${secs}, past its own deadlines — not the manager's silence` },
+        ),
+      deps.capMs,
+    );
   });
   try {
     return await Promise.race([run, cap]);

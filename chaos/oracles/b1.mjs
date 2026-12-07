@@ -1,7 +1,7 @@
 // B1 — a `paw dm` that exits 0 reaches its agent exactly once (lib.notOnce: one message, at most one marked
 // re-delivery, and fewer than 2% re-deliveries over the run); one that exits non-zero says why in the user's words
 // (vocab.mjs) and is never delivered afterwards; an unknown name fails at once.
-import { notOnce, receipts, ref, verdict, within } from "./lib.mjs";
+import { notOnce, receipts, REDELIVERY_RATE_BOUND, ref, verdict, within } from "./lib.mjs";
 import { refusalReason, unknownNameRefusal } from "./vocab.mjs";
 
 // B1's own stimulus: the dm stream (+ forced dms in each fault window) and the B6 bursts' dms. The B5 bounce
@@ -57,7 +57,7 @@ export function b1(ix) {
     }
     redeliveries += r.again.length;
   }
-  if (delivered && redeliveries / delivered > 0.02) v.push({ rule: "5-redelivery-rate", msg: `${redeliveries} same-message redeliveries over ${delivered} deliveries (> 2%)`, refs: [] });
+  if (delivered && redeliveries / delivered > REDELIVERY_RATE_BOUND) v.push({ rule: "5-redelivery-rate", msg: `${redeliveries} same-message redeliveries over ${delivered} deliveries (> ${REDELIVERY_RATE_BOUND * 100}%)`, refs: [] });
   // a never-seen name fails at once — when the mesh can answer. With the broker unreachable no implementation can read
   // the roster, so it can't tell an unknown name from an absent one: waiting out its budget is the honest no — excused
   // only by an outage no read gets through (a nats-down, a proxy-disable, a timeout toxic) in progress when the dm began
