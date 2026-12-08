@@ -16,6 +16,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # cotal-ai pins every @cotal-ai/* dependency to its own exact version; nats-server comes with it.
 RUN npm install -g --ignore-scripts "cotal-ai@${COTAL_VERSION}" && cotal --version
 
+# NATS monitoring (varz/connz/jsz/healthz) on :$NATS_MONITOR_PORT (fly.toml does not publish it). `cotal up` renders its own
+# server.conf with no monitoring option, but runs a nats-server on PATH ahead of its bundled one when that
+# reports the stack's version floor and is root-owned and not writable by others. This wrapper execs the
+# bundled binary and adds --http_port only to a broker start (`-c <conf>`), never to `--version`.
+COPY nats-server-wrapper.sh /tmp/nats-server-wrapper.sh
+RUN bundled=$(cd /usr/local/lib/node_modules/cotal-ai/node_modules/@cotal-ai/cli \
+      && node --input-type=module -e 'const m = await import("@eplightning/nats-server-linux-x64"); console.log(m.getBinaryPath())') \
+ && test -x "$bundled" \
+ && sed "s|@BUNDLED_NATS_SERVER@|$bundled|" /tmp/nats-server-wrapper.sh > /usr/local/bin/nats-server \
+ && rm /tmp/nats-server-wrapper.sh && chown root:root /usr/local/bin/nats-server && chmod 0755 /usr/local/bin/nats-server \
+ && nats-server --version
+
 # Optional: paw at a pinned caffeinum/paw commit, for the agent-office bridge (README "Office bridge").
 # Empty (the default) installs nothing. caffeinum/paw is public, so no build secret is needed.
 ARG PAW_REF=""
@@ -31,5 +43,5 @@ RUN if [ -n "$PAW_REF" ]; then \
 
 COPY start.sh /usr/local/bin/start.sh
 COPY office-bridge.sh /usr/local/bin/office-bridge.sh
-ENV HOME=/data/home COTAL_NO_PROMPT=1 COTAL_SKIP_CONNECTOR_SEED=1
+ENV HOME=/data/home COTAL_NO_PROMPT=1 COTAL_SKIP_CONNECTOR_SEED=1 NATS_MONITOR_PORT=8222
 CMD ["/usr/local/bin/start.sh"]
