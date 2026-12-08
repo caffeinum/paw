@@ -5,23 +5,24 @@
  */
 import { fileURLToPath } from "node:url";
 import type { Connector, LaunchSpec } from "@cotal-ai/core";
-import { BROKER_GUARD_ENV, DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
+import { BROKER_GUARD_ENV, CONN_MACHINE_ENV, CONN_ROLE_ENV, DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
 
 const BROKER_GUARD = fileURLToPath(new URL("./broker-guard.ts", import.meta.url));
 /** The side-effect module that guards this nats-core copy: for a node seat that imports @cotal-ai/core unbundled. */
 export const BROKER_GUARD_IMPORT = fileURLToPath(new URL("./broker-guard-nats.ts", import.meta.url));
 
-export function brokerGuardEnv(): Record<string, string> {
-  const env: Record<string, string> = { [BROKER_GUARD_ENV]: BROKER_GUARD };
-  for (const k of [REQUESTS_ENV, DIALS_ENV]) if (process.env[k] !== undefined) env[k] = process.env[k];
+/** The guard for a seat of `connector`: its unnamed connections read `paw:seat-<connector>@<machine>`. */
+export function brokerGuardEnv(connector: string): Record<string, string> {
+  const env: Record<string, string> = { [BROKER_GUARD_ENV]: BROKER_GUARD, [CONN_ROLE_ENV]: `seat-${connector}` };
+  for (const k of [REQUESTS_ENV, DIALS_ENV, CONN_MACHINE_ENV]) if (process.env[k] !== undefined) env[k] = process.env[k];
   return env;
 }
 
-export function guardedLaunch(spec: LaunchSpec): LaunchSpec {
-  return { ...spec, env: { ...spec.env, ...brokerGuardEnv() } };
+export function guardedLaunch(spec: LaunchSpec, connector: string): LaunchSpec {
+  return { ...spec, env: { ...spec.env, ...brokerGuardEnv(connector) } };
 }
 
 /** A cotal connector registered as is, its seats given the guard's env. */
 export function withBrokerGuard(c: Connector): Connector {
-  return { ...c, buildLaunch: (opts) => guardedLaunch(c.buildLaunch(opts)) };
+  return { ...c, buildLaunch: (opts) => guardedLaunch(c.buildLaunch(opts), c.name) };
 }

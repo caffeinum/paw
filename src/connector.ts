@@ -264,7 +264,7 @@ export const pawConnector: PawConnector = {
     // PAW_BACKGROUND_PROBE: read by the PATCHED mcp.cjs's Stop hook (patches/, laid into claude's plugin cache by
     // preparePluginCache) to report a turn that ended with background work still running as working (beads-y1eg).
     // PAW_BROKER_GUARD: the same patched mcp.cjs puts paw's broker guard on its bundled nats.js (backoff + a hard broker budget).
-    const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE, ...brokerGuardEnv() };
+    const env = { ...spec.env, ...remoteSeatTls(opts.space), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name, PAW_BACKGROUND_PROBE: BACKGROUND_PROBE, ...brokerGuardEnv("claude") };
 
     // The startup watch waits for the plugin channel's registration notice; its ready texts and blockers stay, the
     // once-seat `confirmNotice` (server:cotal, never shown) goes. cotal's workspace-trust replies stay off: with any

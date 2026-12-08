@@ -78,6 +78,10 @@ if (cmd === "chat" && process.stdin.isTTY && process.stdout.isTTY && !wantsHelp)
 }
 
 await import("../src/broker-guard-nats.ts"); // before anything dials: backoff + a hard broker budget on every connection (src/broker-guard.ts)
+const { setConnMachine, setConnRole } = await import("../src/broker-guard.ts");
+const { machineName } = await import("../src/host-stamp.ts");
+// What this process's unnamed broker connections are called on the broker's /connz: `paw:<verb>@<machine>`.
+if (cmd !== undefined && /^[a-z][a-z0-9-]*$/.test(cmd)) setConnRole(cmd);
 const { registry } = await import("@cotal-ai/core");
 const { cotaldViaNode, ensure, resolveSpace, stop } = await import("../src/lifecycle.ts");
 const { loadAllCommands, loadCommandsFor } = await import("../src/command-modules.ts");
@@ -206,6 +210,7 @@ try {
     // or remote: a local `--space` once fell through to PAW_SPACE here, as the command gate did (2026-12-01).
     const space = spaceless ? undefined : (explicitSpace(rest) ?? resolveSpace());
     const remote = space === undefined ? undefined : readRemoteMesh(space);
+    if (space !== undefined) setConnMachine(machineName(space));
     if (space !== undefined) await ensure({ needMesh: true, needManager: COTAL_NEEDS_MANAGER.has(rest[0]), space });
     if (remote) {
       // cotal can't resolve a remote paw space by name: run it from the record root (its signer) with
@@ -289,6 +294,7 @@ try {
   } else {
     // Unnamed, a spawning verb run inside an agent defaults to THAT agent's space (src/space.ts).
     const space = explicitSpace(args) ?? defaultSpaceFor(cmd);
+    setConnMachine(machineName(space));
     const flagged = explicitSpace(raw.slice(1)) !== undefined;
     const choice = spaceChoiceOf({ space, flag: flagged, address: !flagged && explicitSpace(args) !== undefined, verb: cmd, env: process.env });
     noteSpaceChoice(choice);

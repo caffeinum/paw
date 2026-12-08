@@ -197,7 +197,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   flush/drain on a connection that closes REJECTS (`guardTeardown`: nats-core 3.4.0's close() strands pending PINGs → CLI
   exit 13; the seat hooks pass `ClosedConnectionError`); paw tears down with cotal's `drainAndClose`, never a raw `drain()`
   (`check:nats-teardown`). NOT covered: kit (Go, own NATS client — `paw hire --agent codex|grok`), the
-  acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
+  acp Rust host, cotal's raw-socket reachability probes. `check:broker-backoff`. NAMES: a connection opened without
+  `name` is named `paw:<role>@<machine>` for the broker's /connz (role = `setConnRole` (bin/paw.ts: the verb) > `PAW_CONN_ROLE`
+  (seats: `seat-<connector>`) > argv (`cotald supervise` → manager); machine = `PAW_CONN_MACHINE` (set from `machineName(space)`,
+  inherited by children) > `PAW_MACHINE` > hostname label); an explicit name (cotal endpoints `cotal:<agent>`) is never touched. `check:conn-names`. → [cotal-dependency.md#broker-guard](docs/notes/cotal-dependency.md#broker-guard)
 
 ### Control rail → [control-rail.md](docs/notes/control-rail.md)
 - `src/control.ts` — the ONE door to the manager: v0.4 service endpoint (`resolveService` once, invoke

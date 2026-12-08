@@ -375,6 +375,18 @@ the guard hook, flush bound and Stop hook). `check:broker-backoff`: a real manag
 proxy on a private nats-server that is SIGSTOPped for 4 min (rate falls off, stays under budget, recovers after
 SIGCONT) + the hermetic hold/budget/flap/dead-address cases.
 
+**Connection names (2026-12-07).** The broker's monitoring (`/connz` on :8222, #175) showed heavy clients named only
+`nats.js` behind the Fly proxy — untraceable. The guard's `ProtocolHandler.connect` wrapper now names every connection
+opened without `name`: `paw:<role>@<machine>`. Role: `setConnRole` (bin/paw.ts sets the verb, so `paw status`,
+`paw mailbox`, `paw web`, `paw chat`, `paw dm` are each their own) > `PAW_CONN_ROLE` (a seat's env:
+`seat-claude`/`seat-codex`/`seat-opencode`/`seat-hermes`/`seat-acp`) > argv (`cotald supervise` → `manager`, `cotald <v>`
+→ `cotald-<v>`, `src/hub/daemon.mjs` → `hub`, else the script name). Machine: `PAW_CONN_MACHINE`, which bin/paw.ts and
+cotald `supervise` set from `machineName(space)` and every child inherits (seats, daemons) > `PAW_MACHINE` > the
+hostname's first label. Parts are cleaned to `[A-Za-z0-9._-]`, ≤40 chars: a verb or script name and a machine name, never
+args, paths or secrets. An explicit name — cotal's endpoints (`cotal:<agent>`, observer/conn ids) — is never touched.
+Not reached: whatever the guard isn't on (kit, the acp Rust host; the hub daemon when its env lacks `PAW_BROKER_GUARD`).
+`check:conn-names` (private nats-server + its monitor port).
+
 ## cotal 0.110.0
 
 **Bumped 0.100.0 → 0.110.0 on 2026-11-19** (operator's pick). 0.110.0 was published 2026-10-27, past the
