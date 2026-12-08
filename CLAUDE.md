@@ -310,7 +310,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   with a live process behind it (timestamp-less request-blob lines are ignored); sandboxed agents are read inside
   their VM (`container exec ps`); `--sweep --dry-run` prints verdicts. kit agents sleep too: idle from
   their store's transcript, running = anything under the `kit run` seat but its persistent bash, armed kit
-  schedules block, and a sleep is refused unless the wake can `--resume` the pin. → [sleep.md](docs/notes/sleep.md)
+  schedules block, and a sleep is refused unless the wake can `--resume` the pin. The host holds ONE watch connection for
+  every sleeper (`SleepWatch`, src/sleep-dial.ts; remote: one subscribe-only cred naming exactly their subjects, ≤64
+  sleepers a connection, re-dialled make-before-break) and never polls a backlog: it is read only when OWED (stand-in
+  up, a watch gap, a failed wake), `readFiltered` = 2 API calls. 30 sleepers: 31 → 2 mailbox connections, 32.7 → 0.7
+  JS API req/s (team2027 2026-12-08; `scripts/e2e-mailbox-load.ts`, check:sleep-watch). → [sleep.md](docs/notes/sleep.md),
+  [sleep.md#one-watch-for-every-sleeper-a-backlog-read-only-when-owed-2026-12-08](docs/notes/sleep.md#one-watch-for-every-sleeper-a-backlog-read-only-when-owed-2026-12-08)
 
 ### Addressing → [addressing.md](docs/notes/addressing.md)
 - `src/namespace.ts` — THE namespace owner: `resolve(target, SpaceChoice)` over every local space → identities

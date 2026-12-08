@@ -154,3 +154,59 @@ the mesh … hard-pinned name already held by a live incarnation". The holder wa
 
 Tests: check:sleep G7 (the 2027-intern state refused before any spawn, the ack, fly/vercel folding, a wedged
 tick/read cut loose, the re-sleep, status lookup, `--mailbox`).
+
+## One watch for every sleeper, a backlog read only when owed (2026-12-08)
+
+team2027 broker, 02:35Z (/connz via the fly agent, release 9400b4ee2ce4): 32 connections `paw:mailbox@aleks-mac-mini`,
+one watch per SLEEPING agent in the mailbox's sleep host, each ~0.8 JetStream API requests/s with ~10% errors
+(~27–36 req/s together). Three causes:
+
+- **A connection per sleeper**, each with its own narrow cred.
+- **A backlog poll.** Every 15s sweep re-read every sleeper's backlog, and `readFiltered` cost 7 API calls per filter:
+  `jetstreamManager`'s own `$JS.API.INFO`, a delete of a consumer that wasn't there (the error, every time), the
+  create, three INFOs (the consumer handle, the count, the loop's check) and the delete, plus a STREAM.INFO per read.
+- **A closed watch stayed in the host's map.** Once nats.js gave up reconnecting, that sleeper could not be woken by a
+  DM until the mailbox restarted, and its read threw out of the sweep, so every sleeper after it went unread.
+
+Now (`SleepWatch` in src/sleep-dial.ts, src/sleep-host.ts):
+
+- **ONE watch connection** for every agent stood in for (asleep or waking). Adding or removing a sleeper is a SUB or
+  UNSUB on it. Remote: its cred names exactly the watched subjects (subscribe only, `tapGrants`), one connection per
+  `WATCH_MAX_SLEEPERS` (64: a ~16 KB cred, far below the broker's 64 KiB control line). A sleeper the cred doesn't
+  name re-dials it with the union, make-before-break: the new connection subscribes and flushes before the old one
+  closes. Cred renewal works the same way, `RENEW_BEFORE_SEC` before expiry. A failed dial backs off 2s → 60s.
+  A stand-in is raised only once its DMs are heard (`watching`). When the watch goes down, sleep.log says so once,
+  and once more when it is back.
+- **No backlog poll.** A backlog is read only when one may be OWED:
+  - a stand-in just came up (mail between the despawn and it);
+  - a watch GAP: nats.js reconnected (a core subscription replays nothing), or a closed connection was re-dialled;
+  - a wake failed back to sleep (its DM is unforwarded);
+  - a DM came during a failed wake's back-off.
+
+  At most `OWED_READS_PER_PASS` (16) are read per pass, the longest-owed first, on ONE connection (remote: a one-shot
+  cred naming exactly their pinned consumers, `openReads`), with the stream's last seq read once per pass. A failed
+  pass backs off 15s → 5 min and each agent stays owed. A wake reads its backlog the same way, then forwards on its
+  one-shot forward cred.
+- **`readFiltered` costs 2 API calls**: the create, whose reply carries the pending count, and the delete. Between them
+  is one pull per 200 messages, and a pull is not an API call. A crashed read's leftover consumer (refused as taken,
+  10148/10013, or the same start come back partly delivered) is deleted and created afresh. `dmLastSeqOn` skips the
+  INFO probe.
+- **The 15s ps reconcile backs off** on a manager that doesn't answer, 30s → 5 min. Each ask re-opened an issuer +
+  rail pair.
+
+Measured with `scripts/e2e-mailbox-load.ts` (30 sleepers, private authed cotal 0.192 broker, monitor `-m`), main → this
+change:
+
+| | main | now |
+|---|---|---|
+| `paw:mailbox` connections | 31 | 2 |
+| JetStream API at rest | 32.7 req/s | 0.7 req/s |
+| JetStream API errors | 4.02/s | 0.02/s |
+| DM sent during a 12s cut of this machine's link | wakes after 50s | wakes after 17–23s (the gap read) |
+
+The 2 connections are the watch and the mailbox's ps rail. What stays is one stand-in presence per sleeper (cotal gives
+every endpoint its own connection, ~0.5 msgs/s of presence each). Tests: check:sleep W1–W12 (fake connections: one dial
+for 30, no re-dial on the same set, make-before-break re-dial with no gap, reconnect and close gaps, dial back-off,
+renewal, sharding 25@10 → 20/20/10 subjects) and O1–O3 (`owedReads`). check:sleep-watch on a real nats-server: R1–R3
+count API calls by /jsz and fail on main (7 calls + 1 error for an empty read, 10 for 450 messages, 6 for countOnly);
+S1–S3 cover a real reconnect and a real close.

@@ -701,6 +701,171 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   ok("H7 the connector patch wires the probe into Stop", patch.includes("PAW_BACKGROUND_PROBE") && patch.includes("await idleOrBackground(agent,ev.transcript_path);"));
 }
 
+// ── W/O. 2026-12-08 team2027: 32 sleepers were 32 `paw:mailbox` connections, each re-reading its backlog every 15s
+// (~30 JetStream API requests/s, ~10% errors), and a watch whose connection closed stayed — its sleeper unwakeable.
+// Now ONE watch (src/sleep-dial.ts SleepWatch) and backlog reads only when owed (src/sleep-host.ts owedReads). ──────────
+{
+  const { SleepWatch, WATCH_RETRY_MS } = await import("../src/sleep-dial.ts");
+  const { owedReads, OWED_READS_PER_PASS } = await import("../src/sleep-host.ts");
+  type Sub = { subject: string; closed: boolean; push: (data: unknown) => void; kick: () => void };
+  type Fake = { subjects: string[]; subs: Sub[]; closed: boolean; flushes: number; status: (type: string) => void; closeUnder: () => void };
+  const conns: Fake[] = [];
+  let refuse = 0;
+  const open = async (subjects: string[]) => {
+    if (refuse > 0) {
+      refuse--;
+      throw new Error("dial refused");
+    }
+    let resolveClosed = () => {};
+    const closedP = new Promise<void>((r) => (resolveClosed = r));
+    const statusQ: Array<{ type: string }> = [];
+    let statusWake: (() => void) | undefined;
+    const f: Fake = {
+      subjects,
+      subs: [],
+      closed: false,
+      flushes: 0,
+      status: (type) => {
+        statusQ.push({ type });
+        statusWake?.();
+      },
+      closeUnder: () => {
+        f.closed = true;
+        for (const s of f.subs) s.kick();
+        statusWake?.();
+        resolveClosed();
+      },
+    };
+    conns.push(f);
+    const nc = {
+      subscribe(subject: string) {
+        const q: unknown[] = [];
+        let wake: (() => void) | undefined;
+        const st: Sub = { subject, closed: false, push: (d) => (q.push(d), wake?.()), kick: () => wake?.() };
+        f.subs.push(st);
+        return {
+          unsubscribe() {
+            st.closed = true;
+            wake?.();
+          },
+          async *[Symbol.asyncIterator]() {
+            for (;;) {
+              while (q.length) {
+                const d = q.shift();
+                yield { json: () => d };
+              }
+              if (st.closed || f.closed) return;
+              await new Promise<void>((r) => (wake = r));
+            }
+          },
+        };
+      },
+      async flush() {
+        if (f.closed) throw new Error("closed");
+        f.flushes++;
+      },
+      async close() {
+        f.closeUnder();
+      },
+      closed: () => closedP,
+      isClosed: () => f.closed,
+      status: () => ({
+        async *[Symbol.asyncIterator]() {
+          for (;;) {
+            while (statusQ.length) yield statusQ.shift()!;
+            if (f.closed) return;
+            await new Promise<void>((r) => (statusWake = r));
+          }
+        },
+      }),
+    };
+    return { nc: nc as never, expSec: expSec ?? Infinity };
+  };
+  let expSec: number | undefined;
+  const live = (f: Fake) => f.subs.filter((s) => !s.closed && !f.closed);
+  const woke: string[] = [];
+  const gaps: string[][] = [];
+  const filters = (n: string) => [`cotal.s.inst.local.st${n}.*.*`, `cotal.s.inst.local.old${n}.*.*`];
+  const want = (...names: string[]) => new Map(names.map((n) => [n, filters(n)] as [string, string[]]));
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  let now = 1_000_000;
+  const thirty = Array.from({ length: 30 }, (_, i) => `a${i}`);
+
+  // remote: the cred names the subjects
+  const w = new SleepWatch({ open, scoped: true, onDm: (name, from) => woke.push(`${name}<-${from}`), onGap: (names) => gaps.push(names), now: () => now });
+  await w.sync(want(...thirty));
+  ok("W1 thirty sleepers are ONE watch connection, not thirty", conns.length === 1 && w.dials === 1, `${conns.length} dials`);
+  ok("W1 …subscribed to every sleeper's two subjects, its cred naming exactly them", live(conns[0]!).length === 60 && conns[0]!.subjects.length === 60);
+  ok("W1 …every one of them is heard", thirty.every((n) => w.watching(n)));
+  await w.sync(want(...thirty));
+  ok("W2 a sync with nothing new dials and subscribes nothing", conns.length === 1 && conns[0]!.subs.length === 60);
+  conns[0]!.subs.find((s) => s.subject === filters("a7")[1])!.push({ from: { name: "canary" } });
+  await tick();
+  ok("W3 a DM on a sleeper's old-seat subject is a wake for THAT sleeper", woke.join() === "a7<-canary", woke.join());
+  await w.sync(want(...thirty.slice(1)));
+  ok("W4 a sleeper that woke is unsubscribed, no re-dial", conns.length === 1 && conns[0]!.subs.filter((s) => s.subject.includes("sta0.") || s.subject.includes("olda0.")).every((s) => s.closed) && !w.watching("a0"));
+  await w.sync(want(...thirty.slice(1), "b"));
+  ok("W5 remote: a NEW sleeper re-dials once with the union cred, the old connection closed after", conns.length === 2 && conns[0]!.closed && !conns[1]!.closed && conns[1]!.flushes >= 1);
+  ok("W5 …the new one carries every sleeper still watched, the woken one not", live(conns[1]!).length === 60 && !conns[1]!.subjects.some((x) => x.includes("sta0.")) && conns[1]!.subjects.some((x) => x.includes("stb.")));
+  ok("W5 …a planned re-dial is no gap", gaps.length === 0, JSON.stringify(gaps));
+  conns[1]!.status("reconnect");
+  await tick();
+  ok("W6 a reconnect is a gap naming every sleeper on that connection (a core subscription replays nothing)", gaps.length === 1 && gaps[0]!.length === 30, JSON.stringify(gaps.map((g) => g.length)));
+  conns[1]!.closeUnder();
+  await tick();
+  ok("W7 a connection that closed under the watch: its sleepers are not heard (never a dead watch kept as if live)", !w.watching("a1") && !w.watching("b"));
+  await w.sync(want(...thirty.slice(1), "b"));
+  ok("W7 …the next sync re-dials it and says the gap for all of them", conns.length === 3 && !conns[2]!.closed && gaps.length === 2 && gaps[1]!.length === 30 && w.watching("a1"));
+  conns[2]!.subs.find((s) => s.subject === filters("b")[0])!.push({ from: { name: "evals" } });
+  await tick();
+  ok("W7 …and a DM after it wakes", woke.includes("b<-evals"), woke.join());
+  conns[2]!.closeUnder();
+  refuse = 1;
+  const failed = await w.sync(want(...thirty.slice(1), "b")).then(() => "", (e: Error) => e.message);
+  ok("W8 a dial that fails is loud and leaves nobody 'heard'", /could not be dialled/.test(failed) && !w.watching("a1"), failed);
+  const early = await w.sync(want(...thirty.slice(1), "b")).then(() => "", (e: Error) => e.message);
+  ok("W8 …and is not retried before its back-off (a refused cred is not re-sent every second)", /retried in/.test(early) && conns.length === 3, early);
+  now += WATCH_RETRY_MS;
+  await w.sync(want(...thirty.slice(1), "b"));
+  ok("W8 …after it, the dial is retried and the gap said", conns.length === 4 && w.watching("a1") && gaps.length === 3);
+  expSec = Math.floor(now / 1000) + 600; // the next dial's cred runs out in 10 minutes
+  now += 1;
+  w.remove("b");
+  await w.sync(want(...thirty.slice(1), "c")); // a new sleeper: a re-dial, its cred short-lived
+  const before = conns.length;
+  await w.sync(want(...thirty.slice(1), "c"));
+  ok("W9 a cred within its renewal window is re-dialled make-before-break, no gap", conns.length === before + 1 && conns[before - 1]!.closed && gaps.length === 3);
+  expSec = undefined;
+  await w.close();
+  ok("W10 close() closes every connection", conns.every((f) => f.closed));
+
+  // remote, sharded: a cred stays small whatever the fleet
+  conns.length = 0;
+  const sh = new SleepWatch({ open, scoped: true, onDm: () => {}, onGap: () => {}, maxPerTap: 10 });
+  await sh.sync(want(...Array.from({ length: 25 }, (_, i) => `s${i}`)));
+  ok("W11 25 sleepers at 10 per cred are 3 connections, each naming only its own", conns.length === 3 && conns.map((f) => f.subjects.length).join() === "20,20,10", conns.map((f) => f.subjects.length).join());
+  await sh.close();
+
+  // open mesh: no cred to outgrow — one connection, a new sleeper is one more SUB
+  conns.length = 0;
+  const o = new SleepWatch({ open, scoped: false, onDm: () => {}, onGap: () => {} });
+  await o.sync(want("x"));
+  await o.sync(want("x", "y", "z"));
+  ok("W12 open mesh: new sleepers subscribe on the same connection", conns.length === 1 && live(conns[0]!).length === 6 && o.conn() !== undefined);
+  await o.sync(new Map());
+  ok("W12 …and with nobody asleep, no connection is held", conns[0]!.closed && o.conn() === undefined);
+  await o.close();
+
+  const recs = Array.from({ length: 40 }, (_, i) => ({ name: `r${i}`, wakeFailures: i === 3 ? 3 : 0 }));
+  const owed = new Map(recs.map((r, i) => [r.name, 1000 + (40 - i)] as [string, number])); // r39 owed the longest
+  const t = 10_000_000;
+  const picked = owedReads(recs, owed, new Set(["r0"]), new Map([["r3", t - 60_000]]), t);
+  ok("O1 owed reads skip a sleeper mid-wake and one inside its failed wake's back-off", !picked.some((r) => r.name === "r0" || r.name === "r3"), picked.map((r) => r.name).join());
+  ok(`O1 …take at most ${OWED_READS_PER_PASS} per pass, the longest owed first`, picked.length === OWED_READS_PER_PASS && picked[0]!.name === "r39", picked.map((r) => r.name).join());
+  ok("O2 nothing owed, nothing read (no 15s re-read of every sleeper)", owedReads(recs, new Map(), new Set(), new Map(), t).length === 0);
+  ok("O3 past the back-off a failed wake's backlog is read again", owedReads(recs, new Map([["r3", 1]]), new Set(), new Map([["r3", t - 10 * 60_000]]), t).map((r) => r.name).join() === "r3");
+}
+
 process.env.HOME = realHome;
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);

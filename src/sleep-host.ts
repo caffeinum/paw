@@ -19,8 +19,18 @@
  * goes back to sleep after MAX_WAKE_FAILURES with its error on the record (`paw status` shows it), and an
  * agent whose registry entry vanished or moved is NOT woken — its record is dropped, loudly.
  *
+ * The live wake is ONE watch connection for every sleeper (SleepWatch, src/sleep-dial.ts), and a backlog is
+ * read only when something may be owed: a stand-in came up (mail that landed before it), the watch had a
+ * gap (a core subscription replays nothing), a wake failed back to sleep (its DM is unforwarded), a DM
+ * came during a failed wake's back-off — at most OWED_READS_PER_PASS agents per read, on one connection.
+ * Until 2026-12-08 every sleeper had its own watch connection and every 15s sweep re-read every sleeper's
+ * backlog: on team2027, 32 sleepers were 32 connections and ~30 JetStream API requests/s (~10% errors),
+ * and a watch whose connection had closed stayed put — that sleeper unwakeable, its read failing every
+ * sweep and aborting the reads of every sleeper after it.
+ *
  * REMOTE (JWT-authed) space: the same host, dialling with paw's narrow per-job creds (src/sleep-dial.ts)
- * — a watch connection per sleeping agent, a one-shot forward connection per wake, the stand-in under its
+ * — the watch's cred names exactly the watched subjects (subscribe only), a backlog read is a one-shot
+ * cred for its batch's pinned consumers, a one-shot forward connection per wake, the stand-in under its
  * own persisted nkey. It stands in ONLY for an agent this machine hosts: a record whose manager instance
  * is not this machine's, or whose persona is not here, is dropped loudly and never stood in for.
  */
@@ -28,12 +38,12 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { CotalEndpoint, DEV_OWNER, parsePrincipalKey, unicastRecvFilter, unicastSubject } from "@cotal-ai/core";
 import { jetstream } from "@nats-io/jetstream";
-import type { NatsConnection, Subscription } from "@nats-io/transport-node";
+import type { NatsConnection } from "@nats-io/transport-node";
 import { agentRecord, ensureAgentSpawned, personaFilePath, psRowAlive, stuckWarning, wirePrincipal, type PsRow } from "./addressing.ts";
-import { sharedManagerControl, withManagerControl } from "./control.ts";
+import { sharedManagerControl, withManagerControl, type ManagerReply } from "./control.ts";
 import { localManagerInstanceId } from "./hosted.ts";
-import { RENEW_BEFORE_SEC, watchConsumerName } from "./remote-creds.ts";
-import { dmLastSeqOn, openForward, openWatch, readFiltered, standInEndpointAuth, standInPrincipal, type Held } from "./sleep-dial.ts";
+import { watchConsumerName } from "./remote-creds.ts";
+import { SleepWatch, dmLastSeqOn, openForward, openReads, openTap, openWatch, readFiltered, standInEndpointAuth, standInPrincipal } from "./sleep-dial.ts";
 import {
   MAX_WAKE_FAILURES,
   addForwarded,
@@ -54,8 +64,20 @@ import {
 import { isRemoteSpace, pawServer } from "./server.ts";
 
 const TICK_MS = 1000;
-/** How often the tick also reconciles against ps and re-checks undelivered backlog. */
+/** How often the tick also reconciles against the manager's ps. */
 const SWEEP_MS = 15_000;
+/** A ps that didn't answer is asked again after this, doubling to {@link RECONCILE_RETRY_MAX_MS}: each ask of a
+ *  manager that is down re-opened an issuer + rail pair, 8 connections a minute for nothing. */
+const RECONCILE_RETRY_MAX_MS = 5 * 60_000;
+/** Backlogs read at once, on one connection (remote: one cred for all of them): a watch gap that owes every
+ *  sleeper a read is a few passes, never a burst of one dial per sleeper. */
+export const OWED_READS_PER_PASS = 16;
+/** A stand-in that failed to come up is raised again after this, doubling to {@link RAISE_RETRY_MAX_MS}. */
+const RAISE_RETRY_MS = 2_000;
+const RAISE_RETRY_MAX_MS = 60_000;
+/** A read pass that failed is retried after this, doubling to {@link READ_RETRY_MAX_MS}. */
+export const READ_RETRY_MS = 15_000;
+export const READ_RETRY_MAX_MS = 5 * 60_000;
 /** A tick still running after this is wedged on a broker call that never settled. Before this bound ONE
  *  hung await held the tick's guard forever: from ~17:31Z on 2026-11-05 the team2027 host raised no
  *  stand-in and finished no paw-command wake for the rest of the day, logging nothing (sleep.md). */
@@ -253,64 +275,75 @@ export async function dmSeqsBetween(space: string, name: string, filter: string,
   }
 }
 
-/** Every DM stored on `filters` after `cursorSeq`, oldest first (one filter-pinned read per subject). */
-async function readBacklog(nc: NatsConnection, space: string, name: string, filters: string[], cursorSeq: number): Promise<Array<{ subject: string; seq: number; data: Record<string, unknown> }>> {
-  const last = await dmLastSeqOn(nc, space);
+/** Every DM stored on `filters` after `cursorSeq`, oldest first (one filter-pinned read per subject). `last` is the DM
+ *  stream's last sequence, read once per pass. */
+async function readBacklog(nc: NatsConnection, space: string, name: string, filters: string[], cursorSeq: number, last: number): Promise<BacklogDm[]> {
   const from = effectiveCursor(cursorSeq, last);
-  if (from !== cursorSeq) console.error(`[sleep] cursor ${cursorSeq} is past the DM stream's end (${last}) — the stream was reset; forwarding everything retained`);
-  const out: Array<{ subject: string; seq: number; data: Record<string, unknown> }> = [];
+  if (from !== cursorSeq) console.error(`[sleep] ${name}'s cursor ${cursorSeq} is past the DM stream's end (${last}) — the stream was reset; forwarding everything retained`);
+  const out: BacklogDm[] = [];
   for (const [i, f] of filters.entries()) out.push(...(await readFiltered(nc, space, f, from, watchConsumerName(space, name, "host", i))).msgs);
   return out.sort((a, b) => a.seq - b.seq);
 }
 
+/** Pure: which owed sleepers the next read pass takes — not mid-wake, not inside a failed wake's back-off (its
+ *  read would only find what the back-off is holding back), at most {@link OWED_READS_PER_PASS}, the ones owed
+ *  the longest first. */
+export function owedReads<T extends { name: string; wakeFailures?: number }>(sleeping: T[], owed: Map<string, number>, inflight: Set<string>, failedAt: Map<string, number>, now: number): T[] {
+  return sleeping
+    .filter((r) => {
+      if (!owed.has(r.name) || inflight.has(r.name)) return false;
+      const last = failedAt.get(r.name);
+      return !last || now - last >= retryDelayMs(r.wakeFailures ?? 0);
+    })
+    .sort((a, b) => owed.get(a.name)! - owed.get(b.name)!)
+    .slice(0, OWED_READS_PER_PASS);
+}
+
 export async function startSleepHost(space: string, server = pawServer(space)): Promise<() => Promise<void>> {
   const remote = isRemoteSpace(space);
-  /** One watch connection per sleeping agent (remote: its own narrow cred; open mesh: bare). */
-  const watches = new Map<string, Held & { subs: Subscription[] }>();
   const standIns = new Map<string, { ep: CotalEndpoint }>();
   const inflight = new Set<string>();
   const failedAt = new Map<string, number>();
   const reportedBad = new Set<string>();
   /** Names whose stand-in is being raised (a raise left hanging by a cut-loose tick is never doubled). */
   const raising = new Set<string>();
+  /** A stand-in that failed to come up is raised again after a back-off, not every second (each try is a connection). */
+  const raiseFailed = new Map<string, { failures: number; at: number }>();
+  /** Sleepers whose backlog may hold a DM nothing live will act on, and since when: a stand-in just raised, a gap in
+   *  the watch, a wake that failed back to sleep, a DM that came during a failed wake's back-off. */
+  const owed = new Map<string, number>();
+  const owe = (names: Iterable<string>) => {
+    const now = Date.now();
+    for (const n of names) if (!owed.has(n)) owed.set(n, now);
+  };
   /** Per-agent serialization of backlog reads (their consumer names are fixed per agent), each bounded. */
   const serialRead = boundedSerial(BACKLOG_READ_MS);
   const serial = <T>(name: string, fn: () => Promise<T>): Promise<T> => serialRead(name, `backlog read for ${name}`, fn);
 
   const filtersOf = (rec: SleepRecord) => backlogFilters(space, rec, standInPrincipal(space, rec.name));
 
-  /** Open (or re-open, when its cred nears expiry) the agent's watch: live DM subscriptions → wake. */
-  const watch = async (rec: SleepRecord): Promise<NatsConnection> => {
-    const cur = watches.get(rec.name);
-    if (cur && cur.expSec - Date.now() / 1000 > RENEW_BEFORE_SEC) return cur.nc;
-    const filters = filtersOf(rec);
-    const held = await openWatch(space, server, rec.name, filters, "host");
-    const subs = filters.map((f) => {
-      const sub = held.nc.subscribe(f);
-      void (async () => {
-        for await (const m of sub) {
-          let from = "?";
-          try {
-            from = (m.json() as { from?: { name?: string } }).from?.name ?? "?";
-          } catch {
-            /* still a wake */
-          }
-          void finish(rec.name, `DM from ${from}`);
-        }
-      })();
-      return sub;
-    });
-    watches.set(rec.name, { ...held, subs });
-    if (cur) await cur.nc.close().catch(() => {}); // the renewed watch is up first; then drop the old
-    return held.nc;
-  };
+  /** ONE live watch for every agent stood in for: a DM on any watched subject is a wake. */
+  const watch = new SleepWatch({
+    open: (subjects) => openTap(space, server, subjects),
+    scoped: remote,
+    onDm: (name, from) => void finish(name, `DM from ${from}`),
+    onGap: (names, why) => {
+      owe(names);
+      console.error(`[sleep] ${why} — re-reading ${names.length} sleeper backlog(s)`);
+    },
+  });
 
-  const unwatch = async (name: string) => {
-    const w = watches.get(name);
-    if (!w) return;
-    watches.delete(name);
-    for (const sub of w.subs) sub.unsubscribe();
-    await w.nc.close().catch(() => {});
+  /** Read backlogs of `recs` on ONE connection — the watch's on an open mesh, else a one-shot cred naming exactly their
+   *  pinned consumers — with the DM stream's last sequence read once. */
+  const withReads = async <T>(recs: SleepRecord[], fn: (read: (rec: SleepRecord) => Promise<BacklogDm[]>) => Promise<T>): Promise<T> => {
+    const shared = watch.conn();
+    const nc = shared ?? (await openReads(space, server, recs.map((r) => ({ name: r.name, filters: filtersOf(r) }))));
+    try {
+      const last = await dmLastSeqOn(nc, space);
+      return await fn((rec) => serial(rec.name, () => readBacklog(nc, space, rec.name, filtersOf(rec), rec.cursorSeq, last)));
+    } finally {
+      if (!shared) await nc.close().catch(() => {});
+    }
   };
 
   const lower = async (name: string) => {
@@ -319,17 +352,24 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     standIns.delete(name);
     yielded.delete(name);
     markStandIn(space, name, false);
-    await bounded(unwatch(name), PRESENCE_CALL_MS, `closing ${name}'s watch`).catch((e) => console.error(`[sleep] ${(e as Error).message}`));
+    watch.remove(name);
+    owed.delete(name);
     await bounded(s.ep.stop(), PRESENCE_CALL_MS, `stopping ${name}'s stand-in`).catch((e) => console.error(`[sleep] ${(e as Error).message}`));
   };
 
-  const raise = async (rec: SleepRecord) => {
+  /** False — and the record dropped, loudly — when this machine may not stand in for `rec`. */
+  const mayStandIn = (rec: SleepRecord): boolean => {
     const refusal = standInRefusal({ remote, rec, localInstanceId: remote ? localManagerInstanceId(space) : undefined, personaHere: existsSync(personaFilePath(space, rec.name)) });
-    if (refusal) {
-      clearSleep(space, rec.name);
-      sleepLog(space, `NOT standing in for ${rec.name} — ${refusal}; dropped its sleep record`);
-      return;
-    }
+    if (!refusal) return true;
+    clearSleep(space, rec.name);
+    sleepLog(space, `NOT standing in for ${rec.name} — ${refusal}; dropped its sleep record`);
+    return false;
+  };
+
+  const raise = async (rec: SleepRecord) => {
+    // The watch first (the tick synced it): a stand-in nobody listens behind would swallow the wake DM (the next
+    // tick skips a name whose stand-in is up).
+    if (!watch.watching(rec.name)) throw new Error(`${rec.name}'s DM subjects are not on the sleep watch — not raising a stand-in nobody listens behind`);
     const auth = await standInEndpointAuth(space, rec.name);
     const ep = new CotalEndpoint({
       space,
@@ -342,21 +382,16 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       card: { name: rec.name, kind: auth.kind, ...(auth.cardId ? { id: auth.cardId } : {}), description: "asleep (paw sleep) — a DM wakes it" },
     });
     ep.on("error", (e: Error) => console.error(`[sleep] stand-in ${rec.name}: ${e.message}`));
-    // The watch first: a stand-in nobody listens behind would swallow the wake DM (the next tick
-    // skips a name whose stand-in is up). If the presence then fails, the watch goes with it.
-    const nc = await bounded(watch(rec), PRESENCE_CALL_MS, `opening ${rec.name}'s watch`);
     try {
       await bounded(ep.start(), PRESENCE_CALL_MS, `raising ${rec.name}'s stand-in`);
     } catch (e) {
-      await unwatch(rec.name);
       void ep.stop().catch(() => {});
       throw e;
     }
     standIns.set(rec.name, { ep });
     markStandIn(space, rec.name, true);
-    // Mail that landed between the despawn and this stand-in (on the old seat's subject) is a wake too.
-    const pending = await serial(rec.name, () => readBacklog(nc, space, rec.name, filtersOf(rec), rec.cursorSeq));
-    if (toForward(pending, rec.forwarded).length) void finish(rec.name, `${pending.length} DM(s) queued before the stand-in came up`);
+    // Mail that landed between the despawn and this stand-in (on the old seat's subject) is a wake too: read below.
+    owe([rec.name]);
   };
 
   /**
@@ -388,39 +423,32 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     if (!target) throw new Error(`woken "${name}" has no valid principal (${newId})`);
     const rec = readWakingRecord(space, name);
     if (!rec) throw new Error(`"${name}" has no .waking record to forward from — it was slept again (or its records were removed) while it woke; its backlog stays on the sleep record, nothing was forwarded`);
-    // The watch may be gone (lowered); a forward then reads through a fresh one of its own.
-    const own = watches.get(name) ? undefined : await openWatch(space, server, name, filtersOf(rec), "host");
+    const all = await withReads([rec], (read) => read(rec));
+    const { send, skip } = planSleepForward(all, toForward(all, rec.forwarded));
+    if (skip.length) addForwarded(space, name, skip);
+    if (!send.length) return 0;
+    const pub = await openForward(space, server, forwardSubjects(space, target, send.map((m) => m.subject)));
     try {
-      const nc = own?.nc ?? watches.get(name)!.nc;
-      const all = await serial(name, () => readBacklog(nc, space, name, filtersOf(rec), rec.cursorSeq));
-      const { send, skip } = planSleepForward(all, toForward(all, rec.forwarded));
-      if (skip.length) addForwarded(space, name, skip);
-      if (!send.length) return 0;
-      const pub = await openForward(space, server, forwardSubjects(space, target, send.map((m) => m.subject)));
-      try {
-        const js = jetstream(pub);
-        let n = 0;
-        for (const { subject, seq, data, origId, parts } of send) {
-          const snd = dmSender(subject);
-          const handed = [seq];
-          if (snd) {
-            const ts = typeof data.ts === "number" ? data.ts : Date.now();
-            const msg = { ...data, id: sleepForwardId(origId, newId), to: newId, parts: [{ kind: "text", text: sleepNote(ts, Date.now()) }, ...parts] };
-            const ack = await js.publish(unicastSubject(space, target.owner, target.actor, snd.owner, snd.actor), JSON.stringify(msg), { msgID: msg.id });
-            handed.push(ack.seq);
-            n++;
-          }
-          // After EACH publish: a crash mid-forward never re-sends what went out, and a re-sleep keeps the record.
-          const held = addForwarded(space, name, handed);
-          if (held !== "waking")
-            throw new Error(`the wake of "${name}" was overtaken mid-forward — ${held === "asleep" ? "it was slept again; what was handed over is recorded on its sleep record, the rest stays owed there" : "its sleep records are gone"} (${n} DM(s) went to ${newId})`);
+      const js = jetstream(pub);
+      let n = 0;
+      for (const { subject, seq, data, origId, parts } of send) {
+        const snd = dmSender(subject);
+        const handed = [seq];
+        if (snd) {
+          const ts = typeof data.ts === "number" ? data.ts : Date.now();
+          const msg = { ...data, id: sleepForwardId(origId, newId), to: newId, parts: [{ kind: "text", text: sleepNote(ts, Date.now()) }, ...parts] };
+          const ack = await js.publish(unicastSubject(space, target.owner, target.actor, snd.owner, snd.actor), JSON.stringify(msg), { msgID: msg.id });
+          handed.push(ack.seq);
+          n++;
         }
-        return n;
-      } finally {
-        await pub.close().catch(() => {});
+        // After EACH publish: a crash mid-forward never re-sends what went out, and a re-sleep keeps the record.
+        const held = addForwarded(space, name, handed);
+        if (held !== "waking")
+          throw new Error(`the wake of "${name}" was overtaken mid-forward — ${held === "asleep" ? "it was slept again; what was handed over is recorded on its sleep record, the rest stays owed there" : "its sleep records are gone"} (${n} DM(s) went to ${newId})`);
       }
+      return n;
     } finally {
-      await own?.nc.close().catch(() => {});
+      await pub.close().catch(() => {});
     }
   };
 
@@ -429,7 +457,10 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     if (inflight.has(name)) return;
     const last = failedAt.get(name);
     const failures = (readWakingRecord(space, name) ?? readSleepRecord(space, name))?.wakeFailures ?? 0;
-    if (last && Date.now() - last < retryDelayMs(failures)) return; // backed off, not every tick
+    if (last && Date.now() - last < retryDelayMs(failures)) {
+      owe([name]); // backed off, not every tick — its backlog is read once the back-off is over, so this DM still wakes it
+      return;
+    }
     inflight.add(name);
     try {
       await bounded(attempt(name, why), WAKE_DEADLINE_MS, `wake of ${name}`);
@@ -438,6 +469,7 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       failedAt.set(name, Date.now());
       const msg = (e as Error).message;
       const { failures, backToSleep } = failWake(space, name, msg);
+      if (backToSleep) owe([name]); // its DM is still unforwarded: read again once the back-off is over
       if (backToSleep && yielded.delete(name)) {
         markYielded(space, name, false);
         await standIns.get(name)?.ep.setStatus("idle").catch(() => {});
@@ -499,7 +531,53 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       });
   };
 
+  let readRetryAt = 0;
+  let readFailures = 0;
+  let reading = false;
+  /** One read pass over the backlogs still owed ({@link owedReads}): a backlog with DMs to hand over is a wake. Each
+   *  agent's failure is its own and keeps it owed; a pass with failures backs off before the next. */
+  const readOwed = async (sleeping: SleepRecord[]) => {
+    if (reading || !owed.size || Date.now() < readRetryAt) return;
+    const batch = owedReads(sleeping, owed, inflight, failedAt, Date.now());
+    if (!batch.length) return;
+    reading = true;
+    let failed = 0;
+    let first: string | undefined;
+    try {
+      await withReads(batch, async (read) => {
+        for (const rec of batch) {
+          try {
+            const pending = toForward(await read(rec), rec.forwarded);
+            owed.delete(rec.name);
+            if (pending.length) void finish(rec.name, `${pending.length} DM(s) waiting in its backlog`);
+          } catch (e) {
+            failed++;
+            first ??= `${rec.name}: ${(e as Error).message}`;
+          }
+        }
+      });
+    } catch (e) {
+      failed = batch.length;
+      first ??= (e as Error).message;
+    } finally {
+      reading = false;
+    }
+    if (!failed) {
+      readFailures = 0;
+      readRetryAt = 0;
+      return;
+    }
+    readFailures++;
+    const wait = Math.min(READ_RETRY_MAX_MS, READ_RETRY_MS * 2 ** (readFailures - 1));
+    readRetryAt = Date.now() + wait;
+    console.error(`[sleep] ${failed}/${batch.length} owed backlog read(s) failed (${first}) — retried in ${Math.round(wait / 1000)}s`);
+  };
+
   let lastSweep = 0;
+  let reconcileAt = 0;
+  let reconcileFailures = 0;
+  /** Why the watch is down, while it is (said once when it goes, once when it is back). */
+  let watchDown: string | undefined;
   /** A failure said once per (name, message) — these loops run every second. */
   const said = new Set<string>();
   const sayOnce = (key: string, line: string) => {
@@ -545,43 +623,71 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       step(`lowering ${name}`);
       if (!held.has(name) && !inflight.has(name)) await lower(name);
     }
-    for (const rec of sleeping.records) {
-      if (standIns.has(rec.name) || inflight.has(rec.name) || raising.has(rec.name)) continue;
+    for (const name of [...owed.keys()]) if (!held.has(name)) owed.delete(name);
+    for (const name of [...raiseFailed.keys()]) if (!held.has(name)) raiseFailed.delete(name);
+    const raiseDue = (name: string) => {
+      const f = raiseFailed.get(name);
+      return !f || Date.now() - f.at >= Math.min(RAISE_RETRY_MAX_MS, RAISE_RETRY_MS * 2 ** (f.failures - 1));
+    };
+    const toRaise = sleeping.records.filter((rec) => !standIns.has(rec.name) && !inflight.has(rec.name) && !raising.has(rec.name) && raiseDue(rec.name) && mayStandIn(rec));
+    // ONE watch for every agent stood in for (asleep or waking) and every one about to be: its subscriptions — and,
+    // remote, its cred — follow this set. A stand-in is raised only once its DMs are heard.
+    const want = new Map<string, string[]>();
+    for (const rec of [...sleeping.records, ...waking.records]) if (standIns.has(rec.name) || raising.has(rec.name)) want.set(rec.name, filtersOf(rec));
+    for (const rec of toRaise) want.set(rec.name, filtersOf(rec));
+    step("syncing the sleep watch");
+    const synced = await bounded(watch.sync(want), PRESENCE_CALL_MS, "syncing the sleep watch").then(
+      () => true,
+      (e: Error) => {
+        if (watchDown === undefined) sleepLog(space, `the sleep watch is down — ${e.message.replace(/^paw: /, "")}; a stand-in is raised only once its DMs are heard`);
+        watchDown = e.message;
+        return false;
+      },
+    );
+    if (synced && watchDown !== undefined) {
+      sleepLog(space, "the sleep watch is back");
+      watchDown = undefined;
+    }
+    for (const rec of toRaise) {
+      if (!watch.watching(rec.name)) continue;
       step(`raising ${rec.name}`);
       raising.add(rec.name);
       try {
         await raise(rec);
+        raiseFailed.delete(rec.name);
       } catch (e) {
-        console.error(`[sleep] raise ${rec.name}: ${(e as Error).message}`);
+        const failures = (raiseFailed.get(rec.name)?.failures ?? 0) + 1;
+        raiseFailed.set(rec.name, { failures, at: Date.now() });
+        console.error(`[sleep] raise ${rec.name}: ${(e as Error).message} — retried in ${Math.round(Math.min(RAISE_RETRY_MAX_MS, RAISE_RETRY_MS * 2 ** (failures - 1)) / 1000)}s`);
       } finally {
         raising.delete(rec.name);
       }
     }
-    // A held watch whose cred nears expiry is renewed in place (remote spaces; open-mesh ones never expire).
-    for (const rec of [...sleeping.records, ...waking.records]) {
-      step(`renewing ${rec.name}'s watch`);
-      if (watches.has(rec.name)) await bounded(watch(rec), PRESENCE_CALL_MS, `renewing ${rec.name}'s watch`).catch((e) => console.error(`[sleep] renew watch ${rec.name}: ${(e as Error).message}`));
-    }
-    if (sleeping.records.length && Date.now() - lastSweep >= SWEEP_MS) {
+    step("reading owed backlogs");
+    await readOwed(sleeping.records);
+    if (sleeping.records.length && Date.now() - lastSweep >= SWEEP_MS && Date.now() >= reconcileAt) {
       lastSweep = Date.now();
       // A seat that came up for a sleeping name OUTSIDE the wake path (a late boot, `paw claude`,
       // `paw cotal spawn`): the stand-in beside it would make the name ambiguous forever. Treat it as woken.
+      // A manager that doesn't answer is asked again on a back-off — each ask re-opens its rail.
       step("reading the manager's ps");
-      const ctl = await bounded(sharedManagerControl(space, server), PRESENCE_CALL_MS, "opening the manager rail");
-      const ps = await bounded(ctl.ps(), PRESENCE_CALL_MS, "the manager's ps");
+      let ps: ManagerReply;
+      try {
+        const ctl = await bounded(sharedManagerControl(space, server), PRESENCE_CALL_MS, "opening the manager rail");
+        ps = await bounded(ctl.ps(), PRESENCE_CALL_MS, "the manager's ps");
+      } catch (e) {
+        ps = { ok: false, error: (e as Error).message };
+      }
       if (ps.ok) {
+        reconcileFailures = 0;
         for (const name of reconcileTargets(sleeping.records.map((r) => r.name), (ps.data as PsRow[]) ?? [], inflight)) {
           sleepLog(space, `${name} has a live seat while recorded asleep — treating it as woken`);
           void finish(name, "a seat came up outside the wake path");
         }
-      }
-      // A wake that failed leaves its triggering DM unforwarded; retry it without waiting for a new DM.
-      for (const rec of sleeping.records) {
-        const w = watches.get(rec.name);
-        if (inflight.has(rec.name) || !w) continue;
-        step(`reading ${rec.name}'s backlog`);
-        const pending = toForward(await serial(rec.name, () => readBacklog(w.nc, space, rec.name, filtersOf(rec), rec.cursorSeq)), rec.forwarded);
-        if (pending.length) void finish(rec.name, `${pending.length} DM(s) still waiting`);
+      } else {
+        reconcileFailures++;
+        reconcileAt = Date.now() + Math.min(RECONCILE_RETRY_MAX_MS, SWEEP_MS * 2 ** reconcileFailures);
+        if (reconcileFailures === 1) console.error(`[sleep] the manager's ps didn't answer (${ps.error ?? "no reply"}) — asked again on a back-off`);
       }
     }
   }, (line) => (/did not settle/.test(line) ? sleepLog(space, line) : console.error(`[sleep] ${line}`))); // a wedge goes to sleep.log
@@ -589,11 +695,11 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
   const wakeTimer = setInterval(() => void wakeTick(), TICK_MS);
   await tick();
   await wakeTick();
-  console.error(`[sleep] host up for space "${space}"${remote ? " (remote: narrow per-agent creds, hosted-here agents only)" : ""}`);
+  console.error(`[sleep] host up for space "${space}"${remote ? " (remote: one narrow watch cred, hosted-here agents only)" : ""}`);
   return async () => {
     clearInterval(timer);
     clearInterval(wakeTimer);
     for (const name of [...standIns.keys()]) await lower(name);
-    for (const name of [...watches.keys()]) await unwatch(name);
+    await watch.close();
   };
 }
