@@ -7,7 +7,7 @@
  *    stand-in's and despawned seat's DM subjects, nothing else. Remote: one cred naming exactly those subjects
  *    (a connection per {@link WATCH_MAX_SLEEPERS} sleepers, so the cred stays far below the broker's control
  *    line). Never one connection per sleeper: 32 of them, each re-reading its backlog every 15s, were the
- *    team2027 broker's load on 2026-12-07 (~30 JetStream API requests/s, ~10% of them errors);
+ *    team2027 broker's load on 2026-12-08 (~30 JetStream API requests/s, ~10% of them errors);
  *  - a READ of backlogs, only when one may be owed: the agents' subjects through named, filter-pinned
  *    consumers ({@link readFiltered}) — remote: one one-shot cred for a batch of agents ({@link openReads});
  *    the CLI's own reads use {@link openWatch};
@@ -126,7 +126,7 @@ export interface SleepWatchOptions {
  *
  * A DM that arrives while a connection is down is NOT replayed by a core subscription: on every reconnect,
  * and when a connection that closed under it is re-dialled, {@link SleepWatchOptions.onGap} names the agents
- * it carried and the host reads their backlogs from the stream. Until 2026-12-07 a closed watch stayed in the
+ * it carried and the host reads their backlogs from the stream. Until 2026-12-08 a closed watch stayed in the
  * host's map: its agent could not be woken by a DM until the mailbox restarted.
  */
 export class SleepWatch {
@@ -402,7 +402,7 @@ async function createReadConsumer(jsm: JetStreamManager, stream: string, config:
  * It was seven per filter, one of them an error every time: `jetstreamManager`'s own `$JS.API.INFO`, a delete of
  * a consumer that wasn't there, the create, three INFOs (the consumer handle, the count, the loop's check) and
  * the delete — the sleep host's every-15s read of every sleeper, ~0.8 JetStream API requests/s per sleeper on the
- * team2027 broker (2026-12-07).
+ * team2027 broker (2026-12-08).
  */
 export async function readFiltered(
   nc: NatsConnection,

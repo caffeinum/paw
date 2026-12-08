@@ -701,7 +701,7 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   ok("H7 the connector patch wires the probe into Stop", patch.includes("PAW_BACKGROUND_PROBE") && patch.includes("await idleOrBackground(agent,ev.transcript_path);"));
 }
 
-// ── W/O. 2026-12-07 team2027: 32 sleepers were 32 `paw:mailbox` connections, each re-reading its backlog every 15s
+// ── W/O. 2026-12-08 team2027: 32 sleepers were 32 `paw:mailbox` connections, each re-reading its backlog every 15s
 // (~30 JetStream API requests/s, ~10% errors), and a watch whose connection closed stayed — its sleeper unwakeable.
 // Now ONE watch (src/sleep-dial.ts SleepWatch) and backlog reads only when owed (src/sleep-host.ts owedReads). ──────────
 {

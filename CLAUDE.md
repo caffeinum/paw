@@ -314,8 +314,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   their store's transcript, running = anything under the `kit run` seat but its persistent bash, armed kit
   schedules block, and a sleep is refused unless the wake can `--resume` the pin. The host holds ONE watch connection for
   every sleeper (`SleepWatch`, src/sleep-dial.ts; remote: one subscribe-only cred naming exactly their subjects, ≤64
-  sleepers a connection, re-dialled make-before-break) and never polls a backlog: it is read only when OWED (stand-in
-  up, a watch gap, a failed wake), `readFiltered` = 2 API calls. 30 sleepers: 31 → 2 mailbox connections, 32.7 → 0.7
+  sleepers a connection, re-dialled make-before-break; replacing a connection that was down is a gap too) and never polls
+  a backlog: it is read only when OWED (stand-in up, a watch gap, a failed wake; `OwedReads`: an owe mid-read survives
+  the read, back-off per sleeper), `readFiltered` = 2 API calls. 30 sleepers: 31 → 2 mailbox connections, 32.7 → 0.7
   JS API req/s (team2027 2026-12-08; `scripts/e2e-mailbox-load.ts`, check:sleep-watch). → [sleep.md](docs/notes/sleep.md),
   [sleep.md#one-watch-for-every-sleeper-a-backlog-read-only-when-owed-2026-12-08](docs/notes/sleep.md#one-watch-for-every-sleeper-a-backlog-read-only-when-owed-2026-12-08)
 
@@ -501,7 +502,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - The dialog view (`/api/dialog`, polled every ~4s by the company page) reads the space's DMs and its #channel through
   `PacedWindow`s (src/feed.ts: an incremental `DmWindow`, refreshed ≤ every 10s however many tabs poll); the roster tick's
   INBOX-lag reads hold ONE connection (`LagLink`, src/status.ts). Was ~50 msgs/s on one "you" connection + a lag dial
-  every 10s (team2027 2026-12-08); e2e B: 46.5 → 2.4 msgs/s. → [web.md#idle-cost-2026-10-19](docs/notes/web.md#idle-cost-2026-10-19)
+  every 10s (team2027 2026-12-08); e2e B: 46.5 → 2.4 msgs/s. `paw restart` does NOT ship it: paw web is its own launchd job
+  (kickstart it on the new release). → [web.md#idle-cost-2026-10-19](docs/notes/web.md#idle-cost-2026-10-19)
 - `paw web` re-execs itself under node when the CLI is bun. → [web.md#node-re-exec](docs/notes/web.md#node-re-exec)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)

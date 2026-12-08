@@ -1,6 +1,6 @@
 /**
  * check:sleep-watch — the sleep host's broker calls, counted by a PRIVATE nats-server's own monitor (/jsz), and its one
- * watch across a real reconnect and a real close. The team2027 broker on 2026-12-07: every sleeper's backlog re-read
+ * watch across a real reconnect and a real close. The team2027 broker on 2026-12-08: every sleeper's backlog re-read
  * every 15s at 7 JetStream API calls per filter, one of them an error every time (~30 req/s, ~10% errors, 32 sleepers).
  *
  *   R1 a backlog read is 2 API calls (create, delete) and no error, empty or not (a pull per 200 messages is no API call)

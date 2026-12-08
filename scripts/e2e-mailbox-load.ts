@@ -23,6 +23,10 @@
  *      wake is still triggered after the link returns, every stand-in comes back once, the mailbox stays bounded, and
  *      the "you" connections are as many as before — never two for one process.
  *
+ * NOT tested here: the re-delivery itself. There is no `claude` on PATH, so a wake reaches the manager and fails; "backlog
+ * re-published once, no lost or duplicate DMs" is check:sleep's (planSleepForward, the forwarded-seq record, msgID dedup)
+ * and the chaos suite's B-oracles. This run guards the TRIGGER and the broker's bill.
+ *
  *   COTAL_BIN=<cotal-ai@<repo's cotal>>/dist/cotal.js node scripts/e2e-mailbox-load.ts
  *
  * E2E_SLEEPERS (30), E2E_CHATS (3), E2E_WINDOW_S (60), E2E_DMS (3000), E2E_POSTS (600), E2E_KEEPER_TICKS (3),
@@ -214,8 +218,19 @@ const MAX_JS_ERRORS_PER_S = 0.05;
 const MAX_CLOSED_PER_MIN_AT_REST = 2;
 const MAX_DIALOG_MSGS_PER_S = 5;
 /** One control handle for the tick (cotal's `mintControlInstrument` dials an issuer of its own beside the rail), the
- *  sleep sweep's DM-stream cursor read and its status roster read. Main: 9 (three handles, a raw TLS probe). */
-const MAX_KEEPER_CONNS_PER_TICK = 4;
+ *  sleep sweep's DM-stream cursor read and its status roster read: 4, measured here, where no agent of the space is live.
+ *  A space with live opted-in agents adds the sweep's INBOX-lag read (one connection for the batch) — not exercised here
+ *  (no claude), so the bound carries it: 5. Main: 9 (three handles, a raw TLS probe), measured with a `--keeper` mode
+ *  adapted to main's inline duties (main has no keeperHangwatch/keeperOthers). */
+const MAX_KEEPER_CONNS_PER_TICK = 5;
+/** D1: from the link's return to the wake trigger — a LIVENESS bound, not an improvement claim. Most of it is the broker
+ *  guard's full-jitter redial (CAP_MS 60s, src/broker-guard.ts), so it spreads wide: main 50s once; this branch 4s, 17s,
+ *  23s and 48s over four runs (12s cut). Bounded by that cap + one owed read's 15s back-off + 15s of slack: a wake that
+ *  still hasn't fired by then is not the jitter. */
+const MAX_WAKE_AFTER_LINK_S = 90;
+/** B: while the dialog is polled, new traffic keeps arriving (the live fleet never stops), this many DMs + posts every
+ *  third poll — the incremental window must read only what is new. */
+const B_TRICKLE = { dms: 20, posts: 5 };
 
 const COTAL = process.env.COTAL_BIN ?? "";
 if (!COTAL || !existsSync(COTAL)) throw new Error("e2e:mailbox-load needs COTAL_BIN=<cotal-ai package>/dist/cotal.js (see the header)");
@@ -484,7 +499,8 @@ try {
   const b0 = await connz();
   const jb0 = await jsApi();
   const tb0 = Date.now();
-  while (Date.now() - tb0 < WINDOW_S * 1000) {
+  for (let poll = 0; Date.now() - tb0 < WINDOW_S * 1000; poll++) {
+    if (poll % 3 === 2) must("the trickle during B", self("--flood", R, String(B_TRICKLE.dms), String(B_TRICKLE.posts)));
     await dialog();
     await pause(4000);
   }
@@ -498,7 +514,7 @@ try {
   const dialogMsgs = (ob1.in_msgs - (ob0?.in_msgs ?? 0)) / bsecs;
   const dialogKb = (ob1.out_bytes - (ob0?.out_bytes ?? 0)) / 1024 / bsecs;
   const apiB = (jb1.total - jb0.total) / bsecs;
-  say(`\nB. the dialog view (GET /api/dialog every 4s) over a ${DMS}-DM + ${POSTS}-post backlog, ${bsecs.toFixed(0)}s:`);
+  say(`\nB. the dialog view (GET /api/dialog every 4s) over a ${DMS}-DM + ${POSTS}-post backlog, ${B_TRICKLE.dms} DMs + ${B_TRICKLE.posts} posts more every 3rd poll, ${bsecs.toFixed(0)}s:`);
   say(`  the web observer ("you"): ${dialogMsgs.toFixed(1)} msgs/s sent, ${dialogKb.toFixed(1)} KB/s delivered to it; JetStream API ${apiB.toFixed(2)} req/s overall`);
   ok(`B1 the dialog view costs ≤ ${MAX_DIALOG_MSGS_PER_S} msgs/s on the "you" observer (no whole-backlog re-read per poll)`, dialogMsgs <= MAX_DIALOG_MSGS_PER_S, `${dialogMsgs.toFixed(1)} msgs/s`);
 
@@ -538,7 +554,7 @@ try {
   const waking = join(env.PAW_HOME!, "spaces", R, "sleep", "sleeper7.waking");
   const woke = await until(() => existsSync(waking) || /(wake of|NOT waking|woke) sleeper7\b/.test(sleepLog().slice(logAt)), 120_000, 500);
   const wokeAfter = (Date.now() - tUp) / 1000;
-  ok("D1 a DM that landed while the link was down still triggers its sleeper's wake once the link is back", woke, woke ? `after ${wokeAfter.toFixed(0)}s` : sleepLog().slice(logAt).trim().split("\n").slice(-3).join(" | "));
+  ok(`D1 a DM that landed while the link was down still triggers its sleeper's wake once the link is back, within ${MAX_WAKE_AFTER_LINK_S}s`, woke && wokeAfter <= MAX_WAKE_AFTER_LINK_S, woke ? `after ${wokeAfter.toFixed(0)}s` : sleepLog().slice(logAt).trim().split("\n").slice(-3).join(" | "));
   const expectStandIns = N; // sleeper7's wake fails (no claude here) and goes back to waiting: its stand-in stays up
   const back = await until(async () => count(await connz(), isStandIn) >= expectStandIns && count(await connz(), (n) => n === HUMAN) >= humans0, 180_000, 2000);
   let worstHumans = 0;

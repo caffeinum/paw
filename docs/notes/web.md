@@ -405,5 +405,14 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   reconnects/min the team2027 broker saw with its live count flat. Now one held connection, dialled again only when it
   closed or its cred is within `RENEW_BEFORE_SEC` of expiry. The mailbox's office bridge holds one the same way.
   check:status "LagLink".
+- **Rolling these out (2026-12-08).** `paw web` is its own launchd KeepAlive daemon, NOT one `paw restart` moves: the
+  smart restart (no manager-fingerprint change here) bounces only the mailbox. The dialog fix lands when the web daemon
+  restarts on the new release: `launchctl kickstart -k gui/$(id -u)/dev.cotal.paw-web` (`WEB_LABEL`) — check
+  the new pid/lstart after (a kickstart once silently didn't take, tasks.md). Not `paw launchd install` for this: it
+  re-runs the fleet job too (`paw start --boot`). Unconfirmed: that trace (2)'s ~53 msgs/s connection (cid 28544, one of 11 `cotal:aleks-mac-mini`)
+  is this daemon — the e2e reproduced the dialog view's ~47 msgs/s, not the 11 connections or a leak on reconnect. After
+  the roll-out, read /connz again: a hot `cotal:<machine>` connection left over is another process. A machine still on
+  the old release (the macbook) keeps its keeper's raw TLS probe and ~9 connections a tick, so the Fly proxy's TLS
+  handshake EOFs should halve, not stop.
 - Not done: `collectStatus` still runs `gitInfoMany` for every folder on each web tick (git subprocesses,
   not counted in the web process's own CPU).

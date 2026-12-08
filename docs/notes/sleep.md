@@ -175,24 +175,35 @@ Now (`SleepWatch` in src/sleep-dial.ts, src/sleep-host.ts):
   `WATCH_MAX_SLEEPERS` (64: a ~16 KB cred, far below the broker's 64 KiB control line). A sleeper the cred doesn't
   name re-dials it with the union, make-before-break: the new connection subscribes and flushes before the old one
   closes. Cred renewal works the same way, `RENEW_BEFORE_SEC` before expiry. A failed dial backs off 2s → 60s.
-  A stand-in is raised only once its DMs are heard (`watching`). When the watch goes down, sleep.log says so once,
-  and once more when it is back.
+  A stand-in is raised only once its DMs are heard (`watching`: subscribed, on a connection that is neither closed nor
+  between a `disconnect` and its `reconnect`). When the watch is not whole, sleep.log says so once, and once more when it
+  is whole again. A record whose filter is not a subject (`validSubject`) is refused by name and left out — never put
+  in a cred every other sleeper shares, where it would fail the union's dial for all of them.
 - **No backlog poll.** A backlog is read only when one may be OWED:
   - a stand-in just came up (mail between the despawn and it);
-  - a watch GAP: nats.js reconnected (a core subscription replays nothing), or a closed connection was re-dialled;
+  - a watch GAP: nats.js reconnected (a core subscription replays nothing), a client-side slow consumer dropped
+    messages, a closed connection was re-dialled, or a re-dial REPLACED a connection that was down — one that said
+    `disconnect` without a `reconnect` since, or can't answer a PING (`WATCH_LIVE_PROBE_MS`, 5s) once the new one is
+    subscribed. That last one matters on a remote space: a new sleeper or the 23h renewal re-dials, the re-dial can win
+    the race with nats.js's own reconnect, and the old connection is then closed and never says `reconnect`;
   - a wake failed back to sleep (its DM is unforwarded);
   - a DM came during a failed wake's back-off.
 
-  At most `OWED_READS_PER_PASS` (16) are read per pass, the longest-owed first, on ONE connection (remote: a one-shot
-  cred naming exactly their pinned consumers, `openReads`), with the stream's last seq read once per pass. A failed
-  pass backs off 15s → 5 min and each agent stays owed. A wake reads its backlog the same way, then forwards on its
-  one-shot forward cred.
+  At most `OWED_READS_PER_PASS` (16) are read per pass, the longest-owed first, on ONE connection (open mesh: the
+  watch's own while it is connected; remote: a one-shot cred naming exactly their pinned consumers, `openReads`), with
+  the stream's last seq read once per pass. The ledger is `OwedReads`: every owe is a new generation and a read clears a
+  sleeper only if nobody owed it again while the read was in flight (a gap said mid-read is not wiped by that read); a
+  failed read backs THAT sleeper off, 15s → 5 min, and it stays owed — one sleeper whose read always fails never holds
+  back another's. A wake reads its backlog on a one-shot connection of its own (as on main: the woken agent is off the
+  watch by then, and the watch's connection closes once nobody sleeps), then forwards on its one-shot forward cred.
 - **`readFiltered` costs 2 API calls**: the create, whose reply carries the pending count, and the delete. Between them
   is one pull per 200 messages, and a pull is not an API call. A crashed read's leftover consumer (refused as taken,
   10148/10013, or the same start come back partly delivered) is deleted and created afresh. `dmLastSeqOn` skips the
   INFO probe.
 - **The 15s ps reconcile backs off** on a manager that doesn't answer, 30s → 5 min. Each ask re-opened an issuer +
-  rail pair.
+  rail pair. Every failed ask is said (with its count and the next ask) and so is the first answer after them; the
+  shared handle is dropped on a failure so the next ask resolves afresh (a handle a re-registered manager no longer
+  serves is not always marked stale).
 
 Measured with `scripts/e2e-mailbox-load.ts` (30 sleepers, private authed cotal 0.192 broker, monitor `-m`), main → this
 change:
@@ -202,11 +213,43 @@ change:
 | `paw:mailbox` connections | 31 | 2 |
 | JetStream API at rest | 32.7 req/s | 0.7 req/s |
 | JetStream API errors | 4.02/s | 0.02/s |
-| DM sent during a 12s cut of this machine's link | wakes after 50s | wakes after 17–23s (the gap read) |
+| DM sent during a 12s cut of this machine's link | woke after 50s (one run) | woke after 4–48s (four runs) |
 
-The 2 connections are the watch and the mailbox's ps rail. What stays is one stand-in presence per sleeper (cotal gives
+The wake row is reported, not an improvement: both columns are dominated by the broker guard's full-jitter redial after
+the link returns (up to 60s), so the e2e bounds it only for liveness (D1 ≤ 90s). The 2 connections are the watch and the
+mailbox's ps rail. What stays is one stand-in presence per sleeper (cotal gives
 every endpoint its own connection, ~0.5 msgs/s of presence each). Tests: check:sleep W1–W12 (fake connections: one dial
 for 30, no re-dial on the same set, make-before-break re-dial with no gap, reconnect and close gaps, dial back-off,
-renewal, sharding 25@10 → 20/20/10 subjects) and O1–O3 (`owedReads`). check:sleep-watch on a real nats-server: R1–R3
+renewal, sharding 25@10 → 20/20/10 subjects) and O1–O3 (`OwedReads`). check:sleep-watch on a real nats-server: R1–R3
 count API calls by /jsz and fail on main (7 calls + 1 error for an empty read, 10 for 450 messages, 6 for countOnly);
 S1–S3 cover a real reconnect and a real close.
+
+The main column of the C row (keeper connections a tick, testing.md) came from the e2e's `--keeper` mode adapted to
+main's inline duties — main has no `keeperHangwatch`/`keeperOthers` to import. The e2e has no `claude`: a wake fails at
+the manager, so it guards the wake TRIGGER and the broker's bill, never the re-delivery (check:sleep's forward checks
+and the chaos B-oracles do).
+
+### Review fixes (same day, before merge)
+
+Two reviews of the branch found the shared state could lose a wake. Fixed, each with a check that fails on the reviewed
+head:
+
+- a gap said while that sleeper's read was in flight was wiped by the read (`owe` skipped an owed name, the read then
+  deleted it) — generations, check:sleep O4;
+- one sleeper whose read always failed doubled a GLOBAL back-off every pass, holding every other owed read up to 5 min —
+  per-sleeper back-off, O5;
+- a re-dial that replaced a connection which was down never said the gap (above) — W13/W14, check:sleep-watch S4 on a
+  real broker restart;
+- open mesh: a wake's forward read rode the watch's connection, which the tick closes once the last sleeper is woken,
+  and `conn()` lent a reconnecting connection — the forward dials its own again, `conn()` only while connected, W17;
+- a failed flush of the replacing connection left `subs` pointing at dead subscriptions (the live ones untracked: a
+  stray second wake later) — subscriptions are taken only after the flush, W15;
+- one record's bad subject failed the shared dial for every sleeper — refused by name, W16;
+- a reconcile ps failure was said once and its recovery never — O6;
+- (src/global.ts) the hang-watch probe rode a full-surface shared handle — the tick's handle resolves only
+  `ps`/`inspect`/`despawn`, check:hangwatch.
+
+Not changed: a remote watch's cred only GROWS between re-dials (a woken sleeper's subjects stay named until the next
+re-dial, ≤24h). Shrinking it would be a re-dial per wake. The process holding it is the mailbox, which holds the space's
+signer and mints any cred it likes, so a narrower cred there contains a bug, not an attacker; the subscription itself is
+gone at once (UNSUB), so nothing of a live agent's DMs reaches it.

@@ -127,8 +127,11 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   polled every 4s over a 3000-DM + 600-post backlog. A at rest (mailbox connections, JS API req/s and errors, closes a
   minute), B the dialog view (the web observer's msgs/s), C the keeper's other-space duties (connections a tick), D this
   machine's link cut for 12s through a TCP proxy while a DM to a sleeper lands (its wake still triggered, every stand-in
-  back once, never two "you"s for one process). Main: 6 of 12 fail (31 mailbox connections at rest and after the cut,
-  32.7 JS API req/s with 4.0 errors/s, 46.5 dialog msgs/s, 9 connections a keeper tick). `E2E_REPORT=<file>` keeps
+  back once, never two "you"s for one process; the wake within 90s of the link's return — liveness only: the guard's jittered redial spreads it 4–48s). B adds 20 DMs + 5 posts every
+  3rd poll, so the incremental window reads new traffic. No `claude`: the re-delivery itself is not tested here
+  (check:sleep's forward checks are). Main: 6 of 12 fail (31 mailbox connections at rest and after the cut,
+  32.7 JS API req/s with 4.0 errors/s, 46.5 dialog msgs/s, 9 connections a keeper tick — C on main ran a `--keeper`
+  mode adapted to main's inline duties). `E2E_REPORT=<file>` keeps
   the numbers for a before/after. Isolated: own brokers, PAW_HOME/COTAL_HOME/HOME, a decoy PAW_SPACE, PAW_SERVER a
   private plain nats-server, never 127.0.0.1:4222. → [sleep.md](sleep.md#one-watch-for-every-sleeper-a-backlog-read-only-when-owed-2026-12-08)
   `scripts/check-sleep-watch.ts` (`pnpm check:sleep-watch`) — the sleep host's broker calls counted by a private

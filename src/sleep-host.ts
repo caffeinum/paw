@@ -23,7 +23,7 @@
  * read only when something may be owed: a stand-in came up (mail that landed before it), the watch had a
  * gap (a core subscription replays nothing), a wake failed back to sleep (its DM is unforwarded), a DM
  * came during a failed wake's back-off — at most OWED_READS_PER_PASS agents per read, on one connection.
- * Until 2026-12-07 every sleeper had its own watch connection and every 15s sweep re-read every sleeper's
+ * Until 2026-12-08 every sleeper had its own watch connection and every 15s sweep re-read every sleeper's
  * backlog: on team2027, 32 sleepers were 32 connections and ~30 JetStream API requests/s (~10% errors),
  * and a watch whose connection had closed stayed put — that sleeper unwakeable, its read failing every
  * sweep and aborting the reads of every sleeper after it.

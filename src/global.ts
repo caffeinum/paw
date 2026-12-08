@@ -72,7 +72,7 @@ export const TICK_COMMANDS = ["ps", "inspect", "despawn"] as const;
 /** The tick's control handle for `space`: ONE per space for the whole tick (src/control.ts sharedManagerControl; a stale
  *  one is replaced). The hang watch's probe, the sleep sweep and the live record all ask the same manager — each with a
  *  handle of its own was an issuer + rail pair apiece, 6 of the ~10 connections a tick cost the team2027 broker per
- *  keeper, every minute (2026-12-07). */
+ *  keeper, every minute (2026-12-08). */
 export const tickControl = (space: string, server = pawServer(space)) => sharedManagerControl(space, server, TICK_COMMANDS);
 
 /** The hang watch as the tick runs it (src/hangwatch.ts): every manager of this home probed on the tick's handle.
