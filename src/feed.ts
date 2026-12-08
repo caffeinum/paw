@@ -178,7 +178,7 @@ export function conversationEntries(rows: DmRow[], me: string, space: string, op
 const DM_WINDOW_FIRST_PAGE = 64;
 
 /**
- * The newest {@link FETCH_CAP} rows of the DM stream, kept current by reading only what is NEW.
+ * The newest {@link FETCH_CAP} rows of a history read (the DM stream; a channel), kept current by reading only what is NEW.
  *
  * A full `dmHistory(FETCH_CAP)` moved the whole backlog (~7.5k messages, RSS swinging 82–258MB) every
  * 30s to find the one or two that arrived. cotal returns the NEWEST `limit` rows, oldest-first, as one
@@ -187,24 +187,25 @@ const DM_WINDOW_FIRST_PAGE = 64;
  * widen (×4) until it overlaps. Two answers are taken whole: a page SHORTER than asked is the stream's
  * entire content (cotal widens to the subject's first match before returning short), and reaching
  * FETCH_CAP is exactly the old full read. The first refresh is always that full read. A row without an
- * id cannot be placed and throws — never guessed into position.
+ * id cannot be placed and throws — never guessed into position. `map` keeps what the reader needs of
+ * each row (the conversation's {@link dmRow}; the raw message for the dialog view).
  */
-export class DmWindow {
-  private rows: DmRow[] = [];
+export class DmWindow<R extends { id: string } = DmRow> {
+  private rows: R[] = [];
   private ids = new Set<string>();
   private loaded = false;
   private readonly read: (limit: number) => Promise<CotalMessage[]>;
-  private readonly me: string;
+  private readonly map: (m: CotalMessage) => R;
   private readonly cap: number;
   private readonly firstPage: number;
-  constructor(read: (limit: number) => Promise<CotalMessage[]>, me: string, cap = FETCH_CAP, firstPage = DM_WINDOW_FIRST_PAGE) {
+  constructor(read: (limit: number) => Promise<CotalMessage[]>, map: (m: CotalMessage) => R, cap = FETCH_CAP, firstPage = DM_WINDOW_FIRST_PAGE) {
     this.read = read;
-    this.me = me;
+    this.map = map;
     this.cap = cap;
     this.firstPage = firstPage;
   }
 
-  all(): DmRow[] {
+  all(): R[] {
     return this.rows;
   }
 
@@ -227,18 +228,56 @@ export class DmWindow {
     return this.replace(await this.page(this.cap));
   }
 
-  private async page(limit: number): Promise<DmRow[]> {
+  private async page(limit: number): Promise<R[]> {
     return (await this.read(limit)).map((m) => {
-      if (typeof m.id !== "string" || !m.id) throw new Error(`paw: a DM history row from ${m.from?.name ?? "?"} at ${m.ts} has no id — cannot place it in the conversation`);
-      return dmRow(m, this.me);
+      if (typeof m.id !== "string" || !m.id) throw new Error(`paw: a history row from ${m.from?.name ?? "?"} at ${m.ts} has no id — cannot place it in the window`);
+      return this.map(m);
     });
   }
 
-  private replace(rows: DmRow[]): number {
+  private replace(rows: R[]): number {
     this.rows = rows;
     this.ids = new Set(rows.map((m) => m.id));
     this.loaded = true;
     return rows.length;
+  }
+}
+
+/**
+ * A {@link DmWindow} brought up to date at most once per `freshMs`, one refresh at a time, however many readers ask
+ * and however often: what a polled view reads through, so its broker cost is the window's, not the poll's. A failed
+ * refresh is the answer until the next one may run — loud, never the last good rows passed off as current.
+ */
+export class PacedWindow<R extends { id: string }> {
+  private readonly win: DmWindow<R>;
+  private readonly freshMs: number;
+  private readonly now: () => number;
+  private at = -Infinity;
+  private failed?: Error;
+  private inflight?: Promise<void>;
+  constructor(win: DmWindow<R>, freshMs: number, now: () => number = Date.now) {
+    this.win = win;
+    this.freshMs = freshMs;
+    this.now = now;
+  }
+
+  async rows(): Promise<R[]> {
+    if (this.now() - this.at >= this.freshMs) {
+      this.inflight ??= this.win.refresh().then(
+        () => {
+          this.failed = undefined;
+        },
+        (e: Error) => {
+          this.failed = e;
+        },
+      ).finally(() => {
+        this.at = this.now();
+        this.inflight = undefined;
+      });
+      await this.inflight;
+    }
+    if (this.failed) throw this.failed;
+    return this.win.all();
   }
 }
 

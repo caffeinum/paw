@@ -83,7 +83,7 @@ function webCursor(space: string): number {
 }
 import { sendAsYou } from "./dm.ts";
 import { forwardedFrom, isForwardOf, withoutForwardNote } from "./forward-mark.ts";
-import { DmWindow, FETCH_CAP, conversationEntries, messageText, observerEndpoint, pausableLoop, type Entry, type PausableLoop } from "./feed.ts";
+import { DmWindow, FETCH_CAP, PacedWindow, conversationEntries, dmRow, messageText, observerEndpoint, pausableLoop, type Entry, type PausableLoop } from "./feed.ts";
 import { ensure, resolveSpace, reexecUnderNode } from "./lifecycle.ts";
 import { agentTranscriptFile, blocksForAgent, chooseTranscriptId } from "./log.ts";
 import { meshAgentSession } from "./named.ts";
@@ -127,6 +127,19 @@ const STATUS_MS = 10_000;
 const RECONCILE_MS = 30_000;
 /** The longest a roster refresh waits after repeated failures (a manager that is down). */
 const RECONNECT_MAX_MS = 5 * 60_000;
+/**
+ * How fresh the dialog view's backlogs are kept: the whole space's DM stream and the agent's #channel, each read
+ * INCREMENTALLY (src/feed.ts DmWindow) and at most this often, however many tabs poll it (the company page polls
+ * every ~4s). Live rows come off the tap meanwhile. Both were whole-backlog re-reads — the DMs every 10s, the channel
+ * on EVERY poll: ~50 msgs/s on this one "you" connection while a dialog tab stayed open on team2027 (2026-12-08).
+ */
+export const DIALOG_FRESH_MS = 10_000;
+/** Channel backlogs the dialog view keeps (one per company page in use); the least recently read goes first. */
+const DIALOG_CHANNELS = 4;
+/** A channel whose member scan failed is scanned again after this, doubling to {@link SCAN_RETRY_MAX_MS} — not
+ *  re-read whole on every 10s roster tick. */
+const SCAN_RETRY_MS = STATUS_MS;
+const SCAN_RETRY_MAX_MS = 10 * 60_000;
 
 /**
  * Exponential backoff for the roster refresh: `base` after the first failure, doubling to `max`, back
@@ -363,7 +376,7 @@ export class Conversation {
   /** Bring the conversation up to date with the stream and drop the live entries it now covers. */
   async reconcile(): Promise<void> {
     const me = this.ep.card.id;
-    this.window ??= new DmWindow((limit) => this.ep.dmHistory({ limit }), me);
+    this.window ??= new DmWindow((limit) => this.ep.dmHistory({ limit }), (m) => dmRow(m, me));
     await this.window.refresh();
     const fresh = conversationEntries(this.window.all(), me, this.ep.space, { withSent: true });
     const covered = new Set(fresh.map(keyOf));
@@ -635,7 +648,7 @@ export interface ChannelPayload {
  * silent data loss.
  */
 export async function channelMessages(
-  ep: CotalEndpoint,
+  read: (limit: number) => Promise<CotalMessage[]>,
   channels: Channels,
   channel: string,
   limit: number,
@@ -644,7 +657,8 @@ export async function channelMessages(
   let backfill: ChannelEntry[] = [];
   let historyError: string | undefined;
   try {
-    const raw = await ep.channelHistory(channel, { limit: FETCH_CAP });
+    // The newest `limit` of the backfill are all the merge can keep: what the tail adds is newer still.
+    const raw = await read(limit);
     backfill = raw
       .filter((m) => Array.isArray(m.parts) && m.from)
       .map((m): ChannelEntry => ({ from: m.from.name, text: messageText(m), ts: m.ts, channel }));
@@ -1699,13 +1713,18 @@ async function web(argv: string[]): Promise<void> {
   const convo = new Conversation(ep);
   const channels = new Channels();
   const dialogTail = new DialogTail();
-  /** dmHistory is the whole space's DM backlog — cached briefly, since a dialog view polls it. */
-  let dmCache: { at: number; msgs: RawMessage[] } | undefined;
-  const dmHistoryCached = async (): Promise<RawMessage[]> => {
-    if (dmCache && Date.now() - dmCache.at < 10_000) return dmCache.msgs;
-    const msgs = (await ep.dmHistory({ limit: FETCH_CAP })) as unknown as RawMessage[];
-    dmCache = { at: Date.now(), msgs };
-    return msgs;
+  /** The dialog view's backlogs (see {@link DIALOG_FRESH_MS}): the whole space's DMs, and the #channels it reads. */
+  type Stored = CotalMessage & { id: string };
+  const stored = (m: CotalMessage): Stored => m as Stored;
+  const dialogDmWindow = new PacedWindow(new DmWindow((limit) => ep.dmHistory({ limit }), stored), DIALOG_FRESH_MS);
+  const dialogChannels = new Map<string, PacedWindow<Stored>>();
+  const dialogChannelRows = (channel: string): Promise<Stored[]> => {
+    let w = dialogChannels.get(channel);
+    if (w) dialogChannels.delete(channel); // re-inserted below: the map's order is the least recently read first
+    else w = new PacedWindow(new DmWindow((limit) => ep.channelHistory(channel, { limit }), stored), DIALOG_FRESH_MS);
+    dialogChannels.set(channel, w);
+    while (dialogChannels.size > DIALOG_CHANNELS) dialogChannels.delete(dialogChannels.keys().next().value!);
+    return w.rows();
   };
   const village = new Village(ep.card.id);
   /** Whether this mesh is AUTHED. Read once at startup because it decides how to interpret an empty
@@ -1724,6 +1743,8 @@ async function web(argv: string[]): Promise<void> {
    *  order — the payload is a bare `string[]`, so the client cannot re-derive one. */
   let channelNames: string[] = [];
   const authorsScanned = new Set<string>();
+  /** A channel whose scan failed, and when it may be scanned again. */
+  const scanFailed = new Map<string, { failures: number; retryAt: number }>();
   const reconnect = new Backoff(STATUS_MS, RECONNECT_MAX_MS);
   /** Why the rows are stale, while they are — served with them until a refresh succeeds. */
   let staleNote: string | undefined;
@@ -1764,12 +1785,20 @@ async function web(argv: string[]): Promise<void> {
       // render as "nobody is in this channel", which is a claim, not an absence of data.
       for (const name of channelNames) {
         if (authorsScanned.has(name)) continue;
+        const failed = scanFailed.get(name);
+        if (failed && Date.now() < failed.retryAt) {
+          errors = [...errors, `paw: couldn't scan #${name} for members — next try in ${Math.ceil((failed.retryAt - Date.now()) / 1000)}s`];
+          continue;
+        }
         try {
-          const raw = await ep.channelHistory(name, { limit: FETCH_CAP });
-          channels.noteAuthors(name, raw.filter((m) => m && m.from).map((m) => m.from.name));
-          channels.noteStamps(name, raw.filter((m) => m && m.from).map((m) => m.ts));
+          const rows = await ep.channelHistory(name, { limit: FETCH_CAP });
+          channels.noteAuthors(name, rows.filter((m) => m && m.from).map((m) => m.from.name));
+          channels.noteStamps(name, rows.filter((m) => m && m.from).map((m) => m.ts));
           authorsScanned.add(name);
+          scanFailed.delete(name);
         } catch (e) {
+          const failures = (failed?.failures ?? 0) + 1;
+          scanFailed.set(name, { failures, retryAt: Date.now() + Math.min(SCAN_RETRY_MAX_MS, SCAN_RETRY_MS * 2 ** (failures - 1)) });
           errors = [...errors, `paw: couldn't scan #${name} for members (${(e as Error).message})`];
         }
       }
@@ -1822,7 +1851,7 @@ async function web(argv: string[]): Promise<void> {
         let history: RawMessage[] = [];
         let error: string | undefined;
         try {
-          history = await dmHistoryCached();
+          history = (await dialogDmWindow.rows()) as unknown as RawMessage[];
         } catch (e) {
           error = `dialog unreadable: ${(e as Error).message}`;
         }
@@ -1831,7 +1860,8 @@ async function web(argv: string[]): Promise<void> {
         for (const p of ep.getRoster()) if (!names.has(p.card.id)) names.set(p.card.id, p.card.name);
         let posts: DialogEntry[] = [];
         if (channel) {
-          const ch = await channelMessages(ep, channels, channel, FETCH_CAP, authed);
+          // Every post the window holds: the agent's own are picked after the merge (dialogChannel), not the newest N.
+          const ch = await channelMessages(() => dialogChannelRows(channel), channels, channel, FETCH_CAP, authed);
           if (ch.historyError) error = [error, ch.historyError].filter(Boolean).join("; ");
           posts = dialogChannel(ch.messages, agent, channel);
         }
@@ -1867,7 +1897,7 @@ async function web(argv: string[]): Promise<void> {
           return { invited: r.invited, failed: [...gone.map((x) => ({ name: x.n, error: `${x.n}'s folder ${x.folder} no longer exists`, gone: true })), ...r.failed] };
         },
       }),
-      channel: (name, limit) => channelMessages(ep, channels, name, limit, authed),
+      channel: (name, limit) => channelMessages((n) => ep.channelHistory(name, { limit: n }), channels, name, limit, authed),
       search: async (q, scope, agents) => {
         const errors: string[] = [];
         if (scope === "messages") {
@@ -1875,7 +1905,7 @@ async function web(argv: string[]): Promise<void> {
           // Channel backlogs are read per channel; a channel that refuses stays an error line, not silence.
           for (const name of channelNames) {
             try {
-              const { messages: ms, historyError } = await channelMessages(ep, channels, name, FETCH_CAP, authed);
+              const { messages: ms, historyError } = await channelMessages((n) => ep.channelHistory(name, { limit: n }), channels, name, FETCH_CAP, authed);
               if (historyError) errors.push(historyError);
               for (const m of ms) {
                 if (!m.text.toLowerCase().includes(q.toLowerCase())) continue;

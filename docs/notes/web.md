@@ -390,5 +390,15 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   (manager reached through fly) a warm `ps` took 31ms–1.25s, median 250ms, but a single network stall
   past the 4s budget used to flash "roster refresh failed" and push the next attempt out 10s+
   (2026-11-09).
+- **The dialog view reads through paced windows (2026-12-08).** `/api/dialog/<agent>?channel=` read the whole space's DM
+  backlog (`dmHistory(FETCH_CAP)`, cached 10s) and its #channel's (`channelHistory(FETCH_CAP)`, not cached at all),
+  and the company page polls it every ~4s: on team2027, ~50 msgs/s on one "you" connection while a dialog tab stayed
+  open. Now both are `DmWindow`s (generic over the row it keeps) behind a `PacedWindow` (src/feed.ts): refreshed at most
+  every `DIALOG_FRESH_MS` (10s), one refresh at a time however many tabs poll, incremental after the first full read.
+  A failed refresh is the answer until the next one may run, never the last good rows passed off as current. Up to
+  `DIALOG_CHANNELS` (4) channel windows are kept, the least recently read dropped first. `/api/channel?limit=N` reads
+  N, not FETCH_CAP: the merge keeps only the newest N. A channel whose member scan failed is scanned again on a
+  back-off (10s → 10 min), not re-read whole on every roster tick. `scripts/e2e-mailbox-load.ts` phase B (3000 DMs +
+  600 posts): 46.5 → 2.4 msgs/s and 185.4 → 14.0 KB/s on the web observer. check:web "the dialog view's paced backlogs".
 - Not done: `collectStatus` still runs `gitInfoMany` for every folder on each web tick (git subprocesses,
   not counted in the web process's own CPU).

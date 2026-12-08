@@ -1681,7 +1681,7 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
     return stream.slice(-limit) as never[];
   };
   const CAP = 200;
-  const win = new DmWindow(read, ME, CAP, 8);
+  const win = new DmWindow(read, (m) => dmRow(m, ME), CAP, 8);
   const full = () => conversationEntries((stream.slice(-CAP) as never[]).map((m) => dmRow(m, ME)), ME, "webcheck", { withSent: true });
   const same = (label: string): void => {
     const got = conversationEntries(win.all(), ME, "webcheck", { withSent: true });
@@ -1731,6 +1731,64 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   assert(limits[0] === 10_000 && limits[1] === 64, `Conversation.reconcile reads the backlog once, then incrementally (limits ${limits.join()})`);
   assert(es.length === 2 && es[1].dir === "out" && es[1].to === "dev-web", "Conversation: the incremental reconcile picks up the new DM, recipient named");
   console.log("✓ incremental DM reconcile");
+}
+
+/* ── the dialog view's paced backlogs (src/feed.ts PacedWindow, src/web.ts channelMessages) ─────────── */
+{
+  // team2027, 2026-12-08: a dialog tab polled every ~4s re-read the whole DM backlog every 10s and the #channel's on
+  // EVERY poll — ~50 msgs/s on one "you" connection. A window read through PacedWindow costs its refresh, not the poll.
+  const { DmWindow, PacedWindow } = await import("../src/feed.ts");
+  const { channelMessages, Channels } = await import("../src/web.ts");
+  const stream: Array<{ id: string; ts: number }> = Array.from({ length: 500 }, (_, i) => ({ id: `c${i}`, ts: i }));
+  const asked: number[] = [];
+  let fail: Error | undefined;
+  let gate: Promise<void> | undefined;
+  const read = async (limit: number) => {
+    asked.push(limit);
+    if (gate) await gate;
+    if (fail) throw fail;
+    return stream.slice(-limit) as never[];
+  };
+  let now = 0;
+  const paced = new PacedWindow(new DmWindow(read, (m) => m as unknown as { id: string; ts: number }, 200, 8), 10_000, () => now);
+  let open: () => void = () => {};
+  gate = new Promise<void>((r) => (open = r));
+  const polls = [paced.rows(), paced.rows(), paced.rows()];
+  open();
+  gate = undefined;
+  const got = await Promise.all(polls);
+  assert(asked.join() === "200" && got.every((g) => g.length === 200 && g[199]!.id === "c499"), `PacedWindow: three tabs polling at once share ONE refresh, the window's full first read (asked ${asked.join()})`);
+  asked.length = 0;
+  for (let t = 1_000; t < 10_000; t += 4_000) {
+    now = t;
+    await paced.rows();
+  }
+  assert(asked.length === 0, `PacedWindow: polls inside the freshness window read nothing (asked ${asked.join()})`);
+  stream.push({ id: "c500", ts: 500 }, { id: "c501", ts: 501 });
+  now = 10_000;
+  const later = await paced.rows();
+  assert(asked.join() === "8" && later.at(-1)!.id === "c501" && later.length === 200, `PacedWindow: past it, one small incremental page brings the new rows (asked ${asked.join()})`);
+  asked.length = 0;
+  fail = new Error("broker said no");
+  now = 20_000;
+  let threw = "";
+  await paced.rows().catch((e: Error) => (threw = e.message));
+  now = 25_000;
+  let threwAgain = "";
+  await paced.rows().catch((e: Error) => (threwAgain = e.message));
+  assert(threw === "broker said no" && threwAgain === "broker said no" && asked.length === 1, "PacedWindow: a failed refresh is the answer until the next may run — loud, never the last good rows passed off as current");
+  fail = undefined;
+  now = 30_000;
+  assert((await paced.rows()).at(-1)!.id === "c501", "PacedWindow: …and the next refresh after it recovers");
+
+  // channelMessages reads only the newest `limit` (what the merge can keep), and a reader that hands back a held window
+  // keeps the merge whole: the live tail on top, deduplicated.
+  const limits: number[] = [];
+  const posts = Array.from({ length: 300 }, (_, i) => ({ id: `p${i}`, from: { id: "local.a", name: "a" }, ts: 1_000 + i, parts: parts(`post ${i}`) }));
+  const channels = new Channels();
+  const ch = await channelMessages(async (limit) => (limits.push(limit), posts.slice(-limit) as never[]), channels, "general", 50, false);
+  assert(limits.join() === "50" && ch.messages.length === 50 && ch.messages.at(-1)!.text === "post 299", `channelMessages: /api/channel?limit=50 reads 50, not the whole backlog (asked ${limits.join()})`);
+  console.log("✓ the dialog view's paced backlogs");
 }
 
 /* ── idle parking: loops run only while a browser is connected (src/feed.ts pausableLoop) ────────── */

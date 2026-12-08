@@ -494,6 +494,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   checks; own `web.cursor`; drafts per target; `!cmd`; PRs; search; channels; village; office (the
   space's agent-office viewer in an iframe, `/api/office`); quotes; archive.
   `!cmd` is arbitrary code execution — never expose paw web beyond loopback. → [web.md#paw-web](docs/notes/web.md#paw-web)
+- The dialog view (`/api/dialog`, polled every ~4s by the company page) reads the space's DMs and its #channel through
+  `PacedWindow`s (src/feed.ts: an incremental `DmWindow`, refreshed ≤ every 10s however many tabs poll). Was ~50 msgs/s
+  on one "you" connection (team2027 2026-12-08); e2e B: 46.5 → 2.4 msgs/s. → [web.md#idle-cost-2026-10-19](docs/notes/web.md#idle-cost-2026-10-19)
 - `paw web` re-execs itself under node when the CLI is bun. → [web.md#node-re-exec](docs/notes/web.md#node-re-exec)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)
