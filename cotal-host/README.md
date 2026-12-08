@@ -125,5 +125,8 @@ disconnect --space team2027` over `fly ssh console` walks them out first).
   (still JWT-authed).
 - Memory: 1GB since 2026-10-24 (512MB ran out). Budget in `fly.toml`: `GOMEMLIMIT=300MiB` for
   nats-server, `--max-old-space-size=192` for the node daemons, 512MB swap.
-- No nats monitoring port: cotal 0.84 generates `server.conf` on every boot and has no flag for it.
+- NATS monitoring on :8222 (`NATS_MONITOR_PORT`), private network only (fly.toml publishes only 4222 and
+  443): `fly ssh console -a 2027-cotal -C 'curl -s localhost:8222/connz?sort=msgs_from'` (also varz, jsz,
+  healthz). `cotal up` renders `server.conf` with no monitoring option, so `/usr/local/bin/nats-server`
+  (`nats-server-wrapper.sh`) execs the bundled binary with `--http_port` added to a `-c` broker start.
 - Cost: shared-cpu-1x 1GB (~$5.7/mo) + 1GB volume ($0.15) + dedicated IPv4 ($2) ≈ $7.9/mo.

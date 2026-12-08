@@ -153,6 +153,8 @@ if [ ! -e "$RECREATE_DONE" ] || [ -e "$RECREATE_FLAG" ]; then
   echo "start: recreating the issued-authority stores ($RECREATE)" >&2
 fi
 
+echo "start: nats monitoring on :${NATS_MONITOR_PORT:?} (private network only; fly ssh console -C 'curl -s localhost:${NATS_MONITOR_PORT}/varz')" >&2
+
 cd /data/cotal
 # --foreground: since cotal 0.100 `up` detaches by default and exits 0, which ends the container.
 exec cotal up $ROTATE $RECREATE --foreground --no-manager --space "$COTAL_SPACE" \
