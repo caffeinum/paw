@@ -8,9 +8,9 @@
  */
 import { sleepState } from "./sleep-state.ts";
 import { readRestartHistory } from "./restart-history.ts";
-import { dmDurable, dmStream, idFromCreds, parsePrincipalKey, type Command, type Presence, registry } from "@cotal-ai/core";
+import { credsClaims, dmDurable, dmStream, idFromCreds, parsePrincipalKey, type Command, type Presence, registry } from "@cotal-ai/core";
 import { JetStreamApiCodes, JetStreamApiError, jetstreamManager } from "@nats-io/jetstream";
-import { connect, credsAuthenticator } from "@nats-io/transport-node";
+import { connect, credsAuthenticator, type NatsConnection } from "@nats-io/transport-node";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { agentNamesForFolder, canonicalDir, humanEndpointAuth, listAgents, personaFilePath, psRowAlive, psRowRunning, terminalLost, type PsRow, wirePrincipal } from "./addressing.ts";
@@ -30,7 +30,7 @@ import { gitInfoMany, type GitInfo } from "./git.ts";
 import { isRemoteSpace, natsTls, pawServer } from "./server.ts";
 import { elsewhereStatus, localMachine, localManagerInstanceId, machineOf, runsElsewhere, type Elsewhere, type Machine } from "./hosted.ts";
 import { readTeleported } from "./teleport-plan.ts";
-import { lagReaderCreds, presenceProbeCreds } from "./remote-creds.ts";
+import { RENEW_BEFORE_SEC, lagReaderCreds, presenceProbeCreds } from "./remote-creds.ts";
 import { liveUnlistedAgents, pickRoster, presenceLive, readRosterSnapshot } from "./roster.ts";
 import { probePresenceWrites, probeRefusedLine } from "./presence-health.ts";
 import { personaGlyph } from "./personality.ts";
@@ -851,10 +851,65 @@ async function lagConnect(space: string, server: string, creds: string | undefin
   });
 }
 
-async function listDmConsumers(space: string, server: string): Promise<DmConsumerListing> {
+/** The cred the lag reads run under: paw's consumer-INFO-only one on a remote space, the space's admin (none on an open
+ *  mesh) on a local one. */
+async function lagCreds(space: string): Promise<string | undefined> {
+  return isRemoteSpace(space) ? lagReaderCreds(space) : (await humanEndpointAuth(space, "admin")).creds;
+}
+
+/**
+ * The lag reads' connection, HELD by a process that collects on a timer (paw web, every 10s while a tab is open):
+ * dialled once, again only when it closed or its cred is within {@link RENEW_BEFORE_SEC} of running out. A collect
+ * without one dials and closes its own — six connections a minute per web daemon with a tab open, a steady part of
+ * the ~49 reconnects/min the team2027 broker saw with its live count flat (2026-12-08).
+ */
+export class LagLink {
+  private readonly space: string;
+  private readonly server: string;
+  private held?: { nc: NatsConnection; expSec: number };
+  private opening?: Promise<NatsConnection>;
+  private closed = false;
+  /** Connections this link dialled (the checks count them). */
+  dials = 0;
+  private readonly dial: (space: string, server: string, creds: string | undefined) => Promise<NatsConnection>;
+  private readonly creds: (space: string) => Promise<string | undefined>;
+  constructor(space: string, server: string, deps: { dial?: (space: string, server: string, creds: string | undefined) => Promise<NatsConnection>; creds?: (space: string) => Promise<string | undefined> } = {}) {
+    this.space = space;
+    this.server = server;
+    this.dial = deps.dial ?? lagConnect;
+    this.creds = deps.creds ?? lagCreds;
+  }
+
+  async conn(): Promise<NatsConnection> {
+    if (this.closed) throw new Error("paw: the inbox-lag link is closed");
+    const h = this.held;
+    if (h && !h.nc.isClosed() && h.expSec - Date.now() / 1000 > RENEW_BEFORE_SEC) return h.nc;
+    return (this.opening ??= this.open().finally(() => (this.opening = undefined)));
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    const h = this.held;
+    this.held = undefined;
+    await h?.nc.close().catch(() => {});
+  }
+
+  private async open(): Promise<NatsConnection> {
+    const creds = await this.creds(this.space);
+    const nc = await this.dial(this.space, this.server, creds);
+    this.dials++;
+    const exp = creds === undefined ? undefined : credsClaims(creds).exp;
+    const old = this.held;
+    this.held = { nc, expSec: typeof exp === "number" ? exp : Infinity }; // a cred with no expiry never needs renewing
+    if (old) void old.nc.close().catch(() => {});
+    return nc;
+  }
+}
+
+async function listDmConsumers(space: string, server: string, link?: LagLink): Promise<DmConsumerListing> {
   let nc;
   try {
-    nc = await lagConnect(space, server, (await humanEndpointAuth(space, "admin")).creds);
+    nc = link ? await link.conn() : await lagConnect(space, server, (await humanEndpointAuth(space, "admin")).creds);
   } catch (e) {
     return { kind: "unreachable", message: (e as Error).message };
   }
@@ -870,7 +925,7 @@ async function listDmConsumers(space: string, server: string): Promise<DmConsume
       return { kind: "failed", message: (e as Error).message };
     }
   } finally {
-    await nc.close().catch(() => {});
+    if (!link) await nc.close().catch(() => {});
   }
 }
 
@@ -881,10 +936,10 @@ async function listDmConsumers(space: string, server: string): Promise<DmConsume
  * which no narrow grant expresses and which would claim other machines' agents. A durable that does
  * not exist is simply absent (→ "none", like a listing without it); any other failure is "failed".
  */
-async function readDmConsumers(space: string, server: string, durables: string[]): Promise<DmConsumerListing> {
+async function readDmConsumers(space: string, server: string, durables: string[], link?: LagLink): Promise<DmConsumerListing> {
   let nc;
   try {
-    nc = await lagConnect(space, server, await lagReaderCreds(space));
+    nc = link ? await link.conn() : await lagConnect(space, server, await lagReaderCreds(space));
   } catch (e) {
     return { kind: "unreachable", message: (e as Error).message };
   }
@@ -904,7 +959,7 @@ async function readDmConsumers(space: string, server: string, durables: string[]
     }
     return { kind: "ok", consumers };
   } finally {
-    await nc.close().catch(() => {});
+    if (!link) await nc.close().catch(() => {});
   }
 }
 
@@ -989,6 +1044,9 @@ export interface CollectOpts {
    *  by nats.js's 5-minute inactive threshold — at web's 10s tick, ~60 dead consumers on the live
    *  presence stream at all times (beads-eic). */
   roster?: () => Presence[];
+  /** A caller that polls (paw web) holds its lag reads' connection ({@link LagLink}) — a collect without one dials
+   *  and closes its own. */
+  lag?: LagLink;
 }
 
 /**
@@ -1007,7 +1065,7 @@ export async function collectStatus(space: string, ctl?: ManagerControl, opts: C
   const remote = isRemoteSpace(space);
   // Local: one listing, independent of everything below — start it now. Remote: per-durable reads of
   // the agents this machine hosts, which needs the ps rows first (see readDmConsumers).
-  const consumers = remote ? undefined : listDmConsumers(space, server);
+  const consumers = remote ? undefined : listDmConsumers(space, server, opts.lag);
   consumers?.catch(() => {}); // awaited later; never an unhandled rejection meanwhile
   let agents = listAgents(space);
   const runtime = readRuntimeMarker(space);
@@ -1090,7 +1148,7 @@ export async function collectStatus(space: string, ctl?: ManagerControl, opts: C
         .concat([...psByName.values()].filter((r) => !agents.some((a) => a.name === r.name)).map((r) => ({ name: r.name, id: r.id })))
         .filter((a): a is { name: string; id: string } => typeof a.id === "string" && a.id.length > 0);
   const inboxErrors: string[] = [];
-  const listing = !withIds.length ? ({ kind: "no-stream" } as const) : remote ? await readDmConsumers(space, server, hostedLag.map((t) => t.durable)) : await consumers!;
+  const listing = !withIds.length ? ({ kind: "no-stream" } as const) : remote ? await readDmConsumers(space, server, hostedLag.map((t) => t.durable), opts.lag) : await consumers!;
   const inboxByName = inboxLag(listing, server, withIds, inboxErrors);
   const gitByFolder = await git;
   const procs = await procsByPin;

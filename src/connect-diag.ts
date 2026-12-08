@@ -119,13 +119,23 @@ function readInfo(sock: Socket, ms: number): Promise<{ r: Omit<StepResult, "step
   });
 }
 
+/** A TLS session that completed is ENDED, not destroyed: a destroy the moment `secureConnect` fires can drop the client's
+ *  last handshake flight unsent, and the broker logs every such probe as "TLS handshake error: EOF". */
+const ENDED_MS = 500;
+
 function tlsHandshake(sock: Socket, host: string, ms: number): Promise<Omit<StepResult, "step" | "ms">> {
   return new Promise((resolve) => {
     const tls = tlsConnect({ socket: sock, ...(isIP(host) ? {} : { servername: host }) });
+    let secured = false;
     const t = setTimeout(() => (tls.destroy(), resolve({ outcome: "timeout" })), ms);
-    tls.once("secureConnect", () => (clearTimeout(t), tls.destroy(), resolve({ outcome: "ok" })));
-    tls.once("error", (e) => (clearTimeout(t), tls.destroy(), resolve({ outcome: "error", ...errCode(e) })));
-    tls.once("close", () => (clearTimeout(t), resolve({ outcome: "closed" })));
+    tls.once("secureConnect", () => {
+      secured = true;
+      clearTimeout(t);
+      const done = setTimeout(() => (tls.destroy(), resolve({ outcome: "ok" })), ENDED_MS);
+      tls.end(() => (clearTimeout(done), tls.destroy(), resolve({ outcome: "ok" })));
+    });
+    tls.on("error", (e) => (secured ? undefined : (clearTimeout(t), tls.destroy(), resolve({ outcome: "error", ...errCode(e) }))));
+    tls.once("close", () => (secured ? undefined : (clearTimeout(t), resolve({ outcome: "closed" }))));
   });
 }
 

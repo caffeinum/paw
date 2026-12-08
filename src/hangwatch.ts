@@ -141,19 +141,22 @@ export const realProbeDeps: ProbeDeps = {
   capMs: PROBE_CAP_MS,
 };
 
-/** One probe: the broker first (a broker that doesn't answer says nothing about the manager), then `ps`. Never outlives
- *  `capMs`. A `ps` still running at the cap outlived its own deadlines (resolve + `ps`, 20s): paw's side is stuck, which
- *  says nothing about the manager — `unknown`; a manager that doesn't answer is the marker's `silent`, inside them. */
+/** One probe: the manager's `ps`; only a MISS asks the broker, and a broker that doesn't answer makes the miss
+ *  `unreachable` (it says nothing about the manager). Never outlives `capMs`. A `ps` still running at the cap outlived its
+ *  own deadlines (resolve + `ps`, 20s): paw's side is stuck, which says nothing about the manager — `unknown`; a manager
+ *  that doesn't answer is the marker's `silent`, inside them. The broker check went FIRST until 2026-12-08: a raw TCP +
+ *  TLS dial per space per tick that never sent CONNECT — one more connection a minute per keeper on the shared broker,
+ *  logged there as a TLS handshake EOF (~2/min on team2027) — to learn nothing a `ps` that answers hasn't. */
 export async function probeManager(space: string, server: string, deps: ProbeDeps = realProbeDeps): Promise<ProbeVerdict> {
-  let stage: "broker" | "manager" = "broker";
+  let stage: "broker" | "manager" = "manager";
   const secs = `${Math.round(deps.capMs / 1000)}s`;
   const run = (async (): Promise<ProbeVerdict> => {
-    const b = await deps.broker(server);
-    if (b !== true) return { kind: "unreachable", why: b };
-    stage = "manager";
     const t0 = Date.now();
     const r = await deps.ps(space, server);
-    return r.ok ? { kind: "answered", ms: Date.now() - t0 } : classifyMiss(r);
+    if (r.ok) return { kind: "answered", ms: Date.now() - t0 };
+    stage = "broker";
+    const b = await deps.broker(server);
+    return b !== true ? { kind: "unreachable", why: b } : classifyMiss(r);
   })();
   run.catch(() => {}); // a rejection after the cap won must not become an unhandled one
   let timer: NodeJS.Timeout | undefined;

@@ -92,7 +92,7 @@ import { sameSpaceAddress } from "./dispatch.ts";
 import { cachedLedger, ledgerName } from "./peer-ledger.ts";
 import { personaTranscriptRoots, readAgentType, readResumeId } from "./session.ts";
 import { searchEntries, searchTranscript, snippet, type MessageHit, type TranscriptHit } from "./search.ts";
-import { collectStatus, type AgentStatus } from "./status.ts";
+import { LagLink, collectStatus, type AgentStatus } from "./status.ts";
 import { dropSharedManagerControl, sharedManagerControl } from "./control.ts";
 import { companyService, HttpError, type CompanyService } from "./company-service.ts";
 import { SLUG_RE, operatorName } from "./company.ts";
@@ -1727,6 +1727,8 @@ async function web(argv: string[]): Promise<void> {
     return w.rows();
   };
   const village = new Village(ep.card.id);
+  /** The roster tick's inbox-lag reads ride ONE held connection, not a fresh dial per tick (src/status.ts LagLink). */
+  const lag = new LagLink(space, server);
   /** Whether this mesh is AUTHED. Read once at startup because it decides how to interpret an empty
    *  channel backlog — see {@link channelMessages}. */
   const authed = (await controlCreds(space)) !== undefined;
@@ -1762,7 +1764,7 @@ async function web(argv: string[]): Promise<void> {
       // watch consumers behind for 5 minutes each (see CollectOpts.roster).
       // A failed first read retries once on a freshly resolved handle before the tick counts as failed.
       fresh = await retryOnce(
-        async () => collectStatus(space, await sharedManagerControl(space, server), { roster: () => ep.getRoster() }),
+        async () => collectStatus(space, await sharedManagerControl(space, server), { roster: () => ep.getRoster(), lag }),
         () => dropSharedManagerControl(space, server),
       );
     } catch (e) {
@@ -1953,6 +1955,7 @@ async function web(argv: string[]): Promise<void> {
       },
     });
   } catch (e) {
+    await lag.close();
     await ep.stop().catch(() => {});
     throw e;
   }
@@ -2035,6 +2038,7 @@ async function web(argv: string[]): Promise<void> {
     reconcileLoop.pause();
     statusLoop.pause();
     await push.close();
+    await lag.close();
     await ep.stop().catch(() => {});
   }
 }

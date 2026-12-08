@@ -443,18 +443,29 @@ an old server ignores the header and frames land on "default". `rm` the file to 
   `hangwatchSweep()`: for every `spaces/<s>` dir of this PAW_HOME whose manager runs HERE (`managerMatchPattern`'s
   space-exact command signature — never a recorded pid — filtered to this home by `managerOwnerHome`: the
   release path, else the process's `PAW_HOME`; a manager whose home can't be told is logged and left alone),
-  one read-only probe: the broker first (`diagnoseConnect`, 3s steps — a broker that doesn't answer says
-  nothing about the manager), then one `ps` over a fresh `ManagerControl` (10s resolve + 10s ps, remote spaces
-  pinned to this machine's instance like every rail). Every probe races a hard 30s cap, spaces are probed
-  concurrently, the handle's close is never awaited — the tick can't hang on it (the 2026-10-29 hung tick).
+  one read-only probe: one `ps` on the tick's control handle for the space (10s resolve + 10s ps, remote spaces
+  pinned to this machine's instance like every rail), and only on a MISS the broker (`diagnoseConnect`, 3s steps — a
+  broker that doesn't answer makes the miss `unreachable`: it says nothing about the manager). Every probe races a hard
+  30s cap, spaces are probed concurrently; the tick waits at most 2s for its handles to close, so it can't hang on them
+  (the 2026-10-29 hung tick).
   The manager list is the hang watch's own `pgrep` + `ps` (`listManagerPids`/`ownManagers`): a listing that
   FAILED or timed out (exit ≠ 0/1, a signal, a spawn error) throws or marks the pid `unknown` — never "exited".
   A streak pid that can't be looked at skips the tick (record kept, said); a failed pgrep is the space's error
   line. Before this, one slow `ps` under swap read as "the manager is gone" (✓ notification, record deleted),
   and the same hung pid re-alerted 10 min later.
+- **One control handle per space for the whole tick, and no broker probe on an answer (2026-12-08).** team2027's broker
+  saw ~49 reconnects/min with its live count flat. The keeper's share, per space per tick: the hang watch's own
+  `ManagerControl`, the sleep sweep's and the live record's — each an issuer + rail pair — plus the raw TCP + TLS dial
+  of the broker check, which never sent CONNECT and was logged as `TLS handshake error: EOF` because the probe destroyed
+  its socket the moment `secureConnect` fired. Now the three duties share `sharedManagerControl` (`keeperHangwatch`,
+  `keeperOthers` in src/global.ts; closed at the tick's end), the broker is asked only when the `ps` missed, and a
+  probe that got through TLS ends the session (`tls.end`, ≤500ms) before it goes. `scripts/e2e-mailbox-load.ts` phase
+  C: 9 → 4 connections a tick (the handle's issuer + rail, the sleep sweep's DM-stream cursor read, its status roster
+  read). check:hangwatch (a broker never dialled while `ps` answers), check:connect-diag (a real TLS nats-server logs
+  no handshake error; on main every probe left one, 20 of 20).
 - One sweep per space at a time: `spaces/<s>/hangwatch.lock` (src/lock.ts, NOT waited for — a concurrent
   `paw global` skips the space this tick; stale after 5 min). Records are written through a per-pid tmp file.
-- `classifyMiss` (the failed `ps` reply, after the broker already answered) — the restart judge's rule
+- `classifyMiss` (the failed `ps` reply, once the broker answered) — the restart judge's rule
   (lifecycle.md#smart-restart, src/manager-verdict.ts): **only cotal's EP_UNANSWERED marker is silence**
   (control.ts `ManagerReply.unanswered`): the `ps`, or the describe resolving it, unanswered to its deadline, or no
   responder on the manager's rails = `silent` (a redialling manager misses like that too; the streak's 10 min is far

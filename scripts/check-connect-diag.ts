@@ -1,10 +1,11 @@
 /**
  * The remote-connect failure explanation (src/connect-diag.ts): the pure classification of a step
  * trace, then diagnoseConnect against throwaway localhost listeners that each fail one step.
- * Hermetic: loopback sockets and an injected DNS lookup only. Run: pnpm check:connect-diag
+ * Hermetic: loopback sockets, an injected DNS lookup and a private TLS nats-server (the bundled binary, or
+ * NATS_SERVER). Run: pnpm check:connect-diag
  */
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,6 +203,54 @@ console.log("diagnoseConnect (loopback)");
     const m = explainConnectFailure("unreachable", t, 10_000);
     assert(m.includes("rejected the broker's TLS certificate") && m.includes("NODE_EXTRA_CA_CERTS"), "end to end: cert verdict", m);
     await close(srv);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+console.log("a probe that got through TLS ends the session: the broker logs no handshake error (a real nats-server)");
+{
+  // The hang watch's broker check ran on every keeper tick until 2026-12-08, and the broker logged each one as
+  // "TLS handshake error: EOF": the probe destroyed its socket the moment `secureConnect` fired, before its last
+  // handshake flight left. A probe that succeeds must leave nothing in the broker's error log.
+  const NATS =
+    process.env.NATS_SERVER ??
+    (() => {
+      const pnpm = join(import.meta.dirname, "..", "node_modules", ".pnpm");
+      const d = readdirSync(pnpm).find((x) => x.startsWith(`@eplightning+nats-server-${process.platform}-${process.arch}@`));
+      return d ? join(pnpm, d, "node_modules", "@eplightning", `nats-server-${process.platform}-${process.arch}`, "bin", "nats-server") : undefined;
+    })();
+  const dir = mkdtempSync(join(tmpdir(), "paw-diag-tls-"));
+  let haveCert = true;
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" });
+  } catch {
+    haveCert = false;
+  }
+  if (!NATS || !haveCert) console.log(`  skip  clean TLS end (${!NATS ? "no nats-server: set NATS_SERVER" : "no openssl"})`);
+  else {
+    const { srv: probe, port } = await listen(() => {});
+    await close(probe); // a free port
+    const log = join(dir, "nats.log");
+    const broker = spawn(NATS, ["-a", "127.0.0.1", "-p", String(port), "--tls", "--tlscert", join(dir, "c.pem"), "--tlskey", join(dir, "k.pem"), "-l", log], { stdio: "ignore" });
+    try {
+      for (let i = 0; i < 50 && !(existsSync(log) && readFileSync(log, "utf8").includes("Server is ready")); i++) await new Promise((r) => setTimeout(r, 100));
+      // The client must trust the cert, and NODE_EXTRA_CA_CERTS is read at startup: the probes run in a child.
+      const script = join(dir, "probe.ts");
+      writeFileSync(
+        script,
+        `const { diagnoseConnect } = await import(${JSON.stringify(join(import.meta.dirname, "..", "src", "connect-diag.ts"))});\n` +
+          `const out = [];\nfor (let i = 0; i < 5; i++) out.push((await diagnoseConnect("tls://localhost:${port}", { stepMs: 3000 })).steps.map((s) => s.step + ":" + s.outcome).join(" "));\n` +
+          `console.log(JSON.stringify(out));\n`,
+      );
+      const r = spawnSync(process.execPath, [script], { env: { ...process.env, NODE_EXTRA_CA_CERTS: join(dir, "c.pem") }, encoding: "utf8", timeout: 60_000 });
+      const got = (r.stdout ?? "").trim();
+      assert(r.status === 0 && got === JSON.stringify(Array(5).fill("dns:ok tcp:ok info:ok tls:ok")), "five probes of a TLS broker → tls ok each", `${got} ${r.stderr ?? ""}`);
+      await new Promise((r) => setTimeout(r, 300)); // the broker logs a failed handshake as it sees the close
+      const errors = readFileSync(log, "utf8").split("\n").filter((l) => /handshake error/i.test(l));
+      assert(errors.length === 0, "…and the broker logged no TLS handshake error for them", errors.slice(0, 2).join(" | "));
+    } finally {
+      broker.kill("SIGKILL");
+    }
   }
   rmSync(dir, { recursive: true, force: true });
 }

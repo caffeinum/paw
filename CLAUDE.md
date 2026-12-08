@@ -96,9 +96,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/dispatch.ts` — `withDefaultSpace`, `stripCotalNamespace`, `expandEqFlags`. → [cli.md#srcdispatchts](docs/notes/cli.md#srcdispatchts)
 - `src/names.ts` — `HUMAN_PEER` (default `you`, UI label) + `humanPeer(space)` (wire name: remote record `human` else `you`). → [cli.md#srcnamests](docs/notes/cli.md#srcnamests)
 - `src/global.ts` — `paw global`: always-on `global` agent at `~/.paw/global`, the wake authority;
-  refuses to clobber a differently-named mapping. → [cli.md#paw-global](docs/notes/cli.md#paw-global)
+  refuses to clobber a differently-named mapping. The tick's hang-watch probe, sleep sweep and live record of every
+  other space share ONE control handle per space (`keeperHangwatch`/`keeperOthers`; 9 → 4 connections a tick per space,
+  2026-12-08). → [cli.md#paw-global](docs/notes/cli.md#paw-global)
 - `src/keeper.ts` — the unstick sweep on the global keeper tick (history; see the no-auto-restart rule). → [cli.md#keeper-unstick-sweep](docs/notes/cli.md#keeper-unstick-sweep)
-- `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap, broker first); ≥10 min of silence with ≥3 calm misses, judged on TIME not tick count, raised by a calm probe (a starved host's misses don't count; 2h + 10 misses at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery (on the mesh also to every peer the report reached, on the roster then or not); a failed `ps`/`pgrep` is never "gone"; only cotal's EP_UNANSWERED marker on the probe is silence (an error reply = `unknown`, no miss); credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
+- `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap; the broker is asked only on a miss — its raw TLS probe on every tick logged a handshake error on the broker each time); ≥10 min of silence with ≥3 calm misses, judged on TIME not tick count, raised by a calm probe (a starved host's misses don't count; 2h + 10 misses at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery (on the mesh also to every peer the report reached, on the roster then or not); a failed `ps`/`pgrep` is never "gone"; only cotal's EP_UNANSWERED marker on the probe is silence (an error reply = `unknown`, no miss); credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
 - `src/start.ts` — `paw start [<name>…]`: cold-start every REGISTERED agent (restart only revives live ones). → [cli.md#paw-start](docs/notes/cli.md#paw-start)
 - `src/boot-live.ts` + `src/reboot.ts` — after a reboot EVERY space comes back, not just the plist's: the keeper writes
   `spaces/<s>/live.json` (running seats of THIS machine's manager, persona here, not asleep; held 1h after boot for the
@@ -367,7 +369,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   the zombie detector (`?` on query failure, never a fabricated 0); `failure` from synthetic API-error
   turns; `busy` = paw's inference, distinct from the mesh's `working`; STATUS words = chat's (`online`, never `idle`;
   a roster-only peer is `online (not registered here)` with the fix once under the table, never a `?` seat); a
-  registered agent whose folder is gone gets `⚠ folder gone: … — paw rm`, not a pin note; `--json`. → [status.md#srcstatusts](docs/notes/status.md#srcstatusts)
+  registered agent whose folder is gone gets `⚠ folder gone: … — paw rm`, not a pin note; `--json`. A process that collects
+  on a timer (paw web, the office bridge) passes a `LagLink`: its lag reads ride one held connection, re-dialled only when
+  it closed or its cred nears expiry. → [status.md#srcstatusts](docs/notes/status.md#srcstatusts)
 - `src/problems.ts` + `src/problems-tui.ts` — `paw status --problems` / `paw top --problems` (TUI on a tty): read-only (never ensure()s), dead/stuck/asleep-with-mail/folder-gone/elsewhere/idle-bg rows with the one command; TUI keys s w r u o l d t x, `r`/`u` always `[y/N]` naming `name#space` (same-read type-ahead discarded); another machine's row = text only. → [status.md#problems](docs/notes/status.md#problems)
 
 ### Transcripts & log → [transcript-log.md](docs/notes/transcript-log.md)
@@ -495,8 +499,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   space's agent-office viewer in an iframe, `/api/office`); quotes; archive.
   `!cmd` is arbitrary code execution — never expose paw web beyond loopback. → [web.md#paw-web](docs/notes/web.md#paw-web)
 - The dialog view (`/api/dialog`, polled every ~4s by the company page) reads the space's DMs and its #channel through
-  `PacedWindow`s (src/feed.ts: an incremental `DmWindow`, refreshed ≤ every 10s however many tabs poll). Was ~50 msgs/s
-  on one "you" connection (team2027 2026-12-08); e2e B: 46.5 → 2.4 msgs/s. → [web.md#idle-cost-2026-10-19](docs/notes/web.md#idle-cost-2026-10-19)
+  `PacedWindow`s (src/feed.ts: an incremental `DmWindow`, refreshed ≤ every 10s however many tabs poll); the roster tick's
+  INBOX-lag reads hold ONE connection (`LagLink`, src/status.ts). Was ~50 msgs/s on one "you" connection + a lag dial
+  every 10s (team2027 2026-12-08); e2e B: 46.5 → 2.4 msgs/s. → [web.md#idle-cost-2026-10-19](docs/notes/web.md#idle-cost-2026-10-19)
 - `paw web` re-execs itself under node when the CLI is bun. → [web.md#node-re-exec](docs/notes/web.md#node-re-exec)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)

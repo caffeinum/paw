@@ -131,19 +131,24 @@ export function spaceDirs(): string[] {
 /** The keeper's write for every OTHER space whose manager runs on this machine (never starts one). */
 export async function recordLiveElsewhere(
   primary: string,
-  deps: { spaces?: () => string[]; managerUp?: (s: string) => boolean; ps?: (s: string) => Promise<{ ok: boolean; data?: unknown }>; record?: RecordDeps; skip?: ReadonlySet<string> } = {},
+  deps: {
+    spaces?: () => string[];
+    managerUp?: (s: string) => boolean;
+    ps?: (s: string) => Promise<{ ok: boolean; data?: unknown }>;
+    /** The caller's handle for `s` (the keeper tick's, shared by its duties); absent = one opened and closed here. */
+    ctl?: (s: string) => Promise<ManagerControl>;
+    record?: RecordDeps;
+    skip?: ReadonlySet<string>;
+  } = {},
 ): Promise<string[]> {
   const spaces = (deps.spaces ?? spaceDirs)();
   const managerUp = deps.managerUp ?? ((s: string) => managerProcs(s).length > 0);
-  const ps =
-    deps.ps ??
-    ((s: string) =>
-      withManagerControl(s, pawServer(s), (ctl) =>
-        Promise.race([
-          ctl.ps(),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`ps timed out after ${RECORD_PS_TIMEOUT_MS / 1000}s`)), RECORD_PS_TIMEOUT_MS).unref()),
-        ]),
-      ));
+  const bounded = (ctl: ManagerControl) =>
+    Promise.race([
+      ctl.ps(),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`ps timed out after ${RECORD_PS_TIMEOUT_MS / 1000}s`)), RECORD_PS_TIMEOUT_MS).unref()),
+    ]);
+  const ps = deps.ps ?? (deps.ctl ? async (s: string) => bounded(await deps.ctl!(s)) : (s: string) => withManagerControl(s, pawServer(s), bounded));
   const done: string[] = [];
   for (const space of spaces) {
     if (space === primary || deps.skip?.has(space) || !managerUp(space)) continue;

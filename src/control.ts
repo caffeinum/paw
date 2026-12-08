@@ -382,6 +382,13 @@ export async function dropSharedManagerControl(space: string, server: string): P
   await cur.close().catch(() => {});
 }
 
+/** Close every shared handle: a process that holds them for a bounded run (the keeper tick) lets them go cleanly. */
+export async function closeSharedManagerControls(): Promise<void> {
+  const all = [...shared.values()];
+  shared.clear();
+  for (const ctl of all) await ctl.close().catch(() => {});
+}
+
 export async function sharedManagerControl(space: string, server: string): Promise<ManagerControl> {
   const key = `${space}\0${server}`;
   const cur = shared.get(key);

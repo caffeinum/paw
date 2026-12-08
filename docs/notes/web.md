@@ -400,5 +400,10 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   N, not FETCH_CAP: the merge keeps only the newest N. A channel whose member scan failed is scanned again on a
   back-off (10s → 10 min), not re-read whole on every roster tick. `scripts/e2e-mailbox-load.ts` phase B (3000 DMs +
   600 posts): 46.5 → 2.4 msgs/s and 185.4 → 14.0 KB/s on the web observer. check:web "the dialog view's paced backlogs".
+- **The inbox-lag read holds its connection (2026-12-08)** (`LagLink`, src/status.ts). The roster tick, every 10s while
+  a tab is open, dialled and closed a connection per collect: 6 a minute per web daemon, a steady part of the ~49
+  reconnects/min the team2027 broker saw with its live count flat. Now one held connection, dialled again only when it
+  closed or its cred is within `RENEW_BEFORE_SEC` of expiry. The mailbox's office bridge holds one the same way.
+  check:status "LagLink".
 - Not done: `collectStatus` still runs `gitInfoMany` for every folder on each web tick (git subprocesses,
   not counted in the web process's own CPU).

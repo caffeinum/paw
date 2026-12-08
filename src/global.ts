@@ -24,6 +24,8 @@ import { cronSweep } from "./commands/cron.ts";
 import { recordLive, recordLiveElsewhere } from "./boot-live.ts";
 import { LegacyCwdError } from "./session.ts";
 import { HeldSpaceError } from "./persona-cwd-gate.ts";
+import { closeSharedManagerControls, sharedManagerControl } from "./control.ts";
+import { pawServer } from "./server.ts";
 
 /** The always-on agent's fixed mesh name. Exported so other surfaces can reference it without a literal. */
 export const GLOBAL_NAME = "global";
@@ -49,6 +51,8 @@ function globalFolder(): string {
  *  stalled for 2.5 days (2026-10-29 → 10-31) after a team2027 broker stall left an open handle behind a finished
  *  tick. So the tick exits as soon as its work is done, and a tick still running at the deadline exits loudly. */
 const TICK_DEADLINE_MS = 15 * 60_000;
+/** How long the tick waits for its control handles to close before it exits anyway. */
+const TICK_CLOSE_MS = 2_000;
 
 /** Parse the only flag we accept: `--space <s>` (bin/paw.ts appends the default). */
 function parseSpace(argv: string[]): string | undefined {
@@ -57,6 +61,37 @@ function parseSpace(argv: string[]): string | undefined {
     if (argv[i].startsWith("--space=")) return argv[i].slice("--space=".length);
   }
   return undefined;
+}
+
+/** The tick's control handle for `space`: ONE per space for the whole tick (src/control.ts sharedManagerControl; a stale
+ *  one is replaced). The hang watch's probe, the sleep sweep and the live record all ask the same manager — each with a
+ *  handle of its own was an issuer + rail pair apiece, 6 of the ~10 connections a tick cost the team2027 broker per
+ *  keeper, every minute (2026-12-08). */
+const tickControl = (space: string, server = pawServer(space)) => sharedManagerControl(space, server);
+
+/** The hang watch as the tick runs it (src/hangwatch.ts): every manager of this home probed on the tick's handle.
+ *  The spaces whose manager it found silent, with why. */
+export async function keeperHangwatch(spaces?: () => string[]): Promise<Map<string, string>> {
+  const m = await import("./hangwatch.ts");
+  const probe = (s: string, server: string) => m.probeManager(s, server, { ...m.realProbeDeps, ps: async (sp, sv) => (await tickControl(sp, sv)).ps(m.PROBE_PS_MS, m.PROBE_RESOLVE_MS) });
+  return m.silentSpaces(await m.hangwatchSweep({ probe, ...(spaces ? { spaces } : {}) }));
+}
+
+/**
+ * The tick's duties for every space but its own (`primary`, done on the tick's ensured manager): revive a failed
+ * restart, the hibernation sweep, the live record — on the tick's handles, each only where this machine's manager runs,
+ * failures isolated per space. A space whose manager the hang watch just found `silent` is not asked again this tick:
+ * each ask would wait out the same timeout against the same hung manager (B8: two 10s resolves per tick) and slow every
+ * duty after it. Its revive list and live record stand until it answers; the hang watch reports it.
+ */
+export async function keeperOthers(primary: string, silent: Map<string, string>): Promise<void> {
+  const skip = new Set([...silent.keys()].filter((s) => s !== primary));
+  for (const s of skip) console.error(`paw keeper: ${s}'s manager didn't answer the hang watch (${silent.get(s)}) — not reviving, sleep-sweeping or recording it this tick`);
+  await revivePendingElsewhere(primary, { skip }).catch((e: Error) => console.error(`paw keeper: reviving other spaces failed: ${e.message}`));
+  await sweepOtherSpaces(primary, { skip, withCtl: async (s, fn) => fn(await tickControl(s)) }).catch((e: Error) => console.error(`paw keeper: sleep sweep of other spaces failed: ${e.message}`));
+  // Who is live in every other space this machine's manager runs — what the login fleet job brings back
+  // after a reboot (src/boot-live.ts). After the sleep sweep, so a sleeper is never recorded live.
+  await recordLiveElsewhere(primary, { skip, ctl: (s) => tickControl(s) }).catch((e: Error) => console.error(`paw keeper: recording other spaces' live agents failed: ${e.message}`));
 }
 
 async function globalUp(argv: string[]): Promise<void> {
@@ -71,30 +106,16 @@ async function globalUp(argv: string[]): Promise<void> {
   //    is logged NOT delivered. A fire is a DM, nothing else.
   // Neither waits on the other and a failure of either is logged, never fails the tick.
   const [silent] = await Promise.all([
-    import("./hangwatch.ts")
-      .then(async (m) => m.silentSpaces(await m.hangwatchSweep()))
-      .catch((e: Error) => (console.error(`paw keeper: hang watch failed: ${e.message}`), new Map<string, string>())),
+    keeperHangwatch().catch((e: Error) => (console.error(`paw keeper: hang watch failed: ${e.message}`), new Map<string, string>())),
     cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`)),
   ]);
   // GitHub PR activity → DMs from "github" (src/github-relay.ts): one sweep per machine over every space, after
   // global and whether or not bringing global up worked.
   const githubAfter = () =>
     import("./commands/github.ts").then((m) => m.githubKeeperSweep()).catch((e: Error) => console.error(`paw keeper: github sweep failed: ${e.message}`));
-  // The hibernation sweep of every OTHER space with opted-in agents (team2027, a remote mesh…): each on its own
-  // manager handle, only where this machine's manager already runs, failures isolated per space — and
-  // regardless of whether bringing global up worked.
-  // A space whose manager the hang watch just found silent is not asked again this tick: each ask would wait
-  // out the same timeout against the same hung manager (B8: two 10s resolves per tick) and slow every duty
-  // after it. Its revive list and live record stand until it answers; the hang watch reports it.
-  const othersAfter = async () => {
-    const skip = new Set([...silent.keys()].filter((s) => s !== space));
-    for (const s of skip) console.error(`paw keeper: ${s}'s manager didn't answer the hang watch (${silent.get(s)}) — not reviving, sleep-sweeping or recording it this tick`);
-    await revivePendingElsewhere(space, { skip }).catch((e: Error) => console.error(`paw keeper: reviving other spaces failed: ${e.message}`));
-    await sweepOtherSpaces(space, { skip }).catch((e: Error) => console.error(`paw keeper: sleep sweep of other spaces failed: ${e.message}`));
-    // Who is live in every other space this machine's manager runs — what the login fleet job brings back
-    // after a reboot (src/boot-live.ts). After the sleep sweep, so a sleeper is never recorded live.
-    await recordLiveElsewhere(space, { skip }).catch((e: Error) => console.error(`paw keeper: recording other spaces' live agents failed: ${e.message}`));
-  };
+  // The duties of every OTHER space with work here (team2027, a remote mesh…) — regardless of whether bringing global
+  // up worked.
+  const othersAfter = () => keeperOthers(space, silent);
   // The duties above run whatever becomes of global: a throw anywhere in bringing it up (its persona held on
   // `cwd:` by an older daemon included) must not end the GitHub relay or the other spaces' sweeps.
   try {
@@ -154,6 +175,9 @@ async function globalUp(argv: string[]): Promise<void> {
   } finally {
     await othersAfter();
     await githubAfter();
+    // The tick's handles, let go cleanly rather than cut by the exit — bounded: a rail still opening on a stalled link
+    // must not hold the tick (the exit after the tick cuts whatever is left).
+    await Promise.race([closeSharedManagerControls(), new Promise<void>((r) => setTimeout(r, TICK_CLOSE_MS))]);
   }
 }
 

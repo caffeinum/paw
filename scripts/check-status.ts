@@ -995,6 +995,69 @@ console.log("✓ keeper unstickDecision");
   assert(deliveredAt({ delivered: { last_active: 123 } }) === undefined && deliveredAt({}) === undefined && deliveredAt({ delivered: { last_active: "0001-01-01T00:00:00Z" } }) === undefined, "deliveredAt: absent / not a time / never → undefined, never a guess");
 }
 
+// ---- the inbox-lag read's held connection (src/status.ts LagLink). paw web's roster tick and the mailbox's office bridge
+// collect every 10s; each collect dialled and closed its own lag connection — 6 a minute per process, a steady share of
+// the ~49 reconnects/min the team2027 broker saw with its live count flat (2026-12-08).
+{
+  const { LagLink } = await import("../src/status.ts");
+  const { RENEW_BEFORE_SEC } = await import("../src/remote-creds.ts");
+  const fakeCreds = (expSec?: number) =>
+    `-----BEGIN NATS USER JWT-----\nx.${Buffer.from(JSON.stringify(expSec === undefined ? {} : { exp: expSec })).toString("base64url")}.y\n------END NATS USER JWT------\n`;
+  type FakeConn = { closed: boolean; closes: number; isClosed(): boolean; close(): Promise<void> };
+  const conns: FakeConn[] = [];
+  let exp: number | undefined;
+  let creds: string | undefined;
+  const link = new LagLink("lagcheck", "nats://127.0.0.1:1", {
+    dial: async () => {
+      const c: FakeConn = { closed: false, closes: 0, isClosed: () => c.closed, close: async () => void ((c.closed = true), c.closes++) };
+      conns.push(c);
+      return c as never;
+    },
+    creds: async () => creds,
+  });
+  creds = undefined; // an open mesh: no cred, nothing to renew
+  const first = await Promise.all([link.conn(), link.conn(), link.conn()]);
+  for (let i = 0; i < 30; i++) await link.conn();
+  assert(link.dials === 1 && first.every((c) => c === first[0]), `LagLink: 33 collects (3 at once) → ONE connection (${link.dials} dials)`);
+  conns[0]!.closed = true; // nats.js gave up reconnecting
+  const second = await link.conn();
+  assert(link.dials === 2 && second === (conns[1] as never), "LagLink: a connection that closed under it is dialled again on the next collect");
+  const now = Math.floor(Date.now() / 1000);
+  exp = now + RENEW_BEFORE_SEC + 600;
+  creds = fakeCreds(exp);
+  await link.close(); // a fresh link under a cred with an expiry
+  let threw = "";
+  await link.conn().catch((e: Error) => (threw = e.message));
+  assert(conns[1]!.closes === 1 && /closed/.test(threw), "LagLink: close() closes the held connection, and a closed link refuses to dial");
+  const renew = new LagLink("lagcheck", "nats://127.0.0.1:1", {
+    dial: async () => {
+      const c: FakeConn = { closed: false, closes: 0, isClosed: () => c.closed, close: async () => void ((c.closed = true), c.closes++) };
+      conns.push(c);
+      return c as never;
+    },
+    creds: async () => creds,
+  });
+  const a = (await renew.conn()) as unknown as FakeConn;
+  const b = (await renew.conn()) as unknown as FakeConn;
+  assert(renew.dials === 1 && a === b, "LagLink: a cred with time left is used again");
+  creds = fakeCreds(now + RENEW_BEFORE_SEC - 1);
+  await renew.close();
+  const near = new LagLink("lagcheck", "nats://127.0.0.1:1", {
+    dial: async () => {
+      const c: FakeConn = { closed: false, closes: 0, isClosed: () => c.closed, close: async () => void ((c.closed = true), c.closes++) };
+      conns.push(c);
+      return c as never;
+    },
+    creds: async () => creds,
+  });
+  const old = (await near.conn()) as unknown as FakeConn;
+  creds = fakeCreds(now + 7200);
+  const fresh = (await near.conn()) as unknown as FakeConn;
+  await new Promise((r) => setTimeout(r, 0));
+  assert(near.dials === 2 && fresh !== old && old.closes === 1 && !fresh.closed, "LagLink: a cred inside RENEW_BEFORE_SEC of its expiry is re-signed and re-dialled, the old connection closed after");
+  await near.close();
+}
+
 // Last: every block above (the keeper's and the SESSION one ran after this check and could not fail it).
 if (failures > 0) {
   console.error(`\n${failures} paw status check(s) failed`);

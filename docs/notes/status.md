@@ -324,3 +324,10 @@ refresh clears it. Tests: `check:status` (`---- problems: classify ----`), `chec
   by (mtime, size) (`transcriptMemo`); `transcriptPaths`' directory listings by dir mtime (`listDir`). The
   `ps -A` behind `liveSessionProcsMany` is async now (it ran on paw web's event loop). Warm collect on a
   148-agent copy: ~200ms → ~110ms CPU, rows identical. `check:status` covers invalidation.
+- **2026-12-08: a poller holds its lag connection.** `collectStatus` opened a connection for the INBOX lag read (local:
+  the space's admin cred, one listing; remote: paw's consumer-INFO-only `lagReaderCreds`, per-durable reads) and
+  closed it after, once per collect. That is right for the one-shot CLI. For paw web (every 10s while a tab is open)
+  and the mailbox's office bridge (every 10s) it was a dial and a close every tick, 6 connections a minute per process
+  on the shared broker. `CollectOpts.lag` takes a `LagLink`: the reads ride one held connection, dialled again only
+  when it closed or its cred is within `RENEW_BEFORE_SEC` of expiry, and closed with the process. check:status
+  "LagLink" (33 collects → one dial; a closed connection or an expiring cred → one re-dial).

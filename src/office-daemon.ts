@@ -23,7 +23,7 @@ import { bridgeStatePath, officeLinkPath, readBridgeState, readOfficeLink, write
 import { rosterRows, type RosterPresence } from "./office-roster.ts";
 import { humanPeer } from "./names.ts";
 import { isRemoteSpace } from "./server.ts";
-import { collectStatus, type AgentStatus } from "./status.ts";
+import { LagLink, collectStatus, type AgentStatus } from "./status.ts";
 
 const LINK_POLL_MS = 10_000;
 const ROWS_MS = 10_000;
@@ -243,6 +243,8 @@ function wire(space: string, server: string, link: OfficeLink, log: (line: strin
   tapSpeech(space, ep, bridge, names, log);
 
   const background = new BackgroundReader(space, log);
+  /** The 10s roster's inbox-lag reads ride one held connection, never a dial per read (src/status.ts LagLink). */
+  const lag = new LagLink(space, server);
   let rowsError = "";
   let rowsBusy = false;
   let gitAt = 0;
@@ -252,7 +254,7 @@ function wire(space: string, server: string, link: OfficeLink, log: (line: strin
     rowsBusy = true;
     try {
       const withGit = Date.now() - gitAt >= GIT_MS;
-      const { rows } = await collectStatus(space, await sharedManagerControl(space, server), { roster: () => ep.getRoster(), git: withGit });
+      const { rows } = await collectStatus(space, await sharedManagerControl(space, server), { roster: () => ep.getRoster(), git: withGit, lag });
       if (withGit) {
         gitAt = Date.now();
         gitOf.clear();
@@ -292,7 +294,7 @@ function wire(space: string, server: string, link: OfficeLink, log: (line: strin
     fastAt = Date.now();
     rowsBusy = true;
     try {
-      const { rows } = await collectStatus(space, await sharedManagerControl(space, server), { roster: () => ep.getRoster(), git: false, only: (all) => new Set(all.filter((n) => want.has(n))) });
+      const { rows } = await collectStatus(space, await sharedManagerControl(space, server), { roster: () => ep.getRoster(), git: false, only: (all) => new Set(all.filter((n) => want.has(n))), lag });
       for (const r of rows) r.git = gitOf.get(r.name);
       bridge.patchRows(background.annotate(withPresence(rows, ep.getRoster() as PresenceLike[])));
       fastError = "";
@@ -318,6 +320,7 @@ function wire(space: string, server: string, link: OfficeLink, log: (line: strin
     clearInterval(tickTimer);
     const left = await bridge.shutdown(leave);
     if (leave) log(`walked ${left} agent(s) out of ${link.url}/o/${link.office}`);
+    await lag.close();
     await ep.stop().catch(() => {});
   };
 }
