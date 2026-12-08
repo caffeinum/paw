@@ -21,6 +21,7 @@
  * Pure: no tty, no mesh. check:chat asserts it.
  */
 import { forwardId } from "./forward-mark.ts";
+import { FAIL, OK, reasonOf, secsText } from "./ux.ts";
 import { displayWidth, sliceWidth } from "./width.ts";
 
 /** One message between the target and someone else, in the shape the view renders. */
@@ -214,4 +215,44 @@ export function mergeByTs<T>(entries: readonly T[], from: number, to: number, ad
   }
   out.push(...queue, ...entries.slice(to));
   return out;
+}
+
+/** A failure still going after this long is said again, with its count — a persistent one never goes quiet. */
+export const FOLD_REMIND_MS = 10 * 60_000;
+
+/**
+ * One background step of the messages view (a read-back after a reconnect, a cred renewal) that keeps
+ * failing through ONE outage, said once: the first failure with its reason, then nothing until it works
+ * again (`✓ … back`) or {@link FOLD_REMIND_MS} passes (said again, counted). Operator, 2026-12-07: a
+ * broker stall printed the same red read-back and renew lines dozens of times. Pure: time is passed in.
+ */
+export class FailureFold {
+  private since: number | undefined;
+  private saidAt = 0;
+  private fails = 0;
+
+  private readonly what: string;
+
+  constructor(what: string) {
+    this.what = what;
+  }
+
+  fail(e: Error, now: number): string | undefined {
+    this.fails++;
+    if (this.since === undefined) {
+      this.since = this.saidAt = now;
+      return `${FAIL} ${this.what} failing (${reasonOf(e.message)}) — retrying, says when it works again (${e.message})`;
+    }
+    if (now - this.saidAt < FOLD_REMIND_MS) return undefined;
+    this.saidAt = now;
+    return `${FAIL} ${this.what} still failing after ${secsText(now - this.since)} — ${this.fails} tries, last: ${e.message}`;
+  }
+
+  ok(now: number): string | undefined {
+    if (this.since === undefined) return undefined;
+    const line = `${OK} ${this.what} back after ${secsText(now - this.since)} (${this.fails} failed ${this.fails === 1 ? "try" : "tries"})`;
+    this.since = undefined;
+    this.fails = 0;
+    return line;
+  }
 }

@@ -24,8 +24,24 @@ export const RETRY = "↻";
 /** The fixed reason words a connection problem is described with. Nothing else leaks to a screen. */
 export type ReasonWord = "connection refused" | "no answer" | "hung up" | "no route" | "dns failed" | "rejected credentials" | "reconnecting";
 
+/**
+ * nats-server's `Authentication Timeout`: the client didn't finish CONNECT within the broker's
+ * auth_timeout — a slow or stalled link (a Fly proxy holding TLS handshakes, 2026-12-07), not a
+ * refusal. nats.js still raises it as an `AuthorizationError`, so it is matched before
+ * {@link CREDENTIAL_REFUSAL_RE}, never by it.
+ */
+export const HANDSHAKE_STALL_RE = /authentication timeout/i;
+const CREDENTIAL_REFUSAL_RE = /authoriz|authenticat|permission|not permitted|denied|expired|revoked|bad (creds|jwt)|invalid (creds|jwt|token)/i;
+
+/** The broker (or the credential itself) refused us: a rejected / expired / revoked credential or a
+ *  denied subject. Retrying cannot change that answer. A handshake that ran out of time is not one. */
+export function isCredentialRefusal(text: string): boolean {
+  return !HANDSHAKE_STALL_RE.test(text) && CREDENTIAL_REFUSAL_RE.test(text);
+}
+
 const REASONS: Array<[RegExp, ReasonWord]> = [
-  [/authoriz|authenticat|permission|not permitted|denied|expired|revoked|bad (creds|jwt)|invalid (creds|jwt|token)/i, "rejected credentials"],
+  [HANDSHAKE_STALL_RE, "no answer"],
+  [CREDENTIAL_REFUSAL_RE, "rejected credentials"],
   [/ECONNREFUSED|connection refused/i, "connection refused"],
   [/ENETUNREACH|EHOSTUNREACH|ENETDOWN|no route/i, "no route"],
   [/ENOTFOUND|EAI_AGAIN|getaddrinfo/i, "dns failed"],

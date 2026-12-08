@@ -59,6 +59,21 @@ index 2ea05a3e9b59d03f924550ad6427ba3ba75e2d7c..8bfe316910de18666712758c26ccc46d
          }
      }
      /** Fetch, broker-prove and adopt the source credential, then refresh the same connection
+diff --git a/dist/endpoint-dial.js b/dist/endpoint-dial.js
+index 6e3bbce47234da9467e36bc2b23f9a1907527a4a..34c1d62b27bdad3a51bdff996e8c9a5e531efc48 100644
+--- a/dist/endpoint-dial.js
++++ b/dist/endpoint-dial.js
+@@ -452,6 +452,10 @@ function classifyProbeFailure(e, opts, authRequired = false, otherwise = "unreac
+     }
+     if (e instanceof UserAuthenticationExpiredError)
+         return { ok: false, reason: "stale-auth" };
++    // paw: nats-server's "Authentication Timeout" is a CONNECT its auth_timeout cut off — a stalled
++    // link (TLS held by a proxy), not a refusal; nats.js still raises it as an AuthorizationError.
++    if (e instanceof AuthorizationError && /authentication timeout/i.test(e.message))
++        return { ok: false, reason: "timeout" };
+     // The broker answered but rejected these creds (so it IS up) — auth-required, not stale-auth.
+     if (e instanceof AuthorizationError)
+         return { ok: false, reason: "auth-required" };
 diff --git a/dist/endpoint-presence.js b/dist/endpoint-presence.js
 index 65105c457c3264b1867ec3b73023488e3a9137f1..3b74a6f7901ae2fe2506450cc1b3d9c50d90090a 100644
 --- a/dist/endpoint-presence.js

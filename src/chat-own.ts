@@ -332,7 +332,9 @@ async function readAgentTrafficRemote(
  * `chat-peers` tap cred — subscribe only, 5 minutes. Before it runs out, the tap re-reads `ids()` (a
  * restarted agent has a new one), signs a fresh cred and opens the new connection BEFORE closing the old
  * (no gap; duplicates dedup by id downstream). `onGap(false/true)` hears the connection drop and come
- * back, so the caller can read the gap back. Returns stop. A no-op on an open mesh.
+ * back, so the caller can read the gap back. `o.onRenew` hears every renewal's outcome (no error =
+ * renewed) so a caller can fold an outage's failures; without it a failed renewal goes to `onError`.
+ * Returns stop. A no-op on an open mesh.
  */
 export async function tapAgentTraffic(
   space: string,
@@ -342,7 +344,7 @@ export async function tapAgentTraffic(
   handler: TapHandler,
   onError: (e: Error) => void,
   onGap: (connected: boolean) => void,
-  o: { deps?: PeerDeps; tickMs?: number; onOmitted?: (n: number, lastSeen: number) => void } = {},
+  o: { deps?: PeerDeps; tickMs?: number; onOmitted?: (n: number, lastSeen: number) => void; onRenew?: (e?: Error) => void } = {},
 ): Promise<() => Promise<void>> {
   if (!isRemoteSpace(space)) return async () => {};
   const deps = o.deps ?? realDeps;
@@ -393,10 +395,11 @@ export async function tapAgentTraffic(
       .then((fresh) => {
         const old = cur.nc;
         Object.assign(cur, fresh);
+        o.onRenew?.();
         if (stopped) return fresh.nc.close();
         return old.close();
       })
-      .catch((e: Error) => onError(new Error(`paw: couldn't renew the messages view's chat-peers cred for ${agent}: ${e.message}`)))
+      .catch((e: Error) => (o.onRenew ? o.onRenew(e) : onError(new Error(`paw: couldn't renew the messages view's chat-peers cred for ${agent}: ${e.message}`))))
       .finally(() => (renewing = false));
   }, o.tickMs ?? 30_000);
   renew.unref();

@@ -189,6 +189,10 @@ console.log("classifyMiss: only cotal's EP_UNANSWERED marker is silence");
   );
   assert(JSON.stringify(v({ error: "connect ECONNREFUSED 127.0.0.1:4222" })) === JSON.stringify({ kind: "unreachable", why: "connection refused" }), "connection refused → unreachable (the broker, not the manager)");
   assert(JSON.stringify(v({ error: "Authorization Violation" })) === JSON.stringify({ kind: "blind", why: "rejected credentials" }), "rejected credentials after the broker answered → blind (the watch can't judge), never unreachable");
+  {
+    const stall = v({ error: "Authentication Timeout" }) as { kind: string; why: string };
+    assert(stall.kind !== "blind" && /^no answer/.test(stall.why), "nats' Authentication Timeout (CONNECT cut off by auth_timeout) reads `no answer`, never blind on rejected credentials", stall);
+  }
   assert(
     JSON.stringify(v({ error: 'Permissions Violation for Publish to "ep.inst.x.y.ps"' })) === JSON.stringify({ kind: "blind", why: "rejected credentials" }) && JSON.stringify(v({ error: "user authentication expired" })) === JSON.stringify({ kind: "blind", why: "rejected credentials" }),
     "a permission / expired-auth refusal on the rail → blind",

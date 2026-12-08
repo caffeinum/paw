@@ -95,7 +95,7 @@ const POLL_MS = 2000; // how often --watch re-reads the DM stream (mirrors `log 
 async function watchInbox(space: string, server: string, agents: string[]): Promise<void> {
   const ep = await observerEndpoint(space, server);
   // A tail runs for hours: one line per sustained streak, not one per failed rebind (src/conn-state.ts).
-  logConn(ep, (l) => console.error(l.level === "recovered" ? c.dim(l.text) : c.red(l.text)));
+  logConn(ep, (l) => console.error(l.level === "recovered" ? c.dim(l.text) : c.red(l.text)), space);
   await ep.start();
   console.log(c.dim(`# ${humanPeer(space)} · watching for new DMs (Ctrl-C to stop)`));
 

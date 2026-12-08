@@ -1691,7 +1691,7 @@ async function web(argv: string[]): Promise<void> {
   // recipient's bare id. Still never registers presence and never consumes — see src/feed.ts.
   const ep = await observerEndpoint(space, server, { watchPresence: true });
   // One line per sustained streak, not one per failed presence rebind (src/conn-state.ts).
-  logConn(ep, (l) => console.error(l.level === "recovered" ? l.text : c.red(l.text)));
+  logConn(ep, (l) => console.error(l.level === "recovered" ? l.text : c.red(l.text)), space);
   await ep.start();
   // The roster tick reads this endpoint's presence view; the first tick must not read it unhydrated.
   if ((await ep.waitForPresenceSnapshot(5000)) === "timeout") console.error(c.yellow("⚠ presence not loaded in 5s — the first roster may be incomplete"));

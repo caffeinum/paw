@@ -25,7 +25,7 @@ const NEVER_RETRY = /authori[sz]ation|permission|denied|forbidden|not registered
 
 /** The wait before self-retry `attempt` (1-based) of a failed connect, or undefined: don't retry. */
 export function bootRetry(message: string, attempt: number): number | undefined {
-  if (NEVER_RETRY.test(message) || !TRANSIENT_CONNECT.test(message)) return undefined;
+  if (!HANDSHAKE_STALL_RE.test(message) && (NEVER_RETRY.test(message) || !TRANSIENT_CONNECT.test(message))) return undefined;
   return Math.min(BOOT_RETRY_MAX_MS, BOOT_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
 }
 export const BOOT_RETRY_BASE_MS = 5_000;
@@ -39,7 +39,7 @@ export const ok = <T>(v: T): Slot<T> => ({ s: "ok", v });
 export const failed = <T>(msg: string): Slot<T> => ({ s: "err", msg });
 
 export { LOADER } from "./ux.ts";
-import { FAIL, LOADER, reasonWord, secsText } from "./ux.ts";
+import { FAIL, HANDSHAKE_STALL_RE, LOADER, reasonWord, secsText } from "./ux.ts";
 
 /** A slot as text: a dim `◌` while loading, the value once known, a red `✕ <why>` on failure. */
 export function slotText<T>(slot: Slot<T>, fmt: (v: T) => string, style: { dim(s: string): string; red(s: string): string }): string {
