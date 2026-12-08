@@ -213,10 +213,15 @@ change:
 | `paw:mailbox` connections | 31 | 2 |
 | JetStream API at rest | 32.7 req/s | 0.7 req/s |
 | JetStream API errors | 4.02/s | 0.02/s |
-| DM sent during a 12s cut of this machine's link | woke after 50s (one run) | woke after 4–48s (four runs) |
+| 3 DMs sent during a 12s cut of this machine's link | wake triggered 50s after the link returned, read 56s after | triggered 3s after (4–48s over four earlier runs), read 69s after |
+| those DMs as the woken seat read them | 3 of 3 once, 0 lost, 0 twice | 3 of 3 once, 0 lost, 0 twice |
+| a DM at rest | wake 0.4s, read 6s after the send, once | wake 0.4s, read 4s after the send, once |
 
-The wake row is reported, not an improvement: both columns are dominated by the broker guard's full-jitter redial after
-the link returns (up to 60s), so the e2e bounds it only for liveness (D1 ≤ 90s). The 2 connections are the watch and the
+The cut row is reported, not an improvement. The trigger is earlier now (the watch's reconnect is a gap, read at once),
+but the stand-ins' own connections may still be held by the broker guard then: in the final run the yield's presence
+write timed out, the wake failed once and `retryDelayMs(1)` waited 60s, so the DMs were read LATER than on main. A wake
+that fails on a link that just came back should be retried when the link answers, not after a fixed minute (open).
+The e2e bounds the trigger only for liveness (D1 ≤ 90s) and the read exactly-once (D1b, E2). The 2 connections are the watch and the
 mailbox's ps rail. What stays is one stand-in presence per sleeper (cotal gives
 every endpoint its own connection, ~0.5 msgs/s of presence each). Tests: check:sleep W1–W12 (fake connections: one dial
 for 30, no re-dial on the same set, make-before-break re-dial with no gap, reconnect and close gaps, dial back-off,
@@ -225,9 +230,9 @@ count API calls by /jsz and fail on main (7 calls + 1 error for an empty read, 1
 S1–S3 cover a real reconnect and a real close.
 
 The main column of the C row (keeper connections a tick, testing.md) came from the e2e's `--keeper` mode adapted to
-main's inline duties — main has no `keeperHangwatch`/`keeperOthers` to import. The e2e has no `claude`: a wake fails at
-the manager, so it guards the wake TRIGGER and the broker's bill, never the re-delivery (check:sleep's forward checks
-and the chaos B-oracles do).
+main's inline duties — main has no `keeperHangwatch`/`keeperOthers` to import. A woken seat is
+scripts/fixtures/claude-seat-stub.mjs as `claude` (cotal's real seat, no model): it answers each DM it reads, so its
+`replied <token>` lines count what the seat got — 0 is a lost DM, 2 a duplicate.
 
 ### Review fixes (same day, before merge)
 

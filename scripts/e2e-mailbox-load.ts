@@ -19,24 +19,27 @@
  *   A  at rest: connections by name, JS API req/s (+ errors), msgs/s by name, connections closed per minute;
  *   B  the dialog view: the web observer's msgs/s and the JS API req/s while it is polled;
  *   C  the keeper's other-space duties for this space (hang-watch probe, sleep sweep, live record): connections per tick;
- *   D  the link cut: this machine's link drops for E2E_CUT_S; a DM to a sleeper lands meanwhile (another machine's): its
- *      wake is still triggered after the link returns, every stand-in comes back once, the mailbox stays bounded, and
- *      the "you" connections are as many as before — never two for one process.
+ *   D  the link cut: this machine's link drops for E2E_CUT_S; E2E_CUT_DMS DMs to one sleeper land meanwhile (another
+ *      machine's): its wake is still triggered after the link returns, the woken seat reads each of them EXACTLY once
+ *      (none lost, none twice), the other stand-ins come back once each, the mailbox stays bounded, and the "you"
+ *      connections are as many as before — never two for one process;
+ *   E  a DM to another sleeper at rest: its wake latency, and the woken seat reads it exactly once.
  *
- * NOT tested here: the re-delivery itself. There is no `claude` on PATH, so a wake reaches the manager and fails; "backlog
- * re-published once, no lost or duplicate DMs" is check:sleep's (planSleepForward, the forwarded-seq record, msgID dedup)
- * and the chaos suite's B-oracles. This run guards the TRIGGER and the broker's bill.
+ * The woken seats: `claude` on the manager's PATH is scripts/fixtures/claude-seat-stub.mjs (cotal's real seat from the
+ * pinned plugin's cache, no model, no login), as in e2e:authed-spawn. Each DM says `reply with just the word: <token>`;
+ * the stub answers every DM it is handed, so its `replied <token>` lines count what the seat read: 0 = lost, 2+ = a
+ * duplicate. The cotal-mesh marketplace at paw's pin comes from E2E_COTAL_MESH_CLONE (a clone at that commit) or ssh.
  *
  *   COTAL_BIN=<cotal-ai@<repo's cotal>>/dist/cotal.js node scripts/e2e-mailbox-load.ts
  *
  * E2E_SLEEPERS (30), E2E_CHATS (3), E2E_WINDOW_S (60), E2E_DMS (3000), E2E_POSTS (600), E2E_KEEPER_TICKS (3),
- * E2E_CUT_S (12), E2E_REPORT_ONLY=1 (print, assert nothing), E2E_REPORT=<file> (the measurements, for a before/after), E2E_KEEP=1
+ * E2E_CUT_S (12), E2E_CUT_DMS (3), E2E_REPORT_ONLY=1 (print, assert nothing), E2E_REPORT=<file> (the measurements, for a before/after), E2E_KEEP=1
  * (keep the temp dir). Isolated: own brokers,
  * PAW_HOME, COTAL_HOME, HOME, XDG_CONFIG_HOME, CLAUDE_CONFIG_DIR; PAW_SPACE a decoy; nothing reads or writes ~/.paw, ~/.cotal
  * or ~/.claude, and nothing dials 127.0.0.1:4222.
  */
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect as netConnect, createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +50,7 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // ── helper modes (re-exec'd under the test env: NODE_EXTRA_CA_CERTS is read at node startup) ─────────────────────────────
 if (process.argv[2] === "--seed") {
   // N sleep records THIS machine hosts: persona here (its folder registers it; opted into sleep, so the keeper's sweep
-  // reads the space), this machine's manager instance, an old seat id. No `claude` on PATH: a wake reaches the manager,
-  // whose refusal is loud and quick, and the stand-in stays up — the trigger is what the run looks at.
+  // reads the space), this machine's manager instance, an old seat id. A wake spawns the stub `claude` (see the header).
   const [, , , space, nStr, folder] = process.argv;
   const core = await import("@cotal-ai/core");
   const { localManagerInstanceId } = await import("../src/hosted.ts");
@@ -186,7 +188,8 @@ if (process.argv[2] === "--proxy") {
 if (process.argv[2] === "--dm-direct") {
   // ANOTHER machine's DM to a sleeper while this machine's link is down: straight to the broker (not the proxy), on the
   // stand-in's own subject, as a sender holding its roster entry publishes it.
-  const [, , , space, name, server] = process.argv;
+  const [, , , space, name, server, ...texts] = process.argv;
+  if (!texts.length) throw new Error("--dm-direct: no text to send");
   await import("../src/broker-guard-nats.ts");
   const { CotalEndpoint, DEV_OWNER } = await import("@cotal-ai/core");
   const { humanEndpointAuth } = await import("../src/addressing.ts");
@@ -196,7 +199,7 @@ if (process.argv[2] === "--dm-direct") {
   const ep = new CotalEndpoint({ space: space!, servers: server!, ...(await humanEndpointAuth(space!, "operator")), card: { name: "e2e-elsewhere", kind: "endpoint" }, registerPresence: false, consume: false, watchPresence: false });
   ep.on("error", () => {});
   await ep.start();
-  await ep.unicast(`${DEV_OWNER}.${actor}`, "are you there? (sent while your machine was cut off)");
+  for (const text of texts) await ep.unicast(`${DEV_OWNER}.${actor}`, text);
   await ep.stop();
   process.exit(0);
 }
@@ -209,6 +212,7 @@ const DMS = Number(process.env.E2E_DMS ?? 3000);
 const POSTS = Number(process.env.E2E_POSTS ?? 600);
 const KEEPER_TICKS = Number(process.env.E2E_KEEPER_TICKS ?? 3);
 const CUT_S = Number(process.env.E2E_CUT_S ?? 12);
+const CUT_DMS = Number(process.env.E2E_CUT_DMS ?? 3);
 const REPORT_ONLY = process.env.E2E_REPORT_ONLY === "1";
 /** The bounds. None scales with N: what grows with the sleepers is one stand-in presence each (a presence is its own
  *  principal under auth; cotal gives every endpoint its own connection). */
@@ -228,6 +232,11 @@ const MAX_KEEPER_CONNS_PER_TICK = 5;
  *  23s and 48s over four runs (12s cut). Bounded by that cap + one owed read's 15s back-off + 15s of slack: a wake that
  *  still hasn't fired by then is not the jitter. */
 const MAX_WAKE_AFTER_LINK_S = 90;
+/** E: a DM to a sleeper at rest rides the live watch — its wake is not a backlog read. */
+const MAX_WAKE_AT_REST_S = 15;
+/** How long a woken seat has to read its DMs, and how long after the last one a duplicate is still waited for. */
+const DELIVER_WAIT_MS = 180_000;
+const DUP_GRACE_MS = 30_000;
 /** B: while the dialog is polled, new traffic keeps arriving (the live fleet never stops), this many DMs + posts every
  *  third poll — the incremental window must read only what is new. */
 const B_TRICKLE = { dms: 20, posts: 5 };
@@ -266,7 +275,36 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramg
 const remoteRoot = dir("remote");
 const localRoot = dir("local");
 const agentDir = dir("agent");
-const PATH = [dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+execFileSync("git", ["init", "-q"], { cwd: agentDir });
+// The claude config the manager's seats read (as e2e:authed-spawn): the cotal-mesh marketplace declared + recorded at
+// paw's pin, the org's channel policy allowing the plugin; the fake `claude` runs cotal's seat from it.
+const cc = dir("claude");
+const stubBin = dir("bin");
+{
+  const { COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, PLUGIN_PINS, connectorVersion } = await import("../src/cotal-plugin.ts");
+  const sha = PLUGIN_PINS[connectorVersion()];
+  if (!sha) throw new Error(`paw pins no cotal-mesh commit for cotal ${connectorVersion()}`);
+  const clone = join(cc, "plugins", "marketplaces", COTAL_MARKETPLACE);
+  const given = process.env.E2E_COTAL_MESH_CLONE;
+  if (given) {
+    const head = execFileSync("git", ["-C", given, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    if (head !== sha) throw new Error(`E2E_COTAL_MESH_CLONE ${given} is at ${head}, not paw's pin ${sha}`);
+    cpSync(given, clone, { recursive: true });
+  } else {
+    mkdirSync(clone, { recursive: true });
+    const git = (...a: string[]) => execFileSync("git", ["-C", clone, ...a], { stdio: ["ignore", "ignore", "inherit"], timeout: 300_000 });
+    git("init", "-q");
+    git("remote", "add", "origin", `ssh://${COTAL_MARKETPLACE_URL.replace(":", "/")}`);
+    git("fetch", "-q", "--depth", "1", "origin", sha);
+    git("-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD");
+  }
+  const source = { source: "git", url: COTAL_MARKETPLACE_URL, ref: sha };
+  writeFileSync(join(cc, "settings.json"), JSON.stringify({ extraKnownMarketplaces: { [COTAL_MARKETPLACE]: { source } } }), { mode: 0o600 });
+  writeFileSync(join(cc, "plugins", "known_marketplaces.json"), JSON.stringify({ [COTAL_MARKETPLACE]: { source, installLocation: clone, lastUpdated: new Date().toISOString() } }), { mode: 0o600 });
+  writeFileSync(join(cc, "remote-settings.json"), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins: [{ marketplace: COTAL_MARKETPLACE, plugin: "cotal" }] }), { mode: 0o600 });
+  symlinkSync(join(REPO, "scripts", "fixtures", "claude-seat-stub.mjs"), join(stubBin, "claude"));
+}
+const PATH = [stubBin, dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
 const common: NodeJS.ProcessEnv = { PATH, LANG: "en_US.UTF-8", COTAL_SKIP_CONNECTOR_SEED: "1", COTAL_TELEMETRY_DISABLED: "1", COTAL_NO_PROMPT: "1", NODE_EXTRA_CA_CERTS: cert };
 const brokerEnv: NodeJS.ProcessEnv = { ...common, HOME: dir("broker-home"), XDG_CONFIG_HOME: dir("broker-home", ".config"), COTAL_HOME: dir("broker-cotal"), CLAUDE_CONFIG_DIR: dir("broker-claude") };
 const env: NodeJS.ProcessEnv = {
@@ -280,7 +318,7 @@ const env: NodeJS.ProcessEnv = {
   PAW_CONN_MACHINE: "e2e",
   COTAL_HOME: dir("cotal-home"),
   XDG_CONFIG_HOME: dir("xdg"),
-  CLAUDE_CONFIG_DIR: dir("claude"),
+  CLAUDE_CONFIG_DIR: cc,
 };
 const direct = `tls://localhost:${port}`;
 const viaProxy = `tls://localhost:${pport}`;
@@ -407,6 +445,23 @@ const standInsUp = () => {
   const d = join(env.PAW_HOME!, "spaces", R, "sleep");
   return existsSync(d) ? readdirSync(d).filter((f) => f.endsWith(".beacon")).length : 0;
 };
+/** What the woken seats read: the stub answers each DM it is handed with one `replied <token> to …` line. */
+const stubLog = () => {
+  const f = join(cc, "claude-seat-stub.log");
+  return existsSync(f) ? readFileSync(f, "utf8") : "";
+};
+const readCount = (token: string) => stubLog().split("\n").filter((l) => l.includes(`: replied ${token} to `)).length;
+/** Wait until every token was read once (`allAt`: when, else undefined), then DUP_GRACE_MS more for a second copy;
+ *  how many times each was read. */
+async function deliveries(tokens: string[]): Promise<{ seen: number[]; allAt?: number }> {
+  const all = await until(() => tokens.every((t) => readCount(t) >= 1), DELIVER_WAIT_MS, 500);
+  const allAt = all ? Date.now() : undefined;
+  await pause(DUP_GRACE_MS);
+  return { seen: tokens.map(readCount), ...(allAt ? { allAt } : {}) };
+}
+const deliveryLine = (tokens: string[], seen: number[]) =>
+  `${seen.filter((n) => n === 1).length}/${tokens.length} read once, ${seen.filter((n) => n === 0).length} lost, ${seen.filter((n) => n > 1).length} duplicated (${seen.join(",")})`;
+const wokeLine = (name: string, from: number) => new RegExp(`woke ${name} — .*re-delivered (\\d+) DM`).exec(sleepLog().slice(from))?.[1];
 const web = (path: string) => fetch(`http://127.0.0.1:${webPort}${path}`);
 let wsSocket: Socket | undefined;
 const openTab = () =>
@@ -547,7 +602,8 @@ try {
   const logAt = sleepLog().length;
   await proxyCut();
   await pause(2000);
-  must("the DM from elsewhere", self("--dm-direct", R, "sleeper7", direct));
+  const cutTokens = Array.from({ length: CUT_DMS }, (_, i) => `cut${i}x${tag}`);
+  must("the DMs from elsewhere", self("--dm-direct", R, "sleeper7", direct, ...cutTokens.map((t) => `reply with just the word: ${t}`)));
   await pause(Math.max(0, CUT_S * 1000 - 2000));
   await proxyUp();
   const tUp = Date.now();
@@ -555,7 +611,12 @@ try {
   const woke = await until(() => existsSync(waking) || /(wake of|NOT waking|woke) sleeper7\b/.test(sleepLog().slice(logAt)), 120_000, 500);
   const wokeAfter = (Date.now() - tUp) / 1000;
   ok(`D1 a DM that landed while the link was down still triggers its sleeper's wake once the link is back, within ${MAX_WAKE_AFTER_LINK_S}s`, woke && wokeAfter <= MAX_WAKE_AFTER_LINK_S, woke ? `after ${wokeAfter.toFixed(0)}s` : sleepLog().slice(logAt).trim().split("\n").slice(-3).join(" | "));
-  const expectStandIns = N; // sleeper7's wake fails (no claude here) and goes back to waiting: its stand-in stays up
+  const { seen: cutSeen, allAt: cutReadAt } = await deliveries(cutTokens);
+  say(`  sleeper7: wake triggered ${wokeAfter.toFixed(0)}s after the link returned; its seat read the ${CUT_DMS} DMs: ${deliveryLine(cutTokens, cutSeen)}${cutReadAt ? `, all read ${((cutReadAt - tUp) / 1000).toFixed(0)}s after the link returned` : ""}; the host said: re-delivered ${wokeLine("sleeper7", logAt) ?? "(no woke line)"} DM(s)`);
+  ok(`D1b the woken seat read every DM sent during the cut exactly once (${CUT_DMS}: none lost, none twice)`, cutSeen.every((n) => n === 1), deliveryLine(cutTokens, cutSeen));
+  // sleeper7 is awake: its stand-in is retired (N-1 beacons), and its own seat connects under the same name — so the
+  // broker sees N `cotal:sleeper<i>` connections, one per name.
+  const expectStandIns = N;
   const back = await until(async () => count(await connz(), isStandIn) >= expectStandIns && count(await connz(), (n) => n === HUMAN) >= humans0, 180_000, 2000);
   let worstHumans = 0;
   let worstMailbox = 0;
@@ -567,10 +628,23 @@ try {
   }
   const d1 = await connz();
   say(`  after: ${table(d1)}`);
-  ok(`D2 every stand-in is back after the cut, once each (${expectStandIns})`, back && count(d1, isStandIn) === expectStandIns, `${count(d1, isStandIn)}`);
+  const sleeperNames = d1.filter((c) => isStandIn(c.name ?? "")).map((c) => c.name);
+  ok(`D2 every stand-in is back after the cut, once each (${N - 1} stand-ins + sleeper7's seat, one connection per name)`, back && sleeperNames.length === expectStandIns && new Set(sleeperNames).size === expectStandIns && standInsUp() === N - 1, `${sleeperNames.length} connections, ${new Set(sleeperNames).size} names, ${standInsUp()} stand-ins`);
   ok(`D3 the "you" connections are as many as before the cut — never two for one process (${humans0})`, worstHumans === humans0 && count(d1, (n) => n === HUMAN) === humans0, `before ${humans0}, at most ${worstHumans} after`);
   ok(`D4 the chat echo taps are as many as before the cut (${echos0})`, count(d1, (n) => n === "cotal:chat-echo") === echos0, `${count(d1, (n) => n === "cotal:chat-echo")}`);
   ok(`D5 the mailbox still holds ≤ ${MAX_MAILBOX_CONNS} paw:mailbox connections after the cut`, worstMailbox <= MAX_MAILBOX_CONNS, `at most ${worstMailbox}`);
+
+  // ── E: a DM to a sleeper at rest — the live watch's wake ────────────────────────────────────────────────────────────
+  const eAt = sleepLog().length;
+  const restToken = `rest0x${tag}`;
+  const te = Date.now();
+  must("the DM at rest", self("--dm-direct", R, "sleeper3", direct, `reply with just the word: ${restToken}`));
+  const eWoke = await until(() => existsSync(join(env.PAW_HOME!, "spaces", R, "sleep", "sleeper3.waking")) || /(wake of|NOT waking|woke) sleeper3\b/.test(sleepLog().slice(eAt)), 120_000, 250);
+  const eWokeAfter = (Date.now() - te) / 1000;
+  const { seen: restSeen, allAt: restReadAt } = await deliveries([restToken]);
+  say(`\nE. a DM to sleeper3 at rest: wake triggered ${eWoke ? `${eWokeAfter.toFixed(1)}s` : "never"} after the send; its seat read it: ${deliveryLine([restToken], restSeen)}${restReadAt ? `, ${((restReadAt - te) / 1000).toFixed(0)}s after the send` : ""}; the host said: re-delivered ${wokeLine("sleeper3", eAt) ?? "(no woke line)"} DM(s)`);
+  ok(`E1 a DM at rest triggers its sleeper's wake within ${MAX_WAKE_AT_REST_S}s`, eWoke && eWokeAfter <= MAX_WAKE_AT_REST_S, eWoke ? `after ${eWokeAfter.toFixed(1)}s` : "never");
+  ok(`E2 the woken seat read the DM exactly once`, restSeen[0] === 1, deliveryLine([restToken], restSeen));
 } finally {
   wsSocket?.destroy();
   for (const c of children.slice().reverse()) await stopProc(c);
