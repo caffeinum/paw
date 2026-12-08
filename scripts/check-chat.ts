@@ -936,6 +936,59 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   }
 
   {
+    // The operator's screenshot, 2026-12-07 (Fly proxy stalling TLS handshakes): nats-server's
+    // "Authentication Timeout" — CONNECT not finished within auth_timeout — printed "the mesh rejected our
+    // credentials … paw mesh add --force", then the mesh came back by itself 8m later. A slow link, not a refusal.
+    const { isAuthRefusal } = await import("../src/conn-state.ts");
+    const { reasonWord, isCredentialRefusal } = await import("../src/ux.ts");
+    const natsAuthErr = (m: string) => Object.assign(new Error(m), { name: "AuthorizationError" });
+    const stalls = [
+      natsAuthErr("Authentication Timeout"),
+      natsAuthErr("'Authentication Timeout'"),
+      new Error("mesh connection closed: Authentication Timeout - re-establishing"),
+      new Error("Client network socket disconnected before secure TLS connection was established"),
+    ];
+    for (const e of stalls) {
+      assert(!isAuthRefusal(e) && classifyEndpointError(e) === "transient", `auth-timeout: \`${e.name}: ${e.message}\` is a transient stall, never a credential refusal`);
+      assert(reasonWord(e.message) !== "rejected credentials", `auth-timeout: \`${e.message}\` is not worded "rejected credentials" (got ${reasonWord(e.message)})`);
+    }
+    assert(reasonWord("Authentication Timeout") === "no answer", "auth-timeout: the reason word is `no answer`");
+    const s = new ConnState(0, { space: "team2027" });
+    up(s, 0);
+    const lines = [...s.feed({ kind: "error", error: new Error("mesh connection closed: Authentication Timeout - re-establishing") }, 1000), ...s.feed({ kind: "transport", connected: false }, 1000), ...s.feed({ kind: "error", error: natsAuthErr("Authentication Timeout") }, 5000)];
+    assert(lines.every((l) => !/credentials|mesh add/.test(l.text)), `auth-timeout: no credential line, no \`paw mesh add\` advice (got ${JSON.stringify(lines.map((l) => l.text))})`);
+    const sustained = s.tick(1000 + 2 * 60_000);
+    assert(sustained.length === 1 && /^⚠ mesh team2027 down 2m \(no answer\) — retrying/.test(sustained[0].text), `auth-timeout: a long stall is the sustained "mesh <space> down" line with the reason word (got ${JSON.stringify(sustained.map((l) => l.text))})`);
+    s.feed({ kind: "transport", connected: true }, 1000 + 8 * 60_000);
+    const back = s.feed({ kind: "connection", connected: true }, 1000 + 8 * 60_000);
+    assert(back.some((l) => l.text === "✓ mesh team2027 back after 8m"), `auth-timeout: and its recovery names the space (got ${JSON.stringify(back.map((l) => l.text))})`);
+    // Real refusals stay refusals.
+    for (const e of [natsAuthErr("Authorization Violation"), natsAuthErr("Account Authentication Expired"), new Error("user authentication revoked"), new Error("mesh connection closed: Authorization Violation - re-establishing"), new Error("bad jwt signature"), new Error("invalid creds")]) {
+      assert(isAuthRefusal(e) && classifyEndpointError(e) === "loud" && reasonWord(e.message) === "rejected credentials", `auth-timeout: \`${e.message}\` stays a credential refusal`);
+    }
+    assert(isCredentialRefusal("Authorization Violation") && !isCredentialRefusal("Authentication Timeout"), "auth-timeout: isCredentialRefusal tells the two apart");
+    const named = new ConnState(0, { space: "team2027" });
+    up(named, 0);
+    const refused = named.feed({ kind: "error", error: natsAuthErr("Authorization Violation") }, 1000);
+    assert(refused.length === 1 && /^✕ the mesh team2027 rejected our credentials — .*`paw mesh add team2027 --force`/.test(refused[0].text), `auth-timeout: a real refusal names the space in its fix (got ${refused[0]?.text})`);
+  }
+
+  {
+    // The same outage: the messages view's read-back / renewal failed every few seconds, one red line each.
+    const { FailureFold, FOLD_REMIND_MS } = await import("../src/chat-peers.ts");
+    const f = new FailureFold("messages view: reading back kit's messages with other peers after a reconnect");
+    const said = [f.fail(new Error("timeout"), 0), f.fail(new Error("timeout"), 5_000), f.fail(new Error("timeout"), 60_000)].filter(Boolean);
+    assert(said.length === 1 && /^✕ messages view: reading back kit's .* failing \(no answer\) — retrying/.test(said[0]!), `fold: an outage's failures are ONE line with the reason (got ${JSON.stringify(said)})`);
+    assert(f.ok(8 * 60_000) === "✓ messages view: reading back kit's messages with other peers after a reconnect back after 8m (3 failed tries)", `fold: and one line when it works again`);
+    assert(f.ok(9 * 60_000) === undefined, "fold: a success with no outage says nothing");
+    assert(f.fail(new Error("timeout"), 10 * 60_000) !== undefined, "fold: the next outage is said again");
+    const late = f.fail(new Error("timeout"), 10 * 60_000 + FOLD_REMIND_MS);
+    assert(late !== undefined && /still failing after 10m — 2 tries, last: timeout/.test(late), `fold: a persistent failure is never hidden — said again every ${FOLD_REMIND_MS / 60_000}m with its count (got ${late})`);
+    const src = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");
+    assert(!/couldn't read back \$\{agent\}'s messages/.test(src) && /foldLine\(fold\.fail\(err/.test(src) && /onRenew \}/.test(src), "fold: chat's read-back and renewal failures go through the fold");
+  }
+
+  {
     const ep = new EventEmitter();
     const sunk: string[] = [];
     let t = 0;
@@ -1420,6 +1473,7 @@ assert(passesFilter(undefined, { kind: "dm", from: "anyone" }), "echo: unfiltere
   assert(bootRetry(brokerDrop, 1) === 5_000 && bootRetry("error connecting - node provided an undefined error", 1) === 5_000 && bootRetry("getaddrinfo ENOTFOUND x", 1) === 5_000, "bootRetry: a dropped connect, a socket error and DNS retry");
   assert(bootRetry("Authorization Violation", 1) === undefined && bootRetry("permission denied for subscribe after timeout", 1) === undefined, "bootRetry: auth and permission never retry, even when the text mentions a timeout");
   assert(bootRetry("paw: no agent named bob", 1) === undefined, "bootRetry: an error that is not a network blip waits for /reconnect");
+  assert(bootRetry("Authentication Timeout", 1) === 5_000 && bootRetry("AuthorizationError: Authentication Timeout", 1) === 5_000, "bootRetry: nats' Authentication Timeout is a stalled handshake — it retries");
   const local = ["/imgs", "/noimg", "/paste", "/nopaste", "/help", "/quit", "/exit", "quit", "exit", "/conn", "/reconnect", " /QUIT "];
   const mesh = ["hi", "@bob hi", "@bob", "#general hi", "!ls", "/who", "/ps", "/retry", "/dm bob hi", "exit now"];
   assert(local.every((l) => !lineNeedsMesh(l)), `lineNeedsMesh: local commands run at once (${local.filter((l) => lineNeedsMesh(l)).join(", ") || "all"})`);

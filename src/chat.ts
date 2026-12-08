@@ -69,7 +69,7 @@ import { LinkProbe, PROBE_MS, isAckTimeout } from "./link-probe.ts";
 import { OFFLINE_DEBOUNCE_MS, PresenceHold, type PresenceLine } from "./presence-hold.ts";
 import { AwaitTracker } from "./chat-awaiting.ts";
 import { arrowRun, CLEAR_ALL, displayWidth, fitWidth, entryVisible, hintFor, hintWithTag, whereTag, History, type FooterCell, LogFollower, navKey, type Outbound, pickerOpener, scrollKey, Painter, type Entry, type PaintState, pickerWindow, type SentDraft, showsChat, showsLogs, showsPeers, stepView, VIEW_LABEL, viewNeedsTarget, type ChatView } from "./chat-views.ts";
-import { classifyPeer, isPeerForwardOf, mergeByTs, peerRows, peerSummary, pickPeers, type PeerMsg, type RawMsg } from "./chat-peers.ts";
+import { classifyPeer, FailureFold, isPeerForwardOf, mergeByTs, peerRows, peerSummary, pickPeers, type PeerMsg, type RawMsg } from "./chat-peers.ts";
 import { agentBeads, agentInfo, CLOSED_RECENT_MS, hitAt, renderTasksPanel, type InfoFacts, type TasksHit } from "./chat-tasks.ts";
 import { MOUSE_OFF, MOUSE_ON, SELECT_MODE_KEY, stripMouse, type MouseEvent } from "./mouse.ts";
 import { collectStatus, contextShare, contextText, inboxText, toolLabel } from "./status.ts";
@@ -1966,6 +1966,16 @@ async function chat(argv: string[]): Promise<void> {
   // Remote: ONE live chat-peers tap, on the current target. A switch retires it (when, per agent, so
   // coming back reads the time it was off back); a failed start or renewal is a red line.
   let peerTap: { key: string; stop?: () => Promise<void> } | undefined;
+  /** Per step and agent: an outage's repeated read-back / renewal failures as one line and a `back` line. */
+  const peerFolds = new Map<string, FailureFold>();
+  function peerFold(key: string, what: string): FailureFold {
+    let f = peerFolds.get(key);
+    if (!f) peerFolds.set(key, (f = new FailureFold(what)));
+    return f;
+  }
+  function foldLine(line: string | undefined): void {
+    if (line) emit(line.startsWith(FAIL) ? c.red(line) : c.green(line));
+  }
   const peerTapOffAt = new Map<string, number>();
   function ensurePeerTap(): void {
     if (!remoteSpace || !curName || closing) return;
@@ -1976,7 +1986,9 @@ async function chat(argv: string[]): Promise<void> {
     const tap: { key: string; stop?: () => Promise<void> } = { key };
     peerTap = tap;
     const offAt = peerTapOffAt.get(key);
-    tapAgentTraffic(space, server, agent, () => agentIdsFor(agent), onPeerTraffic, (e) => emit(c.red(`✕ messages view: ${e.message}`)), onPeerTransport, { onOmitted: onPeerOmitted(agent) }).then(
+    const renewFold = peerFold(`renew:${key}`, `messages view: renewing the chat-peers cred for ${agent}`);
+    const onRenew = (e?: Error): void => foldLine(e ? renewFold.fail(e, Date.now()) : renewFold.ok(Date.now()));
+    tapAgentTraffic(space, server, agent, () => agentIdsFor(agent), onPeerTraffic, (e) => emit(c.red(`✕ messages view: ${e.message}`)), onPeerTransport, { onOmitted: onPeerOmitted(agent), onRenew }).then(
       (stop) => {
         if (peerTap !== tap || closing) return void stop();
         tap.stop = stop;
@@ -2092,9 +2104,11 @@ async function chat(argv: string[]): Promise<void> {
     if (!ep || closing || !peerAgents.size) return;
     const e = ep;
     for (const agent of only ?? [...peerAgents.values()]) {
+      const fold = peerFold(`catch-up:${agent.toLowerCase()}`, `messages view: reading back ${agent}'s messages with other peers after a reconnect`);
       readPeers(e, agent).then(
         (msgs) => {
           if (closing) return;
+          foldLine(fold.ok(Date.now()));
           const fresh = msgs.filter((p) => p.ts >= since && !peerPlaced(agent, p));
           if (!fresh.length) return;
           show(peerNote(c.dim(`── ${fresh.length} message${fresh.length === 1 ? "" : "s"} between ${agent} and other peers while the connection was down ──`)));
@@ -2103,7 +2117,7 @@ async function chat(argv: string[]): Promise<void> {
             show(peerEntry(agent, p, false));
           }
         },
-        (err: Error) => emit(c.red(`✕ messages view: couldn't read back ${agent}'s messages with other peers after the connection came back: ${err.message}`)),
+        (err: Error) => !closing && foldLine(fold.fail(err, Date.now())),
       );
     }
   }
@@ -4140,7 +4154,7 @@ async function chat(argv: string[]): Promise<void> {
     });
     // cotal's endpoint reports trouble one event at a time (src/conn-state.ts); the conn state listens
     // before the endpoint starts (an unheard "error" event crashes the process).
-    const cs = attachConn(e, Date.now, (lines) => emitConn(lines), (raw) => emit(c.dim(raw)));
+    const cs = attachConn(e, Date.now, (lines) => emitConn(lines), (raw) => emit(c.dim(raw)), space);
     dropEndpoint(); // a new endpoint's roster is unread until IT reads it
     me = e.card.id;
     ep = e;

@@ -67,6 +67,9 @@ allowBuilds:
 #   MCP log says the plugin channel registered, src/channel-registration.ts) once a startup watch ends ready/confirmed,
 #   and that answer decides the outcome — claude's screen hides the channel notice. Propose upstream as a connector hook.
 #   → docs/notes/cotal-dependency.md#the-plugin-channel-2026-12-03
+# '@cotal-ai/core' — probeConnect read nats-server's "Authentication Timeout" (a CONNECT the broker's auth_timeout
+#   cut off: a stalled link, Fly proxy TLS stall 2026-12-07) as `auth-required`, so `ensureRemoteMesh` told the
+#   operator the signer was wrong. Patched: that one AuthorizationError is `timeout`. Propose upstream.
 verifyDepsBeforeRun: false
 patchedDependencies:
   '@cotal-ai/connector-claude-code@0.192.0': patches/@cotal-ai__connector-claude-code@0.192.0.patch

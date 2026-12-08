@@ -167,8 +167,38 @@ assert(waitingForMeshLine("alpha", "nats://nats:4222") === "waiting for the mesh
     const r = meshRefusal("alpha", "nats://nats:4222", e);
     assert(r instanceof MeshUnreachableError && !/auth-mode/.test(r.message) && /space alpha/.test(r.message) && !r.message.includes("TIMEOUT"), `probe: a transient \`${e.message}\` is MeshUnreachableError, not an auth mismatch`, r.message);
   }
+  const stall = meshRefusal("alpha", "nats://nats:4222", Object.assign(new Error("Authentication Timeout"), { name: "AuthorizationError" }));
+  assert(stall instanceof MeshUnreachableError && !/auth-mode|credential/.test(stall.message) && /space alpha/.test(stall.message) && stall.reason === "no answer", "probe: nats' Authentication Timeout (an AuthorizationError) is a stalled link → MeshUnreachableError, never an auth mismatch", stall.message);
   const odd = meshRefusal("alpha", "nats://nats:4222", new Error("jetstream not enabled for account"));
   assert(!(odd instanceof MeshUnreachableError) && !/auth-mode/.test(odd.message) && /space alpha/.test(odd.message) && /jetstream not enabled/.test(odd.message), "probe: anything else fails loud naming space, server and what it said", odd.message);
+}
+
+// ── cotal's probeConnect on nats' -ERR (patches/@cotal-ai__core@0.192.0.patch, 2026-12-07) ─────────────
+// ensureRemoteMesh reads probeConnect's verdict; "Authentication Timeout" (auth_timeout cut CONNECT off — a
+// stalled link) was `auth-required` and told the operator their signer was wrong.
+{
+  const { createServer } = await import("node:net");
+  const { probeConnect } = await import("@cotal-ai/core");
+  const verdict = async (err: string): Promise<string> => {
+    const srv = createServer((s) => {
+      s.write('INFO {"server_id":"x","version":"2.10.0","proto":1,"max_payload":1048576,"auth_required":true}\r\n');
+      s.once("data", () => {
+        s.write(`-ERR '${err}'\r\n`);
+        s.end();
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    try {
+      const r = await probeConnect(`nats://127.0.0.1:${(srv.address() as { port: number }).port}`, { timeoutMs: 3_000 });
+      return r.ok ? "ok" : r.reason;
+    } finally {
+      srv.close();
+    }
+  };
+  const stalled = await verdict("Authentication Timeout");
+  assert(stalled === "timeout", "probeConnect: -ERR 'Authentication Timeout' is a timeout (a stalled link), not auth-required", stalled);
+  const refused = await verdict("Authorization Violation");
+  assert(refused === "auth-required", "probeConnect: -ERR 'Authorization Violation' stays auth-required", refused);
 }
 
 // ── retryUntil: the connect / gate wait ────────────────────────────────────────────────────────

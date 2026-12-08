@@ -21,7 +21,7 @@
  * kept, and {@link ConnState.report} hands both to `/conn`. Pure: time is passed in.
  */
 
-import { FAIL, LOADER, OK, WARN, reasonOf, reasonWord, secsText } from "./ux.ts";
+import { FAIL, HANDSHAKE_STALL_RE, LOADER, OK, WARN, isCredentialRefusal, reasonOf, reasonWord, secsText } from "./ux.ts";
 
 export type ConnPhase = "connecting" | "connected" | "degraded" | "reconnecting" | "disconnected";
 
@@ -40,10 +40,9 @@ export interface ConnLine {
 /** transient: folded into the state. loud: printed now (auth, permissions, unknown). */
 export type Severity = "transient" | "loud";
 
-const AUTH_RE = /authoriz|authenticat|permission|not permitted|denied|expired|revoked|bad (creds|jwt)|invalid (creds|jwt|token)/i;
 const NET_CODES = "ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|ETIMEDOUT|EPIPE";
 const TRANSIENT_RE = new RegExp(
-  `^timeout$|\\btime[sd]? ?out\\b|mesh connection closed|connection (closed|draining|lost|refused|reset)|reconnect|${NET_CODES}|getaddrinfo|membership watch closed|presence watch silent|no responders|error connecting`,
+  `^timeout$|\\btime[sd]? ?out\\b|${HANDSHAKE_STALL_RE.source}|disconnected before secure TLS|mesh connection closed|connection (closed|draining|lost|refused|reset)|reconnect|${NET_CODES}|getaddrinfo|membership watch closed|presence watch silent|no responders|error connecting`,
   "i",
 );
 
@@ -60,7 +59,7 @@ export function isPresenceStall(e: Error): boolean {
 }
 
 /** A dial that failed (nats.js ConnectionError, a refused/reset socket, DNS) — one reconnect attempt. */
-const CONNECT_FAILURE_RE = new RegExp(`ConnectionError|error connecting|connection refused|getaddrinfo|${NET_CODES}`, "i");
+const CONNECT_FAILURE_RE = new RegExp(`ConnectionError|error connecting|connection refused|getaddrinfo|disconnected before secure TLS|${HANDSHAKE_STALL_RE.source}|${NET_CODES}`, "i");
 /** A dial failure says the socket is not up even when no `transport` event did; it holds the state at
  *  `reconnecting` this long unless the transport reports up (self-heals if it came from a side dial). */
 export const DIAL_FAIL_MS = 20_000;
@@ -71,9 +70,11 @@ export function shortReason(text: string): string {
   return reasonOf(text);
 }
 
-/** An auth / permission refusal (a rejected or expired credential, a denied subject). */
+/** An auth / permission refusal (a rejected or expired credential, a denied subject). nats.js names
+ *  every `-ERR` about auth an `AuthorizationError`, `Authentication Timeout` included — that one is a
+ *  stalled handshake, never a refusal ({@link HANDSHAKE_STALL_RE}). */
 export function isAuthRefusal(e: Error): boolean {
-  return AUTH_RE.test(`${e.name ?? ""}: ${e.message ?? String(e)}`);
+  return isCredentialRefusal(`${e.name ?? ""}: ${e.message ?? String(e)}`);
 }
 
 /**
@@ -144,9 +145,12 @@ export class ConnState {
   private lastLoud: { text: string; at: number } | undefined;
   private readonly loudSeen = new Map<string, number>();
   private readonly startedAt: number;
+  /** The space this connection is on, named in the lines it prints. */
+  private readonly space: string | undefined;
 
-  constructor(now: number, o: { sustainMs?: number; degradedWindowMs?: number; coalesceMs?: number } = {}) {
+  constructor(now: number, o: { sustainMs?: number; degradedWindowMs?: number; coalesceMs?: number; space?: string } = {}) {
     this.startedAt = now;
+    this.space = o.space;
     this.sustainMs = o.sustainMs ?? SUSTAIN_MS;
     this.degradedWindowMs = o.degradedWindowMs ?? 20_000;
     this.coalesceMs = o.coalesceMs ?? COALESCE_MS;
@@ -183,7 +187,7 @@ export class ConnState {
         const seen = this.loudSeen.get(key);
         if (seen === undefined || now - seen >= LOUD_REPEAT_MS) {
           this.loudSeen.set(key, now);
-          out.push({ level: "error", text: loudLine(text) });
+          out.push({ level: "error", text: loudLine(text, this.space) });
         }
       } else {
         this.totalTransients++;
@@ -294,7 +298,7 @@ export class ConnState {
     if (!down) {
       const lines: ConnLine[] = [];
       if (this.downSince !== undefined && this.sustainedPrinted) {
-        lines.push({ level: "recovered", text: `${OK} mesh back after ${secs(now - this.downSince)}` });
+        lines.push({ level: "recovered", text: `${OK} ${this.space ? `mesh ${this.space}` : "mesh"} back after ${secs(now - this.downSince)}` });
       } else if (this.streakSustained) {
         this.quietEpisodes++;
         this.quietWarnings += this.streakTransients;
@@ -318,7 +322,8 @@ export class ConnState {
     this.sustainedPrinted = true;
     this.lastNoticeAt = now;
     const why = this.lastTransient ? ` (${reasonOf(this.lastTransient.text)})` : "";
-    const what = p === "connecting" ? `still connecting after ${secs(now - this.downSince)}${why}` : `mesh down ${secs(now - this.downSince)}${why}`;
+    const mesh = this.space ? `mesh ${this.space}` : "mesh";
+    const what = p === "connecting" ? `still connecting to ${mesh} after ${secs(now - this.downSince)}${why}` : `${mesh} down ${secs(now - this.downSince)}${why}`;
     const before = this.quietEpisodes ? ` · ${plural(this.quietEpisodes, "earlier outage")} in /conn` : "";
     this.quietEpisodes = 0;
     this.quietWarnings = 0;
@@ -329,9 +334,9 @@ export class ConnState {
 const plural = (n: number, what: string): string => `${n} ${n === 1 ? what : what === "try" ? "tries" : `${what}s`}`;
 
 /** A loud error as one line: the fixed reason word with its fix, the raw text kept for /conn. */
-export function loudLine(text: string): string {
+export function loudLine(text: string, space?: string): string {
   if (reasonWord(text) === "rejected credentials")
-    return `${FAIL} the mesh rejected our credentials — it can't recover by itself · quit, then \`paw mesh add <space> --force\` with the right --root (${text})`;
+    return `${FAIL} the mesh${space ? ` ${space}` : ""} rejected our credentials — it can't recover by itself · quit, then \`paw mesh add ${space ?? "<space>"} --force\` with the right --root (${text})`;
   return `${FAIL} ${text}`;
 }
 
@@ -346,8 +351,8 @@ interface SignalSource {
  * keeps node from throwing on an unhandled endpoint error. `PAW_CONN_DEBUG=1` hands every raw signal to
  * `debug` too.
  */
-export function attachConn(ep: SignalSource, now: () => number, sink: (lines: ConnLine[]) => void, debug?: (raw: string) => void): ConnState {
-  const conn = new ConnState(now());
+export function attachConn(ep: SignalSource, now: () => number, sink: (lines: ConnLine[]) => void, debug?: (raw: string) => void, space?: string): ConnState {
+  const conn = new ConnState(now(), { space });
   const raw = process.env.PAW_CONN_DEBUG === "1" ? debug : undefined;
   const feed = (sig: ConnSignal) => {
     raw?.(sig.kind === "transport" || sig.kind === "connection" ? `[conn] ${sig.kind} ${sig.connected ? "up" : "down"}` : `[conn] ${sig.kind}: ${sig.error.name}: ${sig.error.message}`);
@@ -364,9 +369,9 @@ export function attachConn(ep: SignalSource, now: () => number, sink: (lines: Co
 /** {@link attachConn} for a process with no status line (inbox --watch, paw web): lines go to `write`,
  *  ticked once a second so a sustained streak and its recovery still print. The tick never holds the
  *  process open. */
-export function logConn(ep: SignalSource, write: (line: ConnLine) => void): ConnState {
+export function logConn(ep: SignalSource, write: (line: ConnLine) => void, space?: string): ConnState {
   const sink = (lines: ConnLine[]) => lines.forEach(write);
-  const conn = attachConn(ep, Date.now, sink, (raw) => write({ level: "error", text: raw }));
+  const conn = attachConn(ep, Date.now, sink, (raw) => write({ level: "error", text: raw }), space);
   setInterval(() => sink(conn.tick(Date.now())), 1000).unref();
   return conn;
 }
