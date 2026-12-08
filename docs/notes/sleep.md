@@ -213,13 +213,14 @@ change:
 | `paw:mailbox` connections | 31 | 2 |
 | JetStream API at rest | 32.7 req/s | 0.7 req/s |
 | JetStream API errors | 4.02/s | 0.02/s |
-| 3 DMs sent during a 12s cut of this machine's link | wake triggered 50s after the link returned, read 56s after | triggered 3s after (4–48s over four earlier runs), read 69s after |
+| 3 DMs sent during a 12s cut of this machine's link | wake triggered 50s after the link returned, read 56s after | two runs: triggered 3s / 28s after, read 69s / 31s after (trigger 4–48s over four earlier runs) |
 | those DMs as the woken seat read them | 3 of 3 once, 0 lost, 0 twice | 3 of 3 once, 0 lost, 0 twice |
 | a DM at rest | wake 0.4s, read 6s after the send, once | wake 0.4s, read 4s after the send, once |
 
 The cut row is reported, not an improvement. The trigger is earlier now (the watch's reconnect is a gap, read at once),
-but the stand-ins' own connections may still be held by the broker guard then: in the final run the yield's presence
-write timed out, the wake failed once and `retryDelayMs(1)` waited 60s, so the DMs were read LATER than on main. A wake
+but the stand-ins' own connections may still be held by the broker guard then: in one of the two final runs the yield's
+presence write timed out, the wake failed once and `retryDelayMs(1)` waited 60s, so the DMs were read later than on main
+(69s against 56s); in the other the wake went through first time (31s). A wake
 that fails on a link that just came back should be retried when the link answers, not after a fixed minute (open).
 The e2e bounds the trigger only for liveness (D1 ≤ 90s) and the read exactly-once (D1b, E2). The 2 connections are the watch and the
 mailbox's ps rail. What stays is one stand-in presence per sleeper (cotal gives
