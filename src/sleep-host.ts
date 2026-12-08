@@ -23,7 +23,7 @@
  * read only when something may be owed: a stand-in came up (mail that landed before it), the watch had a
  * gap (a core subscription replays nothing), a wake failed back to sleep (its DM is unforwarded), a DM
  * came during a failed wake's back-off — at most OWED_READS_PER_PASS agents per read, on one connection.
- * Until 2026-12-08 every sleeper had its own watch connection and every 15s sweep re-read every sleeper's
+ * Until 2026-12-07 every sleeper had its own watch connection and every 15s sweep re-read every sleeper's
  * backlog: on team2027, 32 sleepers were 32 connections and ~30 JetStream API requests/s (~10% errors),
  * and a watch whose connection had closed stayed put — that sleeper unwakeable, its read failing every
  * sweep and aborting the reads of every sleeper after it.
@@ -40,7 +40,7 @@ import { CotalEndpoint, DEV_OWNER, parsePrincipalKey, unicastRecvFilter, unicast
 import { jetstream } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/transport-node";
 import { agentRecord, ensureAgentSpawned, personaFilePath, psRowAlive, stuckWarning, wirePrincipal, type PsRow } from "./addressing.ts";
-import { sharedManagerControl, withManagerControl, type ManagerReply } from "./control.ts";
+import { dropSharedManagerControl, sharedManagerControl, withManagerControl, type ManagerReply } from "./control.ts";
 import { localManagerInstanceId } from "./hosted.ts";
 import { watchConsumerName } from "./remote-creds.ts";
 import { SleepWatch, dmLastSeqOn, openForward, openReads, openTap, openWatch, readFiltered, standInEndpointAuth, standInPrincipal } from "./sleep-dial.ts";
@@ -75,7 +75,8 @@ export const OWED_READS_PER_PASS = 16;
 /** A stand-in that failed to come up is raised again after this, doubling to {@link RAISE_RETRY_MAX_MS}. */
 const RAISE_RETRY_MS = 2_000;
 const RAISE_RETRY_MAX_MS = 60_000;
-/** A read pass that failed is retried after this, doubling to {@link READ_RETRY_MAX_MS}. */
+/** A sleeper whose backlog read failed is read again after this, doubling to {@link READ_RETRY_MAX_MS} — its own
+ *  back-off: one sleeper that keeps failing never holds back another's read. */
 export const READ_RETRY_MS = 15_000;
 export const READ_RETRY_MAX_MS = 5 * 60_000;
 /** A tick still running after this is wedged on a broker call that never settled. Before this bound ONE
@@ -285,18 +286,82 @@ async function readBacklog(nc: NatsConnection, space: string, name: string, filt
   return out.sort((a, b) => a.seq - b.seq);
 }
 
-/** Pure: which owed sleepers the next read pass takes — not mid-wake, not inside a failed wake's back-off (its
- *  read would only find what the back-off is holding back), at most {@link OWED_READS_PER_PASS}, the ones owed
- *  the longest first. */
-export function owedReads<T extends { name: string; wakeFailures?: number }>(sleeping: T[], owed: Map<string, number>, inflight: Set<string>, failedAt: Map<string, number>, now: number): T[] {
-  return sleeping
-    .filter((r) => {
-      if (!owed.has(r.name) || inflight.has(r.name)) return false;
-      const last = failedAt.get(r.name);
-      return !last || now - last >= retryDelayMs(r.wakeFailures ?? 0);
-    })
-    .sort((a, b) => owed.get(a.name)! - owed.get(b.name)!)
-    .slice(0, OWED_READS_PER_PASS);
+/**
+ * Sleepers whose backlog may hold a DM nothing live will act on: a stand-in just raised, a gap in the watch, a wake
+ * that failed back to sleep, a DM that came during a failed wake's back-off.
+ *
+ * Every {@link owe} is a new generation, and a read clears a sleeper only when no owe came after the read was taken:
+ * a gap said while its read is in flight (the read may have passed the stream's end before that DM landed) keeps it
+ * owed. A failed read backs off THAT sleeper only — one that always fails never delays another's read.
+ */
+export class OwedReads {
+  private readonly owed = new Map<string, { since: number; gen: number; failures: number; retryAt: number }>();
+  private gen = 0;
+
+  owe(names: Iterable<string>, now: number): void {
+    for (const n of names) {
+      const cur = this.owed.get(n);
+      this.owed.set(n, { since: cur?.since ?? now, gen: ++this.gen, failures: cur?.failures ?? 0, retryAt: cur?.retryAt ?? 0 });
+    }
+  }
+
+  has(name: string): boolean {
+    return this.owed.has(name);
+  }
+
+  get size(): number {
+    return this.owed.size;
+  }
+
+  drop(name: string): void {
+    this.owed.delete(name);
+  }
+
+  /** Forget everyone not in `held` (their records are gone). */
+  keepOnly(held: Set<string>): void {
+    for (const n of [...this.owed.keys()]) if (!held.has(n)) this.owed.delete(n);
+  }
+
+  /** Which owed sleepers the next read pass takes, each with the generation it is read at — not mid-wake, not inside a
+   *  failed wake's back-off (its read would only find what that back-off holds back), not inside its own failed read's
+   *  back-off, at most {@link OWED_READS_PER_PASS}, the ones owed the longest first. */
+  next<T extends { name: string; wakeFailures?: number }>(sleeping: T[], inflight: Set<string>, failedAt: Map<string, number>, now: number): Array<{ rec: T; gen: number }> {
+    return sleeping
+      .filter((r) => {
+        const o = this.owed.get(r.name);
+        if (!o || inflight.has(r.name) || now < o.retryAt) return false;
+        const last = failedAt.get(r.name);
+        return !last || now - last >= retryDelayMs(r.wakeFailures ?? 0);
+      })
+      .sort((a, b) => this.owed.get(a.name)!.since - this.owed.get(b.name)!.since)
+      .slice(0, OWED_READS_PER_PASS)
+      .map((rec) => ({ rec, gen: this.owed.get(rec.name)!.gen }));
+  }
+
+  /** `name`'s backlog was read at generation `gen`: no longer owed — unless it was owed again since. */
+  read(name: string, gen: number): void {
+    const o = this.owed.get(name);
+    if (!o) return;
+    if (o.gen === gen) this.owed.delete(name);
+    else this.owed.set(name, { ...o, failures: 0, retryAt: 0 });
+  }
+
+  /** `name`'s read failed: still owed, read again after its own back-off — returned, in ms. */
+  failed(name: string, now: number): number {
+    const o = this.owed.get(name);
+    if (!o) return 0;
+    const failures = o.failures + 1;
+    const wait = Math.min(READ_RETRY_MAX_MS, READ_RETRY_MS * 2 ** (failures - 1));
+    this.owed.set(name, { ...o, failures, retryAt: now + wait });
+    return wait;
+  }
+}
+
+/** What the sleep host says about the manager's `ps` it reconciles against: every failed ask (they are ≥30s apart, on a
+ *  back-off) and the first answer after a failure — never a failure said once and a recovery never said. */
+export function reconcileNote(failuresBefore: number, reply: { ok: boolean; error?: string }, retryMs: number): string | undefined {
+  if (reply.ok) return failuresBefore ? `the manager's ps answers again (after ${failuresBefore} failed ask(s))` : undefined;
+  return `the manager's ps failed (${reply.error ?? "no reply"}) — ${failuresBefore + 1} in a row, the control handle dropped; asked again in ${Math.round(retryMs / 1000)}s`;
 }
 
 export async function startSleepHost(space: string, server = pawServer(space)): Promise<() => Promise<void>> {
@@ -311,11 +376,8 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
   const raiseFailed = new Map<string, { failures: number; at: number }>();
   /** Sleepers whose backlog may hold a DM nothing live will act on, and since when: a stand-in just raised, a gap in
    *  the watch, a wake that failed back to sleep, a DM that came during a failed wake's back-off. */
-  const owed = new Map<string, number>();
-  const owe = (names: Iterable<string>) => {
-    const now = Date.now();
-    for (const n of names) if (!owed.has(n)) owed.set(n, now);
-  };
+  const owed = new OwedReads();
+  const owe = (names: Iterable<string>) => owed.owe(names, Date.now());
   /** Per-agent serialization of backlog reads (their consumer names are fixed per agent), each bounded. */
   const serialRead = boundedSerial(BACKLOG_READ_MS);
   const serial = <T>(name: string, fn: () => Promise<T>): Promise<T> => serialRead(name, `backlog read for ${name}`, fn);
@@ -333,10 +395,11 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     },
   });
 
-  /** Read backlogs of `recs` on ONE connection — the watch's on an open mesh, else a one-shot cred naming exactly their
-   *  pinned consumers — with the DM stream's last sequence read once. */
-  const withReads = async <T>(recs: SleepRecord[], fn: (read: (rec: SleepRecord) => Promise<BacklogDm[]>) => Promise<T>): Promise<T> => {
-    const shared = watch.conn();
+  /** Read backlogs of `recs` on ONE connection — with `onWatch`, the watch's own while it is connected on an open mesh
+   *  (only for sleepers it watches: it is closed once nobody is), else a one-shot connection (remote: a cred naming exactly
+   *  their pinned consumers) — with the DM stream's last sequence read once. */
+  const withReads = async <T>(recs: SleepRecord[], onWatch: boolean, fn: (read: (rec: SleepRecord) => Promise<BacklogDm[]>) => Promise<T>): Promise<T> => {
+    const shared = onWatch ? watch.conn() : undefined;
     const nc = shared ?? (await openReads(space, server, recs.map((r) => ({ name: r.name, filters: filtersOf(r) }))));
     try {
       const last = await dmLastSeqOn(nc, space);
@@ -353,7 +416,7 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     yielded.delete(name);
     markStandIn(space, name, false);
     watch.remove(name);
-    owed.delete(name);
+    owed.drop(name);
     await bounded(s.ep.stop(), PRESENCE_CALL_MS, `stopping ${name}'s stand-in`).catch((e) => console.error(`[sleep] ${(e as Error).message}`));
   };
 
@@ -423,7 +486,8 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     if (!target) throw new Error(`woken "${name}" has no valid principal (${newId})`);
     const rec = readWakingRecord(space, name);
     if (!rec) throw new Error(`"${name}" has no .waking record to forward from — it was slept again (or its records were removed) while it woke; its backlog stays on the sleep record, nothing was forwarded`);
-    const all = await withReads([rec], (read) => read(rec));
+    // Its own connection, as on main: the agent is no longer watched (lowered above), so the watch's may close under it.
+    const all = await withReads([rec], false, (read) => read(rec));
     const { send, skip } = planSleepForward(all, toForward(all, rec.forwarded));
     if (skip.length) addForwarded(space, name, skip);
     if (!send.length) return 0;
@@ -531,46 +595,41 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       });
   };
 
-  let readRetryAt = 0;
-  let readFailures = 0;
   let reading = false;
-  /** One read pass over the backlogs still owed ({@link owedReads}): a backlog with DMs to hand over is a wake. Each
-   *  agent's failure is its own and keeps it owed; a pass with failures backs off before the next. */
+  /** One read pass over the backlogs still owed ({@link OwedReads}): a backlog with DMs to hand over is a wake. Each
+   *  sleeper's failure is its own: it stays owed and backs off alone. */
   const readOwed = async (sleeping: SleepRecord[]) => {
-    if (reading || !owed.size || Date.now() < readRetryAt) return;
-    const batch = owedReads(sleeping, owed, inflight, failedAt, Date.now());
+    if (reading || !owed.size) return;
+    const batch = owed.next(sleeping, inflight, failedAt, Date.now());
     if (!batch.length) return;
     reading = true;
-    let failed = 0;
-    let first: string | undefined;
+    const settled = new Set<string>();
+    const fail = (name: string, msg: string) => {
+      settled.add(name);
+      console.error(`[sleep] owed backlog read of ${name} failed (${msg}) — read again in ${Math.round(owed.failed(name, Date.now()) / 1000)}s`);
+    };
     try {
-      await withReads(batch, async (read) => {
-        for (const rec of batch) {
-          try {
-            const pending = toForward(await read(rec), rec.forwarded);
-            owed.delete(rec.name);
-            if (pending.length) void finish(rec.name, `${pending.length} DM(s) waiting in its backlog`);
-          } catch (e) {
-            failed++;
-            first ??= `${rec.name}: ${(e as Error).message}`;
+      await withReads(
+        batch.map((b) => b.rec),
+        true,
+        async (read) => {
+          for (const { rec, gen } of batch) {
+            try {
+              const pending = toForward(await read(rec), rec.forwarded);
+              settled.add(rec.name);
+              owed.read(rec.name, gen);
+              if (pending.length) void finish(rec.name, `${pending.length} DM(s) waiting in its backlog`);
+            } catch (e) {
+              fail(rec.name, (e as Error).message);
+            }
           }
-        }
-      });
+        },
+      );
     } catch (e) {
-      failed = batch.length;
-      first ??= (e as Error).message;
+      for (const { rec } of batch) if (!settled.has(rec.name)) fail(rec.name, (e as Error).message);
     } finally {
       reading = false;
     }
-    if (!failed) {
-      readFailures = 0;
-      readRetryAt = 0;
-      return;
-    }
-    readFailures++;
-    const wait = Math.min(READ_RETRY_MAX_MS, READ_RETRY_MS * 2 ** (readFailures - 1));
-    readRetryAt = Date.now() + wait;
-    console.error(`[sleep] ${failed}/${batch.length} owed backlog read(s) failed (${first}) — retried in ${Math.round(wait / 1000)}s`);
   };
 
   let lastSweep = 0;
@@ -623,7 +682,7 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       step(`lowering ${name}`);
       if (!held.has(name) && !inflight.has(name)) await lower(name);
     }
-    for (const name of [...owed.keys()]) if (!held.has(name)) owed.delete(name);
+    owed.keepOnly(held);
     for (const name of [...raiseFailed.keys()]) if (!held.has(name)) raiseFailed.delete(name);
     const raiseDue = (name: string) => {
       const f = raiseFailed.get(name);
@@ -639,13 +698,13 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
     const synced = await bounded(watch.sync(want), PRESENCE_CALL_MS, "syncing the sleep watch").then(
       () => true,
       (e: Error) => {
-        if (watchDown === undefined) sleepLog(space, `the sleep watch is down — ${e.message.replace(/^paw: /, "")}; a stand-in is raised only once its DMs are heard`);
+        if (watchDown === undefined) sleepLog(space, `the sleep watch is not whole — ${e.message.replace(/^paw: the sleep watch /, "it ")}; a stand-in is raised only once its DMs are heard`);
         watchDown = e.message;
         return false;
       },
     );
     if (synced && watchDown !== undefined) {
-      sleepLog(space, "the sleep watch is back");
+      sleepLog(space, "the sleep watch is whole again");
       watchDown = undefined;
     }
     for (const rec of toRaise) {
@@ -678,6 +737,9 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
       } catch (e) {
         ps = { ok: false, error: (e as Error).message };
       }
+      const retryMs = Math.min(RECONCILE_RETRY_MAX_MS, SWEEP_MS * 2 ** (reconcileFailures + 1));
+      const note = reconcileNote(reconcileFailures, ps, retryMs);
+      if (note) console.error(`[sleep] ${note}`);
       if (ps.ok) {
         reconcileFailures = 0;
         for (const name of reconcileTargets(sleeping.records.map((r) => r.name), (ps.data as PsRow[]) ?? [], inflight)) {
@@ -686,8 +748,10 @@ export async function startSleepHost(space: string, server = pawServer(space)): 
         }
       } else {
         reconcileFailures++;
-        reconcileAt = Date.now() + Math.min(RECONCILE_RETRY_MAX_MS, SWEEP_MS * 2 ** reconcileFailures);
-        if (reconcileFailures === 1) console.error(`[sleep] the manager's ps didn't answer (${ps.error ?? "no reply"}) — asked again on a back-off`);
+        reconcileAt = Date.now() + retryMs;
+        // A handle that failed may be pointing at an incarnation that is gone without saying so (`stale` unset): the
+        // next ask resolves afresh, as paw web's poll does.
+        await dropSharedManagerControl(space, server).catch(() => {});
       }
     }
   }, (line) => (/did not settle/.test(line) ? sleepLog(space, line) : console.error(`[sleep] ${line}`))); // a wedge goes to sleep.log

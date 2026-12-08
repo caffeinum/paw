@@ -7,7 +7,7 @@
  *    stand-in's and despawned seat's DM subjects, nothing else. Remote: one cred naming exactly those subjects
  *    (a connection per {@link WATCH_MAX_SLEEPERS} sleepers, so the cred stays far below the broker's control
  *    line). Never one connection per sleeper: 32 of them, each re-reading its backlog every 15s, were the
- *    team2027 broker's load on 2026-12-08 (~30 JetStream API requests/s, ~10% of them errors);
+ *    team2027 broker's load on 2026-12-07 (~30 JetStream API requests/s, ~10% of them errors);
  *  - a READ of backlogs, only when one may be owed: the agents' subjects through named, filter-pinned
  *    consumers ({@link readFiltered}) — remote: one one-shot cred for a batch of agents ({@link openReads});
  *    the CLI's own reads use {@link openWatch};
@@ -78,6 +78,16 @@ export const WATCH_MAX_SLEEPERS = 64;
  *  (the host ticks every second; a refused cred must not be re-signed and re-sent at that rate). */
 export const WATCH_RETRY_MS = 2_000;
 export const WATCH_RETRY_MAX_MS = 60_000;
+/** A connection being replaced must answer a PING within this to prove it heard everything until the new one was
+ *  subscribed; one that doesn't is a gap. */
+export const WATCH_LIVE_PROBE_MS = 5_000;
+
+/** A subject a subscription and a cred can name: dot-separated tokens, none empty or holding whitespace, `>` only last.
+ *  One record's malformed subject must never fail the shared watch's dial for every sleeper. */
+export function validSubject(s: string): boolean {
+  const t = s.split(".");
+  return t.every((x, i) => x.length > 0 && !/\s/.test(x) && (x === ">" ? i === t.length - 1 : !x.includes(">")) && (x === "*" || !x.includes("*")));
+}
 
 interface Tap {
   held?: Held;
@@ -86,6 +96,8 @@ interface Tap {
   names: Set<string>;
   /** Its connection closed under it (nats.js gave up reconnecting): the next sync re-dials. */
   lost: boolean;
+  /** Its connection said `disconnect` (or went stale) and has not said `reconnect` since: DMs may be passing it by. */
+  down: boolean;
   dialing?: Promise<void>;
   failures: number;
   retryAt: number;
@@ -114,7 +126,7 @@ export interface SleepWatchOptions {
  *
  * A DM that arrives while a connection is down is NOT replayed by a core subscription: on every reconnect,
  * and when a connection that closed under it is re-dialled, {@link SleepWatchOptions.onGap} names the agents
- * it carried and the host reads their backlogs from the stream. Until 2026-12-08 a closed watch stayed in the
+ * it carried and the host reads their backlogs from the stream. Until 2026-12-07 a closed watch stayed in the
  * host's map: its agent could not be woken by a DM until the mailbox restarted.
  */
 export class SleepWatch {
@@ -136,32 +148,41 @@ export class SleepWatch {
   /** True when `name`'s DMs are heard right now: subscribed on a connection that is up. */
   watching(name: string): boolean {
     const a = this.agents.get(name);
-    return !!a && a.subs.length > 0 && !!a.tap.held && !a.tap.lost && !a.tap.held.nc.isClosed();
+    return !!a && a.subs.length > 0 && !!a.tap.held && !a.tap.lost && !a.tap.down && !a.tap.held.nc.isClosed();
   }
 
   names(): string[] {
     return [...this.agents.keys()];
   }
 
-  /** Open mesh: the one watch connection while it is up — backlog reads ride it, no dial of their own. */
+  /** Open mesh: the one watch connection while it is connected — owed backlog reads ride it, no dial of their own.
+   *  Never while it is reconnecting (a read would wait out the guard's back-off). It is the watch's: a sync that finds
+   *  nobody asleep closes it, so only a read of sleepers it is watching may ride it. */
   conn(): NatsConnection | undefined {
     if (this.o.scoped) return undefined;
     const t = this.taps[0];
-    return t?.held && !t.lost && !t.held.nc.isClosed() ? t.held.nc : undefined;
+    return t?.held && !t.lost && !t.down && !t.held.nc.isClosed() ? t.held.nc : undefined;
   }
 
   /** Watch exactly `want` (name → its DM filters): subscribe the new, unsubscribe the gone, dial what needs it.
-   *  Throws when a connection that needs a dial can't get one; the agents on it are not {@link watching}. */
+   *  Throws when a connection that needs a dial can't get one (the agents on it are not {@link watching}) or a name's
+   *  filters are not subjects (that name only is left out — never in a cred every other sleeper shares). */
   async sync(want: Map<string, string[]>): Promise<void> {
     if (this.closed) throw new Error("paw: the sleep watch is closed");
     for (const [name, a] of [...this.agents]) {
       const w = want.get(name);
       if (!w || w.join("\0") !== a.filters.join("\0")) this.remove(name);
     }
+    const refused: string[] = [];
     for (const [name, filters] of want) {
       if (this.agents.has(name)) continue;
+      const bad = filters.filter((f) => !validSubject(f));
+      if (bad.length) {
+        refused.push(`${name} (${bad.join(", ")})`);
+        continue;
+      }
       let tap = this.taps.find((t) => t.names.size < this.maxPerTap);
-      if (!tap) this.taps.push((tap = { covers: new Set(), names: new Set(), lost: false, failures: 0, retryAt: 0 }));
+      if (!tap) this.taps.push((tap = { covers: new Set(), names: new Set(), lost: false, down: false, failures: 0, retryAt: 0 }));
       tap.names.add(name);
       this.agents.set(name, { filters, subs: [], tap });
     }
@@ -178,7 +199,8 @@ export class SleepWatch {
         failed.push(`${tap.names.size} sleeper(s): ${(e as Error).message}`);
       }
     }
-    if (failed.length) throw new Error(`paw: the sleep watch could not be dialled for ${failed.join("; ")}`);
+    const why = [...(refused.length ? [`refuses ${refused.join(", ")}: not a subject it can subscribe to`] : []), ...(failed.length ? [`could not be dialled for ${failed.join("; ")}`] : [])];
+    if (why.length) throw new Error(`paw: the sleep watch ${why.join("; it ")}`);
   }
 
   remove(name: string): void {
@@ -210,7 +232,7 @@ export class SleepWatch {
     const due = !h || tap.lost || h.expSec - this.now() / 1000 <= RENEW_BEFORE_SEC || !this.covered(tap);
     if (h && !due) {
       const fresh = [...tap.names].filter((n) => !this.agents.get(n)!.subs.length);
-      for (const n of fresh) this.subscribe(h.nc, n);
+      for (const n of fresh) this.agents.get(n)!.subs = this.subscribe(h.nc, n);
       if (fresh.length) await h.nc.flush();
       return;
     }
@@ -233,29 +255,43 @@ export class SleepWatch {
     tap.failures = 0;
     tap.retryAt = 0;
     const old = tap.held;
-    const afterLoss = tap.lost;
     // An agent added while the dial was in flight that this cred doesn't name waits for the next sync (its re-dial).
     const names = [...tap.names].filter((n) => !this.o.scoped || this.agents.get(n)!.filters.every((f) => subjects.includes(f)));
-    for (const n of names) this.subscribe(fresh.nc, n);
+    const subs = new Map(names.map((n) => [n, this.subscribe(fresh.nc, n)] as const));
     try {
       await fresh.nc.flush();
     } catch (e) {
       await fresh.nc.close().catch(() => {});
-      throw e;
+      throw e; // the agents keep their subscriptions on the connection being replaced, which still hears them
+    }
+    // The connection being replaced heard everything up to now only if it never dropped: a closed one, one that said
+    // `disconnect` without a `reconnect` since, or one that can't answer a PING now (a link that died silently) is a gap.
+    const why = tap.lost
+      ? "the sleep watch's connection closed under it and was re-dialled"
+      : !old
+        ? undefined
+        : tap.down || !(await answers(old.nc))
+          ? "the sleep watch's connection was down when it was replaced"
+          : undefined;
+    for (const [n, s] of subs) {
+      const a = this.agents.get(n);
+      if (a?.tap === tap) a.subs = s;
+      else for (const x of s) x.unsubscribe(); // woken (or moved) while the dial was in flight
     }
     tap.held = fresh;
     tap.covers = new Set(subjects);
     tap.lost = false;
+    tap.down = false;
     this.follow(tap, fresh);
     if (old) void old.nc.close().catch(() => {}); // the new connection is subscribed first: make-before-break
-    if (afterLoss) this.o.onGap(names, "the sleep watch's connection closed under it and was re-dialled");
+    if (why) this.o.onGap(names, why);
   }
 
-  /** Subscribe `name` on `nc`. Its subscriptions on a connection being replaced stay until that one closes (after the
-   *  new one is flushed), and what they hear still counts — make-before-break. */
-  private subscribe(nc: NatsConnection, name: string): void {
+  /** Subscribe `name` on `nc`: its subscriptions, for the caller to hold. Its subscriptions on a connection being replaced
+   *  stay until that one closes (after the new one is flushed), and what they hear still counts — make-before-break. */
+  private subscribe(nc: NatsConnection, name: string): Subscription[] {
     const a = this.agents.get(name)!;
-    a.subs = a.filters.map((f) => {
+    return a.filters.map((f) => {
       const sub = nc.subscribe(f);
       void (async () => {
         for await (const m of sub) {
@@ -273,19 +309,33 @@ export class SleepWatch {
     });
   }
 
-  /** A reconnect (nats.js re-subscribes, but replays nothing) is a gap for every agent on this connection; a
-   *  close marks it lost — the next sync re-dials it and says the gap then. */
+  /** A reconnect (nats.js re-subscribes, but replays nothing) is a gap for every agent on this connection, and so is a
+   *  client-side slow consumer (it dropped messages); a disconnect marks it down until then (a re-dial meanwhile says the
+   *  gap); a close marks it lost — the next sync re-dials it and says the gap then. */
   private follow(tap: Tap, h: Held): void {
     void (async () => {
       for await (const s of h.nc.status()) {
         if (tap.held !== h) return;
-        if (s.type === "reconnect") this.o.onGap([...tap.names], "the sleep watch's connection reconnected");
+        if (s.type === "disconnect" || s.type === "staleConnection") tap.down = true;
+        if (s.type === "reconnect") {
+          tap.down = false;
+          this.o.onGap([...tap.names], "the sleep watch's connection reconnected");
+        }
+        if (s.type === "slowConsumer") this.o.onGap([...tap.names], "the sleep watch fell behind and dropped messages (slow consumer)");
       }
     })().catch(() => {});
     void h.nc.closed().then(() => {
       if (tap.held === h && !this.closed) tap.lost = true;
     });
   }
+}
+
+/** Does `nc` answer a PING within {@link WATCH_LIVE_PROBE_MS}? */
+async function answers(nc: NatsConnection): Promise<boolean> {
+  if (nc.isClosed()) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((r) => (timer = setTimeout(() => r(false), WATCH_LIVE_PROBE_MS)));
+  return Promise.race([nc.flush().then(() => true, () => false), late]).finally(() => clearTimeout(timer));
 }
 
 /** The stand-in's principal: the persisted nkey on a remote space (minted on first use), the stable
@@ -352,7 +402,7 @@ async function createReadConsumer(jsm: JetStreamManager, stream: string, config:
  * It was seven per filter, one of them an error every time: `jetstreamManager`'s own `$JS.API.INFO`, a delete of
  * a consumer that wasn't there, the create, three INFOs (the consumer handle, the count, the loop's check) and
  * the delete — the sleep host's every-15s read of every sleeper, ~0.8 JetStream API requests/s per sleeper on the
- * team2027 broker (2026-12-08).
+ * team2027 broker (2026-12-07).
  */
 export async function readFiltered(
   nc: NatsConnection,

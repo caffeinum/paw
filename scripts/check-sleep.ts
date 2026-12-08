@@ -701,16 +701,17 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   ok("H7 the connector patch wires the probe into Stop", patch.includes("PAW_BACKGROUND_PROBE") && patch.includes("await idleOrBackground(agent,ev.transcript_path);"));
 }
 
-// ── W/O. 2026-12-08 team2027: 32 sleepers were 32 `paw:mailbox` connections, each re-reading its backlog every 15s
+// ── W/O. 2026-12-07 team2027: 32 sleepers were 32 `paw:mailbox` connections, each re-reading its backlog every 15s
 // (~30 JetStream API requests/s, ~10% errors), and a watch whose connection closed stayed — its sleeper unwakeable.
 // Now ONE watch (src/sleep-dial.ts SleepWatch) and backlog reads only when owed (src/sleep-host.ts owedReads). ──────────
 {
   const { SleepWatch, WATCH_RETRY_MS } = await import("../src/sleep-dial.ts");
-  const { owedReads, OWED_READS_PER_PASS } = await import("../src/sleep-host.ts");
+  const { OwedReads, OWED_READS_PER_PASS, READ_RETRY_MS, reconcileNote } = await import("../src/sleep-host.ts");
   type Sub = { subject: string; closed: boolean; push: (data: unknown) => void; kick: () => void };
-  type Fake = { subjects: string[]; subs: Sub[]; closed: boolean; flushes: number; status: (type: string) => void; closeUnder: () => void };
+  type Fake = { subjects: string[]; subs: Sub[]; closed: boolean; dead: boolean; flushes: number; status: (type: string) => void; closeUnder: () => void };
   const conns: Fake[] = [];
   let refuse = 0;
+  let flushFails = 0; // the next dial(s) open but their first flush fails
   const open = async (subjects: string[]) => {
     if (refuse > 0) {
       refuse--;
@@ -724,6 +725,7 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
       subjects,
       subs: [],
       closed: false,
+      dead: false, // a link that died silently: no event, but no PONG either
       flushes: 0,
       status: (type) => {
         statusQ.push({ type });
@@ -737,6 +739,8 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
       },
     };
     conns.push(f);
+    let failFirstFlush = flushFails > 0;
+    if (failFirstFlush) flushFails--;
     const nc = {
       subscribe(subject: string) {
         const q: unknown[] = [];
@@ -762,6 +766,11 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
       },
       async flush() {
         if (f.closed) throw new Error("closed");
+        if (f.dead) throw new Error("no pong");
+        if (failFirstFlush) {
+          failFirstFlush = false;
+          throw new Error("flush failed");
+        }
         f.flushes++;
       },
       async close() {
@@ -856,14 +865,106 @@ ok("G6 kitWakeBlocker: a resumable kit agent has no blocker", S.kitWakeBlocker(p
   ok("W12 …and with nobody asleep, no connection is held", conns[0]!.closed && o.conn() === undefined);
   await o.close();
 
+  // review of fix/mailbox-load: a re-dial that replaces a connection which was down is a gap (finding B1)
+  conns.length = 0;
+  const g2: string[][] = [];
+  const r = new SleepWatch({ open, scoped: true, onDm: (name, from) => woke.push(`${name}<-${from}`), onGap: (names) => g2.push(names), now: () => now });
+  await r.sync(want("p", "q"));
+  conns[0]!.status("disconnect");
+  await tick();
+  ok("W13 a watch connection that said `disconnect` hears nobody until it says `reconnect`", !r.watching("p") && !r.watching("q"));
+  await r.sync(want("p", "q", "n")); // a new sleeper while the link is down: the union re-dial wins the race with nats.js's reconnect
+  ok("W13 …a re-dial that replaces it says the gap for every sleeper it carried (the old one will never say `reconnect`)", conns.length === 2 && conns[0]!.closed && g2.length === 1 && ["p", "q"].every((n) => g2[0]!.includes(n)), JSON.stringify(g2));
+  conns[1]!.dead = true; // died silently: no event at all
+  await r.sync(want("p", "q", "n", "m"));
+  ok("W14 a re-dial that replaces a connection that can't answer a PING (died silently) says the gap too", conns.length === 3 && g2.length === 2 && ["p", "q", "n"].every((n) => g2[1]!.includes(n)), JSON.stringify(g2));
+  await r.sync(want("p", "q", "n", "m", "l"));
+  ok("W14 …and one that answers is still no gap (a planned re-dial)", conns.length === 4 && g2.length === 2, JSON.stringify(g2));
+
+  // a failed flush of the new connection leaves every agent's subscriptions where they still hear (finding A4)
+  flushFails = 1;
+  const flushErr = await r.sync(want("p", "q", "n", "m", "l", "k")).then(() => "", (e: Error) => e.message);
+  ok("W15 a re-dial whose new connection fails its flush is loud, the old connection kept", /could not be dialled/.test(flushErr) && conns.length === 5 && conns[4]!.closed && !conns[3]!.closed, flushErr);
+  ok("W15 …the agents on it are still heard on the old one", r.watching("p") && r.watching("l") && !r.watching("k"));
+  conns[3]!.subs.find((x) => x.subject === filters("p")[0] && !x.closed)!.push({ from: { name: "after-flush-fail" } });
+  await tick();
+  ok("W15 …a DM there still wakes", woke.includes("p<-after-flush-fail"), woke.join());
+  r.remove("p"); // p woke — its subscriptions must go
+  ok("W15 …and a sleeper removed after it is unsubscribed on the connection that holds it (no stray subscription, no second wake)", conns.every((c) => c.subs.filter((x) => x.subject.includes("stp.") || x.subject.includes("oldp.")).every((x) => x.closed || c.closed)));
+  await r.close();
+
+  // one record whose subject can't be subscribed to never takes the shared watch down for every other sleeper (finding B3)
+  conns.length = 0;
+  const b = new SleepWatch({ open, scoped: true, onDm: () => {}, onGap: () => {} });
+  const badWant = want("u", "v");
+  badWant.set("broken", ["cotal.s.inst.local.st broken.*.*", "cotal.s.inst..x.*.*"]);
+  const badErr = await b.sync(badWant).then(() => "", (e: Error) => e.message);
+  ok("W16 a record whose filter is not a subject is refused by name, loudly", /refuses broken/.test(badErr), badErr);
+  ok("W16 …every other sleeper is watched on a cred that doesn't name it", b.watching("u") && b.watching("v") && !b.watching("broken") && conns.length === 1 && !conns[0]!.subjects.some((x) => x.includes("broken")));
+  await b.close();
+
+  // open mesh: owed reads ride the watch's connection only while it is connected (finding A3)
+  conns.length = 0;
+  const g3: string[][] = [];
+  const om = new SleepWatch({ open, scoped: false, onDm: () => {}, onGap: (names) => g3.push(names) });
+  await om.sync(want("x"));
+  conns[0]!.status("disconnect");
+  await tick();
+  ok("W17 open mesh: a reconnecting watch connection is not lent to a backlog read", om.conn() === undefined);
+  conns[0]!.status("reconnect");
+  await tick();
+  ok("W17 …lent again once it reconnected, the gap said", om.conn() !== undefined && g3.length === 1);
+  conns[0]!.status("slowConsumer");
+  await tick();
+  ok("W18 a client-side slow consumer (it dropped messages) is a gap", g3.length === 2);
+  await om.close();
+
   const recs = Array.from({ length: 40 }, (_, i) => ({ name: `r${i}`, wakeFailures: i === 3 ? 3 : 0 }));
-  const owed = new Map(recs.map((r, i) => [r.name, 1000 + (40 - i)] as [string, number])); // r39 owed the longest
+  const owedAll = () => {
+    const o = new OwedReads();
+    for (let i = 39; i >= 0; i--) o.owe([`r${i}`], 1000 + (40 - i)); // r39 owed the longest
+    return o;
+  };
   const t = 10_000_000;
-  const picked = owedReads(recs, owed, new Set(["r0"]), new Map([["r3", t - 60_000]]), t);
+  const picked = owedAll().next(recs, new Set(["r0"]), new Map([["r3", t - 60_000]]), t).map((p) => p.rec);
   ok("O1 owed reads skip a sleeper mid-wake and one inside its failed wake's back-off", !picked.some((r) => r.name === "r0" || r.name === "r3"), picked.map((r) => r.name).join());
   ok(`O1 …take at most ${OWED_READS_PER_PASS} per pass, the longest owed first`, picked.length === OWED_READS_PER_PASS && picked[0]!.name === "r39", picked.map((r) => r.name).join());
-  ok("O2 nothing owed, nothing read (no 15s re-read of every sleeper)", owedReads(recs, new Map(), new Set(), new Map(), t).length === 0);
-  ok("O3 past the back-off a failed wake's backlog is read again", owedReads(recs, new Map([["r3", 1]]), new Set(), new Map([["r3", t - 10 * 60_000]]), t).map((r) => r.name).join() === "r3");
+  ok("O2 nothing owed, nothing read (no 15s re-read of every sleeper)", new OwedReads().next(recs, new Set(), new Map(), t).length === 0);
+  const o3 = new OwedReads();
+  o3.owe(["r3"], 1);
+  ok("O3 past the back-off a failed wake's backlog is read again", o3.next(recs, new Set(), new Map([["r3", t - 10 * 60_000]]), t).map((p) => p.rec.name).join() === "r3");
+
+  // review of fix/mailbox-load, finding A1: a gap said while a read is in flight must survive that read
+  const o4 = new OwedReads();
+  o4.owe(["x"], t);
+  const [taken] = o4.next([{ name: "x" }], new Set(), new Map(), t);
+  o4.owe(["x"], t + 5); // the watch reconnects mid-read: a DM may have landed after the read passed the stream's end
+  o4.read("x", taken!.gen);
+  ok("O4 a sleeper owed again while its read was in flight stays owed after that read", o4.has("x"));
+  const [again] = o4.next([{ name: "x" }], new Set(), new Map(), t + 6);
+  o4.read("x", again!.gen);
+  ok("O4 …and the next read with no owe in between clears it", !o4.has("x"));
+
+  // finding A2/B2: one sleeper whose read keeps failing backs off alone
+  const o5 = new OwedReads();
+  o5.owe(["bad"], t); // owed the longest: first in every batch
+  let wait = 0;
+  for (let i = 0; i < 6; i++) {
+    const [p] = o5.next([{ name: "bad" }], new Set(), new Map(), t + i * 400_000);
+    wait = o5.failed(p!.rec.name, t + i * 400_000);
+  }
+  o5.owe(["fresh"], t + 2_000_000);
+  const pass = o5.next([{ name: "bad" }, { name: "fresh" }], new Set(), new Map(), t + 2_000_001).map((p) => p.rec.name);
+  ok("O5 a sleeper whose reads keep failing backs off on its own (6 failures → the 5-min cap)", wait === 5 * 60_000, `${wait}`);
+  ok("O5 …and a backlog owed after it is read on the very next pass, not after that back-off", pass.join() === "fresh", pass.join());
+  ok("O5 …the failing one is read again after its own back-off", o5.next([{ name: "bad" }], new Set(), new Map(), t + 2_000_000 + wait).length === 1);
+  const o6 = new OwedReads();
+  o6.owe(["y"], t);
+  ok("O5 …its first retry waits the base back-off", o6.failed("y", t) === READ_RETRY_MS && o6.next([{ name: "y" }], new Set(), new Map(), t + READ_RETRY_MS - 1).length === 0);
+
+  // finding A5: a failing reconcile is said every time (asks are ≥30s apart), and its recovery once
+  ok("O6 every failed reconcile ps is said, with its count and the next ask", /failed \(no route\) — 3 in a row.*asked again in 60s/.test(reconcileNote(2, { ok: false, error: "no route" }, 60_000) ?? ""));
+  ok("O6 …the first answer after failures is said", /answers again \(after 3 failed/.test(reconcileNote(3, { ok: true }, 0) ?? "") && reconcileNote(0, { ok: true }, 0) === undefined);
 }
 
 process.env.HOME = realHome;

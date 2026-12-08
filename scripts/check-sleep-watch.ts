@@ -1,6 +1,6 @@
 /**
  * check:sleep-watch — the sleep host's broker calls, counted by a PRIVATE nats-server's own monitor (/jsz), and its one
- * watch across a real reconnect and a real close. The team2027 broker on 2026-12-08: every sleeper's backlog re-read
+ * watch across a real reconnect and a real close. The team2027 broker on 2026-12-07: every sleeper's backlog re-read
  * every 15s at 7 JetStream API calls per filter, one of them an error every time (~30 req/s, ~10% errors, 32 sleepers).
  *
  *   R1 a backlog read is 2 API calls (create, delete) and no error, empty or not (a pull per 200 messages is no API call)
@@ -9,7 +9,8 @@
  *   R3 countOnly is the create's own count
  *   S1 one watch hears a DM to any watched subject; S2 the broker restarts: the reconnect is a gap naming every sleeper,
  *      and a DM after it is heard; S3 a connection that closes (no reconnect left) is re-dialled by the next sync, the gap
- *      said, and a DM after it heard
+ *      said, and a DM after it heard; S4 a re-dial that replaces a connection which was down (not yet reconnected) says
+ *      the gap for the sleepers it carried
  *
  * Never 127.0.0.1:4222 or a shared broker: its own nats-server on random ports (NATS_SERVER overrides the binary).
  *   node scripts/check-sleep-watch.ts
@@ -129,9 +130,10 @@ try {
   const filtersOf = (n: string) => [`cotal.${SPACE}.inst.local.st${n}.*.*`, `cotal.${SPACE}.inst.local.old${n}.*.*`];
   const want = new Map(names.map((n) => [n, filtersOf(n)] as [string, string[]]));
   let reconnects = 3;
+  let lastDialled: Awaited<ReturnType<typeof connect>> | undefined;
   const w = new SleepWatch({
     // every dial may reconnect `reconnects` times (S3 sets 0: the restart closes it)
-    open: async () => ({ nc: await connect({ servers: server, maxReconnectAttempts: reconnects, reconnectTimeWait: 200 }), expSec: Infinity }),
+    open: async () => ({ nc: (lastDialled = await connect({ servers: server, maxReconnectAttempts: reconnects, reconnectTimeWait: 200 })), expSec: Infinity }),
     scoped: false,
     onDm: (name, from) => heard.push(`${name}<-${from}`),
     onGap: (g) => gaps.push(g),
@@ -155,6 +157,7 @@ try {
   await nc2.close();
   await stop();
   ok("S3 a connection that closes under the watch: its sleepers are not heard", await until(() => !w.watching("s0"), 10_000));
+  ok("S3 …(it closes: no reconnect left)", await until(() => !!lastDialled?.isClosed(), 20_000));
   await start();
   const before = w.dials;
   await w.sync(want);
@@ -162,8 +165,26 @@ try {
   const nc3 = await connect({ servers: server });
   await nc3.publish(`cotal.${SPACE}.inst.local.sts0.local.snd`, JSON.stringify({ from: { name: "c" } }));
   ok("S3 …and a DM after it is heard", await until(() => heard.includes("s0<-c"), 5000), heard.join());
-  await nc3.close();
   await w.close();
+
+  // S4 (review finding B1): a remote watch's cred names its sleepers, so a NEW sleeper re-dials it. The link drops; the
+  // broker is back before nats.js reconnects the old connection; the re-dial wins and closes the old one, which will never
+  // say `reconnect` — the re-dial itself must say the gap, or a DM sent during the drop wakes nobody.
+  const g4: string[][] = [];
+  const covered = new SleepWatch({
+    open: async () => ({ nc: await connect({ servers: server, maxReconnectAttempts: -1, reconnectTimeWait: 60_000 }), expSec: Infinity }),
+    scoped: true,
+    onDm: (name, from) => heard.push(`${name}<-${from}`),
+    onGap: (g) => g4.push(g),
+  });
+  await covered.sync(new Map([["s0", filtersOf("s0")], ["s1", filtersOf("s1")]]));
+  await nc3.close();
+  await stop();
+  ok("S4 the link drops: the watch's sleepers are not heard", await until(() => !covered.watching("s0"), 10_000));
+  await start();
+  await covered.sync(new Map([["s0", filtersOf("s0")], ["s1", filtersOf("s1")], ["s2", filtersOf("s2")]]));
+  ok("S4 …a new sleeper's re-dial replaces the connection that was down: the gap is said for the sleepers it carried", g4.length === 1 && ["s0", "s1"].every((n) => g4[0]!.includes(n)) && covered.watching("s0") && covered.watching("s2"), JSON.stringify(g4));
+  await covered.close();
 } finally {
   await stop();
   rmSync(store, { recursive: true, force: true });
