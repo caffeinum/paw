@@ -146,6 +146,11 @@ export class ManagerControl {
     if (only) this.only = new Set(only);
   }
 
+  /** The commands this handle resolves, or undefined for the whole surface. */
+  get commands(): readonly string[] | undefined {
+    return this.only ? [...this.only] : undefined;
+  }
+
   /** `ps` — every managed agent's row. paw's most-called control op by a wide margin (every wake
    *  gate, every readiness poll, `paw status`), which is why the resolve is cached. */
   async ps(timeoutMs = 4000, resolveMs?: number): Promise<ManagerReply> {
@@ -374,8 +379,8 @@ export function isStaleRefusal(message: string): boolean {
 /** Drop the shared handle so the NEXT call resolves afresh. For a long-lived holder whose poll
  *  failed for a reason the handle itself could not classify — one re-resolve is a few hundred ms,
  *  a wedged daemon is the alternative. */
-export async function dropSharedManagerControl(space: string, server: string): Promise<void> {
-  const key = `${space}\0${server}`;
+export async function dropSharedManagerControl(space: string, server: string, only?: readonly string[]): Promise<void> {
+  const key = sharedKey(space, server, only);
   const cur = shared.get(key);
   if (!cur) return;
   shared.delete(key);
@@ -389,12 +394,15 @@ export async function closeSharedManagerControls(): Promise<void> {
   for (const ctl of all) await ctl.close().catch(() => {});
 }
 
-export async function sharedManagerControl(space: string, server: string): Promise<ManagerControl> {
-  const key = `${space}\0${server}`;
+/** One shared handle per space, server and resolved command set (`only`, see {@link resolveCommands}; absent = all). */
+const sharedKey = (space: string, server: string, only?: readonly string[]) => `${space}\0${server}\0${only ? [...only].sort().join(",") : "*"}`;
+
+export async function sharedManagerControl(space: string, server: string, only?: readonly string[]): Promise<ManagerControl> {
+  const key = sharedKey(space, server, only);
   const cur = shared.get(key);
   if (cur && !cur.stale) return cur;
   if (cur) await cur.close();
-  const fresh = new ManagerControl(space, server);
+  const fresh = new ManagerControl(space, server, undefined, only);
   shared.set(key, fresh);
   return fresh;
 }

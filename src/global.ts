@@ -63,11 +63,17 @@ function parseSpace(argv: string[]): string | undefined {
   return undefined;
 }
 
+/** Every command the tick sends (the probe's and live record's `ps`; the sleep sweep's `despawn`, resolved by `inspect`):
+ *  only these contracts are resolved, as the probe's own handle did — a full resolve is ~0.5s of CPU and a contract fetch
+ *  per command, on exactly the loaded hosts the hang watch judges, and a mismatch on a command it never sends would turn
+ *  a probe that the manager answered into `unknown`. */
+export const TICK_COMMANDS = ["ps", "inspect", "despawn"] as const;
+
 /** The tick's control handle for `space`: ONE per space for the whole tick (src/control.ts sharedManagerControl; a stale
  *  one is replaced). The hang watch's probe, the sleep sweep and the live record all ask the same manager — each with a
  *  handle of its own was an issuer + rail pair apiece, 6 of the ~10 connections a tick cost the team2027 broker per
- *  keeper, every minute (2026-12-08). */
-const tickControl = (space: string, server = pawServer(space)) => sharedManagerControl(space, server);
+ *  keeper, every minute (2026-12-07). */
+export const tickControl = (space: string, server = pawServer(space)) => sharedManagerControl(space, server, TICK_COMMANDS);
 
 /** The hang watch as the tick runs it (src/hangwatch.ts): every manager of this home probed on the tick's handle.
  *  The spaces whose manager it found silent, with why. */

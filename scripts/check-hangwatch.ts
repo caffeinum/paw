@@ -216,6 +216,20 @@ console.log("a manager that answers with an error is never reported hung");
   assert(told.length === 1 && /can't watch s's manager: the keeper's probe fails without an answer \(internal — an error, not silence\) for 2h/.test(told[0]!), "2h of error replies: the blind watch is said once", told);
 }
 
+console.log("the keeper tick's control handle (review of fix/mailbox-load, finding A6)");
+{
+  // Constructing a handle dials nothing: a port nobody listens on, never 127.0.0.1:4222.
+  const G = await import("../src/global.ts");
+  const C = await import("../src/control.ts");
+  const srv = "nats://127.0.0.1:1";
+  const t = await G.tickControl("hw-tick", srv);
+  assert([...(t.commands ?? [])].sort().join() === "despawn,inspect,ps", "the tick's shared handle resolves only the commands the tick sends (ps, inspect, despawn) — the probe never pays a full resolve", t.commands);
+  assert((await G.tickControl("hw-tick", srv)) === t, "…and is ONE handle per space for the whole tick");
+  const whole = await C.sharedManagerControl("hw-tick", srv);
+  assert(whole !== t && whole.commands === undefined, "a holder that wants the whole surface gets its own shared handle, never the tick's narrowed one");
+  await C.closeSharedManagerControls();
+}
+
 console.log("probe: hard cap against a fake manager");
 {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
