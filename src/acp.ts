@@ -18,6 +18,7 @@ import { acpConnector } from "cotal-connector-acp";
 import { discardLaunchArtifacts, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 import { resolveAcpHost } from "./acp-host.ts";
 import { beadsDir } from "./beads-dir.ts";
+import { CONN_ROLE_ENV } from "./broker-guard.ts";
 import { BROKER_GUARD_IMPORT } from "./broker-guard-seat.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
 import { niced, remoteTlsEnv } from "./connector.ts";
@@ -75,7 +76,7 @@ function launchOnHost(opts: LaunchOpts): LaunchSpec {
     discardLaunchArtifacts(spec.artifacts);
     throw new Error(`paw: acpHost: ts — the plugin built an unexpected launch (${spec.command} ${JSON.stringify(spec.args)})`);
   }
-  return { ...spec, args: ["--import", BROKER_GUARD_IMPORT, entry] };
+  return { ...spec, env: { ...spec.env, [CONN_ROLE_ENV]: "seat-acp" }, args: ["--import", BROKER_GUARD_IMPORT, entry] };
 }
 
 export const pawAcpConnector: Connector = {

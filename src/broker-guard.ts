@@ -32,15 +32,19 @@
  *    is not an unreachable broker (src/dm-wait.ts slowLinkOf).
  *  - TEARDOWN: a flush or drain on a connection that closes rejects (ClosedConnectionError) instead of hanging the
  *    event loop out from under a CLI's top-level await (exit 13) — {@link guardTeardown}.
+ *  - NAME: a connection opened with no `name` is named `paw:<role>@<machine>` ({@link connName}) so the broker's
+ *    monitoring (/connz) can say whose it is; an explicit name (cotal's endpoints: `cotal:<agent>`) is never touched.
  *  - RETRY DELAYS: cotal's own fixed-cadence retry loops (describe re-publish, creds refresh, control dials, static
  *    reconcile, run take-back, attach reconnect) take their waits from {@link RETRY_HOOK}, which this sets; paw's
  *    patches on @cotal-ai/core, workspace, manager and the connector bundles read it and throw when it is absent.
  *
  * Installed by src/broker-guard-nats.ts (paw's daemons and CLI) and, in every seat whose connector bundles its own
  * nats.js (claude incl. sandboxed, codex host + personal, opencode plugin, hermes launcher), by paw's patch hook in
- * that bundle's `NatsConnectionImpl.connect` (`PAW_BROKER_GUARD` names this file). A leaf: nothing imported.
+ * that bundle's `NatsConnectionImpl.connect` (`PAW_BROKER_GUARD` names this file). A leaf: node builtins only (a
+ * sandboxed seat gets this one file copied in).
  * → docs/notes/cotal-dependency.md#broker-guard
  */
+import { hostname } from "node:os";
 
 export const FLOOR_MS = 1_000;
 export const CAP_MS = 60_000;
@@ -81,6 +85,42 @@ export function setBrokerDeadline(at: number | undefined): void {
   (globalThis as unknown as Record<symbol, number | undefined>)[DEADLINE] = at;
 }
 const brokerDeadline = (): number | undefined => (globalThis as unknown as Record<symbol, number | undefined>)[DEADLINE];
+/** What a connection with no name of its own is called: role and machine, set by the process
+ *  ({@link setConnRole}, {@link setConnMachine}) or handed down in the env (a seat's role, the machine). */
+export const CONN_ROLE_ENV = "PAW_CONN_ROLE";
+export const CONN_MACHINE_ENV = "PAW_CONN_MACHINE";
+const CONN_ROLE = Symbol.for("paw.connRole");
+const NAME_PART_MAX = 40;
+const namePart = (s: string): string => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, NAME_PART_MAX);
+/** This process's role in its connections' names (`paw <verb>` sets its verb): wins over the env and argv. */
+export function setConnRole(role: string): void {
+  const part = namePart(role);
+  if (!part) throw new Error(`paw broker guard: connection role "${role}" has nothing left after cleaning`);
+  (globalThis as unknown as Record<symbol, string | undefined>)[CONN_ROLE] = part;
+}
+/** This machine's name on the space (src/host-stamp.ts machineName), for this process and every child it spawns. */
+export function setConnMachine(machine: string): void {
+  const part = namePart(machine);
+  if (!part) throw new Error(`paw broker guard: machine name "${machine}" has nothing left after cleaning`);
+  process.env[CONN_MACHINE_ENV] = part;
+}
+/** The role a process's command line names: `paw <verb>` → the verb, `cotald supervise` → manager, a `<dir>/daemon`
+ *  or `<dir>/index` entry → the dir, else the script's own name. */
+export function roleOfArgv(argv: readonly string[]): string {
+  const parts = (argv[1] ?? "").split(/[\\/]/);
+  const base = (parts.at(-1) ?? "").replace(/\.(ts|mts|js|mjs|cjs)$/, "");
+  if (base === "paw") return argv[2] ?? "cli";
+  if (base === "cotald") return argv[2] === "supervise" ? "manager" : `cotald-${argv[2] ?? "cli"}`;
+  if (["daemon", "index", "main"].includes(base) && parts.length > 1) return parts.at(-2)!;
+  return base || "node";
+}
+/** `paw:<role>@<machine>` — no secrets, no user content: a verb or script name and a machine name. */
+export function connName(argv: readonly string[] = process.argv, env: NodeJS.ProcessEnv = process.env, host: string = hostname()): string {
+  const role = (globalThis as unknown as Record<symbol, string | undefined>)[CONN_ROLE] || namePart(env[CONN_ROLE_ENV] ?? "") || namePart(roleOfArgv(argv)) || "node";
+  const machine = namePart(env[CONN_MACHINE_ENV] ?? "") || namePart(env.PAW_MACHINE ?? "") || namePart(host.split(".")[0] ?? "");
+  if (!machine) throw new Error("paw broker guard: no machine name for a connection's name — PAW_CONN_MACHINE, PAW_MACHINE and the hostname are all empty");
+  return `paw:${role}@${machine}`;
+}
 /** nats-core's dial timeout when the options set none. */
 const NATS_DIAL_TIMEOUT_MS = 20_000;
 export interface RetryHook {
@@ -149,7 +189,7 @@ export class WindowBudget {
   }
 }
 
-type Options = { servers?: string | string[]; reconnectDelayHandler?: () => number; timeout?: number };
+type Options = { name?: string; servers?: string | string[]; reconnectDelayHandler?: () => number; timeout?: number };
 /** A pending PING's settle handle: nats-core's `deferred()` (a promise carrying its own reject). */
 interface Pong extends Promise<void> {
   reject(e: Error): void;
@@ -350,6 +390,7 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   guardTeardown(P, nats.ClosedConnectionError);
   const connect = P.connect;
   P.connect = async function (this: unknown, options: Options, publisher: unknown) {
+    if (!options.name) options.name = connName();
     const server = serverOf(options);
     const st: ConnState = { server, attempts: 0, okAt: 0, drawnFor: -1, drawn: 0, timeouts: 0, opens: 0, openUntil: 0, openedAt: 0, probing: false, dropped: 0 };
     conns.set(options, st);

@@ -225,7 +225,7 @@ export function hermesLaunch(opts: LaunchOpts, persona: HermesPersona, inner: Co
       TMPDIR: tmp,
       BEADS_DIR: beadsDir(),
       BEADS_ACTOR: opts.name,
-      ...brokerGuardEnv(),
+      ...brokerGuardEnv("hermes"),
     },
   };
 }

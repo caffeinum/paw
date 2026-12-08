@@ -38,6 +38,8 @@ import { pawHome } from "../src/chat-lookup.ts";
 import { heldMessage, migratePersonaCwd, reportPersonaCwd } from "../src/persona-cwd-gate.ts";
 import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-channels.ts";
 import { withBrokerGuard } from "../src/broker-guard-seat.ts";
+import { setConnMachine } from "../src/broker-guard.ts";
+import { machineName } from "../src/host-stamp.ts";
 import { pawAcpConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
 
 // Replace the vanilla `claude` connector (just self-registered by the connector-claude-code import) with
@@ -76,6 +78,7 @@ async function supervise(argv: string[]): Promise<void> {
   };
   const space = flag("--space");
   if (!space) throw new Error("cotald: supervise needs --space <s>");
+  setConnMachine(machineName(space));
   const server = flag("--server") ?? pawServer(space);
   const runtime = flag("--runtime") ?? "pty"; // paw's default; tmux/cmux resolve from the imported runtime exts
   // The per-owner live-seat ceiling (src/seat-cap.ts). Absent = cotal's default (unlimited); a bad value

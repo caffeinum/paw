@@ -106,6 +106,7 @@
     "check:broker-creds": "node scripts/check-broker-creds.ts",
     "check:hangwatch": "node scripts/check-hangwatch.ts",
     "check:broker-backoff": "node scripts/check-broker-backoff.ts",
+    "check:conn-names": "node scripts/check-conn-names.ts",
     "check:nats-teardown": "node scripts/check-nats-teardown.ts"
   },
   "dependencies": {
