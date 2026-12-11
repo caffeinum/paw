@@ -59,6 +59,7 @@ const spaces: Loader = () => import("./commands/spaces.ts"); // "spaces" (broker
 const plugin: Loader = () => import("./commands/plugin.ts"); // "plugin" (pin claude's cotal-mesh marketplace to paw's cotal release)
 const doctor: Loader = () => import("./doctor.ts"); // "doctor" (this machine's paw health; --fix = agent-safe repairs)
 const web: Loader = () => import("./web.ts"); // "web" (local http+ws UI)
+const feedback: Loader = () => import("./commands/feedback.ts"); // "feedback" (report to the paw team via @firegoat/feedback)
 const complete: Loader = () => import("./commands/complete.ts"); // "completion" + hidden "__complete"
 
 /** verb → the module that registers it. */
@@ -119,6 +120,7 @@ export const COMMAND_LOADERS: Readonly<Record<string, Loader>> = {
   plugin,
   doctor,
   web,
+  feedback,
   completion: complete,
   __complete: complete,
 };

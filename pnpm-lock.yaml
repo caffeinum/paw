@@ -48,6 +48,9 @@ importers:
       '@cotal-ai/workspace':
         specifier: 0.192.0
         version: 0.192.0(patch_hash=8c0c3a2eb63be06827ff39ef1506a0ab60a1de645feef3abc36791a92770e312)
+      '@firegoat/feedback':
+        specifier: 0.3.0
+        version: 0.3.0
       '@nats-io/jetstream':
         specifier: 3.4.0
         version: 3.4.0
@@ -331,6 +334,9 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@firegoat/feedback@0.3.0':
+    resolution: {integrity: sha512-QaDEnQZ2qwxVA4Bl7jXbWn6R+hRpG2unEwCs1YdLPxKtnD5seBfFH9LFTwm9El5n2GB1WAdpaY+bvVavPmGwWA==}
 
   '@hyperjump/json-schema-formats@1.2.0':
     resolution: {integrity: sha512-2nhOLInnldMRwyDWM43ciaX8vuxvOZNfqrouKCF1pwBZLS2mP6P1M++BB+y9WzX1aY8WZEXv5zgnnTgjxiHCRg==}
@@ -933,6 +939,8 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.1':
     optional: true
+
+  '@firegoat/feedback@0.3.0': {}
 
   '@hyperjump/json-schema-formats@1.2.0':
     dependencies:

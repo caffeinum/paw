@@ -120,6 +120,7 @@
     "@cotal-ai/manager": "0.192.0",
     "@cotal-ai/tmux": "0.192.0",
     "@cotal-ai/workspace": "0.192.0",
+    "@firegoat/feedback": "0.3.0",
     "@nats-io/jetstream": "3.4.0",
     "@nats-io/jwt": "0.0.10-5",
     "@nats-io/nkeys": "2.0.3",
