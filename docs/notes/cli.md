@@ -844,3 +844,14 @@ drop into the chat with that agent in only mode".
   grok / codex hire end to end (whether kit's status row reports turns for the child's wait). E2E done by hand in an isolated space with a real claude: a hire
   for "make a file called shopping-list.md with three fruits" renamed itself `shopping-list`, was woken, wrote
   the file; a `paw chat @shopping-list --only` in a pty followed a rename to `fruits` and sent to it.
+
+## paw feedback
+
+`paw feedback "<title>" [--body TEXT|-] [--type bug|feature_request|feedback]` (src/commands/feedback.ts, 2026-12-11):
+agents (or the operator) tell the paw team that paw confused them, failed them or cost them tokens. It is
+`runFeedbackCommand` from `@firegoat/feedback` (docs: firegoat.ai/docs/feedback): reports land on the Firegoat
+org that owns `2027.dev`, deduped against earlier ones; no API key on the machine — the package registers a
+device token in `~/.config/firegoat/feedback-device.json` (0600). Exit codes: 0 sent, 2 service failed or rate
+limited, 3 usage. The version sent is `release <id>` or the checkout's short commit (`-dirty` when edited).
+Spaceless (in `ALL_SPACE_VERBS`): no `--space` injected, no mesh or manager touched. `paw cotal feedback` is
+cotal's own verb, to the cotal team. Test against a local server with `FEEDBACK_API_URL` + `XDG_CONFIG_HOME`.

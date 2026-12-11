@@ -134,8 +134,8 @@ const NEEDS_MESH = new Set(["inbox", "msg", "ask", "who", "history", "watch", "f
  *  `mailbox` is the daemon ensure() itself spawns — gating it would recurse into the lock.) */
 const NEEDS_MANAGER = new Set(["dm", "tidy"]); // status, chat, open, attach, rename, rm, stop and hire ensure() themselves — each shares ensure()'s probe rail (lifecycle.ts ensureManagerOn)
 /** Verbs that read EVERY space or none and so take no injected --space: `paw doctor` is a machine checkup, and the
- *  shell's PAW_SPACE must not narrow it (an explicit --space still does); `paw plugin` edits claude's config only. */
-const ALL_SPACE_VERBS = new Set(["doctor", "plugin"]);
+ *  shell's PAW_SPACE must not narrow it (an explicit --space still does); `paw plugin` edits claude's config only; `paw feedback` talks to no mesh. */
+const ALL_SPACE_VERBS = new Set(["doctor", "plugin", "feedback"]);
 /** Verbs that write agent state (personas, pins, folders) — they name the space when PAW_SPACE picked it. */
 const SPACE_WRITING_VERBS = new Set(["adopt", "hire", "rename", "rm", "archive", "unarchive", "move", "relocate", "nice", "sleep", "claude", "teleport", "cron"]);
 
