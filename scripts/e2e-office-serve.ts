@@ -56,6 +56,9 @@ const bundled = join(REPO, "node_modules/.pnpm/node_modules", `@eplightning/nats
 const natsChild = spawn(existsSync(bundled) ? bundled : "nats-server", ["-js", "-a", "127.0.0.1", "-p", String(natsPort), "-sd", join(base, "jetstream")], { stdio: "ignore" });
 await new Promise((r) => setTimeout(r, 800));
 
+// Every paw process installs the broker guard before anything dials (bin/paw.ts): without it ensure()'s ps fails
+// "paw patch: no broker guard in this process".
+await import("../src/broker-guard-nats.ts");
 const { CotalEndpoint } = await import("@cotal-ai/core");
 const { ensure, stop } = await import("../src/lifecycle.ts");
 const { setFolderName, personaFilePath, waitForPeerId } = await import("../src/addressing.ts");

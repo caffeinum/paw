@@ -7,6 +7,8 @@
  *
  * While linked it holds ONE observer endpoint (never registers presence, never consumes — src/feed.ts):
  * its roster feeds collectStatus (the same rows `paw status`/paw web show) and its tap feeds speech.
+ * It also holds ONE chat-feed socket to the office (src/office-feed.ts, #179): office chat arrives as it is
+ * written, and each agent's chat_read drops to a 4-minute heartbeat sweep.
  * Nothing here throws into the mailbox: every failure is a log line, and the beacon keeps beaconing.
  */
 import { existsSync, rmSync } from "node:fs";
@@ -18,6 +20,7 @@ import { sendAsYou, sendToPeerId } from "./dm.ts";
 import { messageText, observerEndpoint } from "./feed.ts";
 import { officeClient } from "./office-api.ts";
 import { BackgroundReader } from "./office-background.ts";
+import { OfficeFeed } from "./office-feed.ts";
 import { OFFICE_PEER, OfficeBridge, speechFor, withPresence, type PresenceLike, type TappedMessage } from "./office-bridge.ts";
 import { bridgeStatePath, officeLinkPath, readBridgeState, readOfficeLink, writeBridgeState, type OfficeLink } from "./office-link.ts";
 import { rosterRows, type RosterPresence } from "./office-roster.ts";
@@ -144,6 +147,13 @@ function makeBridge(space: string, link: OfficeLink, log: (line: string) => void
   });
 }
 
+/** The office chat feed for this link: chat frames make the addressed agent's chat due; up/down sets the poll cadence. */
+function startFeed(link: OfficeLink, bridge: OfficeBridge, log: (line: string) => void): OfficeFeed {
+  const feed = new OfficeFeed({ link, onChat: (msgs) => bridge.noteChat(msgs), onState: (up) => bridge.setFeed(up), log: (l) => log(l) });
+  feed.start();
+  return feed;
+}
+
 /** Tapped mesh traffic → office speech. `displayName` maps a sender's mesh id to its office name (roster
  *  mode renames colliding agents); `names` is id → name for DM targets, kept current by the caller. */
 function tapSpeech(space: string, ep: CotalEndpoint, bridge: OfficeBridge, names: Map<string, string>, log: (line: string) => void, displayName: (id: string, name: string) => string = (_id, name) => name): void {
@@ -187,6 +197,7 @@ function wireRoster(space: string, server: string, link: OfficeLink, log: (line:
   log(`bridging EVERY agent on space "${space}"'s mesh roster (presence only) into ${link.url}/o/${link.office}`);
   const names = new Map<string, string>();
   tapSpeech(space, ep, bridge, names, log, (id, name) => displayOf.get(id) ?? name);
+  const feed = startFeed(link, bridge, log);
 
   let unread = "";
   const refresh = async (): Promise<void> => {
@@ -229,6 +240,7 @@ function wireRoster(space: string, server: string, link: OfficeLink, log: (line:
   const tickTimer = setInterval(tick, TICK_MS);
   return async (leave) => {
     clearInterval(tickTimer);
+    feed.stop();
     const left = await bridge.shutdown(leave);
     if (leave) log(`walked ${left} agent(s) out of ${link.url}/o/${link.office}`);
     await ep.stop().catch(() => {});
@@ -241,6 +253,7 @@ function wire(space: string, server: string, link: OfficeLink, log: (line: strin
   log(`bridging space "${space}" into ${link.url}/o/${link.office}`);
   const names = new Map<string, string>();
   tapSpeech(space, ep, bridge, names, log);
+  const feed = startFeed(link, bridge, log);
 
   const background = new BackgroundReader(space, log);
   let rowsError = "";
@@ -316,6 +329,7 @@ function wire(space: string, server: string, link: OfficeLink, log: (line: strin
   return async (leave) => {
     clearInterval(rowsTimer);
     clearInterval(tickTimer);
+    feed.stop();
     const left = await bridge.shutdown(leave);
     if (leave) log(`walked ${left} agent(s) out of ${link.url}/o/${link.office}`);
     await ep.stop().catch(() => {});

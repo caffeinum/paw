@@ -506,8 +506,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   idle/waiting agent with a Workflow/subagents/background shell still running shows working (`src/office-background.ts`,
   sleep's `rowActivity`, cached by transcript mtime; async Agents are `agentId`, not `taskId`); the agent's own Stop hook
   (connector patch → `src/background-scan.ts` via `PAW_BACKGROUND_PROBE`) publishes `working` + `background: …`, which the
-  bridge (local and roster) maps to the office's `running` status. One
-  sequential worker, local budgets, 429 pauses for `retryAfter`; a refused JOIN KEY pauses the link and keeps the tokens
+  bridge (local and roster) maps to the office's `running` status. Office chat arrives on ONE join-key viewer
+  socket per link (`src/office-feed.ts`, #179): a message to an agent makes only its `chat_read` due; every agent is
+  read in one sweep every 4 min (heartbeat; `max(60s, 2s×agents)` while the feed is down) — 15s per agent blew the
+  office's Workers Free daily DO budget. One
+  sequential worker, local budgets, 429 pauses for `retryAfter`; a 5xx/unreachable office pauses the whole link
+  (one probe per 5s→5 min step, its 503 `retryAfter` ≤1h, logged once + every 10th); a refused JOIN KEY pauses the link and keeps the tokens
   (only an unknown agentToken rejoins); the link file gone ⇒ the bridge walks everyone out and never saves tokens
   again (disconnect deletes the link first); errors are `[office]` log lines, never a crash.
   `check:office` (+ real office via `PAW_OFFICE_TEST_URL`/`_ADMIN_KEY`), `scripts/e2e-office.ts`.

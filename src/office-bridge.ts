@@ -5,8 +5,12 @@
  * {@link OfficeBridge}, a single sequential worker with every effect injected — the daemon wiring is
  * src/office-daemon.ts. One worker, one call at a time, so the office's limits (30 calls/10s per agent,
  * 120/10s and 10 joins/min per IP) are a local budget, and a 429 pauses the whole link for its
- * `retryAfter`. Nothing here can throw out of {@link OfficeBridge.tick}: a bad link logs, it never takes
- * the host daemon (or another space) down.
+ * `retryAfter`. A 5xx or an unreachable office pauses the whole link too, with ONE probe call per backoff
+ * step (#179: 28 agents retrying on their own kept a failing office busy and logged 28 lines per step).
+ * Office chat arrives on the chat feed (src/office-feed.ts) when it is up; each agent's `chat_read` is then
+ * only a catch-up on a message to it plus the presence heartbeat, all agents in one sweep so the office's
+ * Durable Object can sleep between sweeps. Nothing here can throw out of {@link OfficeBridge.tick}: a bad
+ * link logs, it never takes the host daemon (or another space) down.
  */
 import type { AgentStatus } from "./status.ts";
 import type { BridgeState } from "./office-link.ts";
@@ -263,8 +267,15 @@ export class Budget {
   }
 }
 
-/** Chat poll per agent (it is also the presence heartbeat: any call keeps an agent from going away at 5 min). */
-export const pollInterval = (agents: number): number => Math.max(15_000, agents * 400);
+/** The office marks an agent away after 5 min without a call; a sweep this often keeps every one present. */
+export const HEARTBEAT_MS = 4 * 60_000;
+/**
+ * How often every agent's chat is read in one sweep (it is also the presence heartbeat). With the chat feed
+ * up, chat arrives as it is written, so a sweep is only the heartbeat. Without it, the poll IS the delivery
+ * path: still at most one office call every 2s on average (#179: 28 agents at 15s each — ~160k calls and
+ * as many Durable Object row writes a day — used up the office's Workers Free daily budget by mid-morning).
+ */
+export const pollInterval = (agents: number, feedUp = false): number => (feedUp ? HEARTBEAT_MS : Math.min(HEARTBEAT_MS, Math.max(60_000, agents * 2_000)));
 
 export interface BridgeDeps {
   call: OfficeCall;
@@ -290,6 +301,13 @@ const AGENT_BUDGET = 20; // of its 30 calls / 10s per agent
 const BACKOFF_MAX_MS = 5 * 60_000;
 const DELIVER_ATTEMPTS = 3;
 const KEY_REFUSED_PAUSE_MS = 60_000;
+const OUTAGE_MIN_MS = 5_000;
+/** A 5xx's own `retryAfter` (agent-office: the daily Durable Objects budget resets at 00:00 UTC) is honoured up
+ *  to this — the link still probes hourly in case the office came back sooner. */
+const OUTAGE_RETRY_AFTER_MAX_MS = 60 * 60_000;
+
+/** The office itself is failing (a 5xx, or unreachable): every call would fail the same way. */
+export const officeDown = (e: unknown): boolean => e instanceof OfficeError && (e.status === 0 || e.status >= 500);
 
 /** A 401 for the office key (agent-office: "missing or wrong key for this office"), as opposed to an unknown agentToken. */
 export const keyRefusal = (e: unknown): boolean => e instanceof OfficeError && e.status === 401 && /missing or wrong key/i.test(e.message);
@@ -300,14 +318,20 @@ export class OfficeBridge {
   private rows = new Map<string, Row>();
   private rowsKnown = false;
   private sent = new Map<string, string>();
-  private lastPoll = new Map<string, number>();
-  private fails = new Map<string, { n: number; until: number }>();
+  /** Per-agent backoff; `quiet` = set by a link-wide outage, which logs (and says "answers again") for the link. */
+  private fails = new Map<string, { n: number; until: number; quiet?: boolean }>();
   private deliverFails = new Map<string, number>();
   /** Who last wrote to each bridged agent from the office (`human:<name>` or an office agent id): where its reply to the office peer goes. */
   private lastFrom = new Map<string, string>();
   /** Office message ids already delivered per agent, so a retried batch never DMs one twice. */
   private delivered = new Map<string, Set<string>>();
   private keyRefused = false;
+  /** The office failing every call: consecutive failed probes and when it started. */
+  private outage: { n: number; since: number; last: string } | undefined;
+  /** Agents whose chat is to be read: a sweep's whole roster, or one a chat-feed message is addressed to. */
+  private due = new Set<string>();
+  private sweepAt = 0;
+  private feedUp = false;
   private stopped = false;
   private queue: Pending[] = [];
   private dropped = 0;
@@ -366,6 +390,24 @@ export class OfficeBridge {
     return Math.max(0, this.pausedUntil - this.now());
   }
 
+  /** The chat feed came up (chat arrives as it is written: polling drops to the heartbeat) or went down. */
+  setFeed(up: boolean): void {
+    this.feedUp = up;
+  }
+
+  /** Office chat seen on the feed: a message to a bridged agent from anyone but a bridged agent makes that
+   *  agent's chat due now (read, deduped and delivered on the one poll path). */
+  noteChat(msgs: readonly OfficeChatMsg[]): void {
+    const byId = new Map(Object.entries(this.d.state.agents).map(([name, a]) => [a.id, { name, a }]));
+    for (const m of msgs) {
+      const to = m.to === null ? undefined : byId.get(m.to);
+      if (!to || m.from === m.to || byId.has(m.from)) continue;
+      if (to.a.since !== undefined && m.ts <= to.a.since) continue; // already read
+      if (this.delivered.get(to.name)?.has(m.id)) continue;
+      this.due.add(to.name);
+    }
+  }
+
   /** One pass: leaves, joins, status changes, speech, then chat polls — as far as the budgets allow. */
   async tick(): Promise<void> {
     if (this.running || !this.rowsKnown || this.stopped) return;
@@ -408,6 +450,10 @@ export class OfficeBridge {
     return !!f && now < f.until;
   }
 
+  private paused(): boolean {
+    return this.now() < this.pausedUntil;
+  }
+
   private async pass(): Promise<void> {
     const now = this.now();
     if (now < this.pausedUntil) return;
@@ -421,14 +467,20 @@ export class OfficeBridge {
     for (const name of Object.keys(agents)) {
       if (want.get(name)?.present) continue;
       if (this.blocked(name, now) || !this.budget(name, now)) continue;
-      if (!(await this.run(name, () => this.d.call("leave", {}, { token: agents[name]!.token }), true))) continue;
+      if (!(await this.run(name, () => this.d.call("leave", {}, { token: agents[name]!.token }), true))) {
+        if (this.paused()) return;
+        continue;
+      }
       this.forget(name);
     }
     for (const [name, d] of want) {
       if (!d.present || agents[name] || this.blocked(name, now)) continue;
       if (!this.joins.allow(now) || !this.budget(name, now)) break;
       const r = (await this.run(name, () => this.d.call("join", joinPayload(this.rows.get(name)!)))) as { agentToken?: string; agent?: { id?: string } } | undefined;
-      if (!r) continue;
+      if (!r) {
+        if (this.paused()) return;
+        continue;
+      }
       if (typeof r.agentToken !== "string" || typeof r.agent?.id !== "string") {
         this.fail(name, new Error("office join: response has no agentToken/agent.id"));
         continue;
@@ -442,6 +494,7 @@ export class OfficeBridge {
       if (!d.present || !a || this.sent.get(name) === statusKey(d) || this.blocked(name, now)) continue;
       if (!this.budget(name, now)) continue;
       if (await this.run(name, () => this.d.call("status", statusPayload(d), { token: a.token }))) this.sent.set(name, statusKey(d));
+      else if (this.paused()) return;
     }
     while (this.queue.length) {
       const { speech: s } = this.queue[0]!;
@@ -456,9 +509,17 @@ export class OfficeBridge {
       this.queue.shift(); // said, or failed loudly — never retried forever
     }
     const ids = new Set(Object.values(agents).map((a) => a.id));
-    const every = pollInterval(Object.keys(agents).length);
-    for (const name of Object.keys(agents)) {
-      if (now - (this.lastPoll.get(name) ?? 0) < every || this.blocked(name, now)) continue;
+    // every agent in ONE sweep: the office's Durable Object wakes once per sweep instead of once per agent
+    if (now - this.sweepAt >= pollInterval(Object.keys(agents).length, this.feedUp)) {
+      this.sweepAt = now;
+      for (const name of Object.keys(agents)) this.due.add(name);
+    }
+    for (const name of [...this.due]) {
+      if (!agents[name]) {
+        this.due.delete(name);
+        continue;
+      }
+      if (this.blocked(name, now)) continue;
       if (!this.budget(name, now)) break;
       if (!(await this.poll(name, ids))) return;
     }
@@ -482,7 +543,7 @@ export class OfficeBridge {
       | { messages?: OfficeChatMsg[]; more?: boolean; now?: number; names?: Record<string, string> }
       | undefined;
     if (!r) return this.now() >= this.pausedUntil;
-    this.lastPoll.set(name, this.now());
+    this.due.delete(name);
     const msgs = Array.isArray(r.messages) ? r.messages : [];
     let since = r.more && msgs.length ? msgs.at(-1)!.ts : typeof r.now === "number" ? r.now : a.since;
     let done = this.delivered.get(name);
@@ -522,29 +583,63 @@ export class OfficeBridge {
   private forget(name: string): void {
     delete this.d.state.agents[name];
     this.sent.delete(name);
-    this.lastPoll.delete(name);
+    this.due.delete(name);
     this.d.save(this.d.state);
   }
 
   private fail(name: string, e: Error): void {
-    const f = this.fails.get(name) ?? { n: 0, until: 0 };
+    const prev = this.fails.get(name);
+    const f = prev && !prev.quiet ? prev : { n: 0, until: 0 }; // an outage's backoff is not this agent's own failure streak
     f.n++;
     f.until = this.now() + Math.min(BACKOFF_MAX_MS, 5_000 * 2 ** (f.n - 1));
     this.fails.set(name, f);
     if (f.n === 1 || f.n % 10 === 0) this.d.log(`office bridge: ${name}: ${e.message} (failure ${f.n}; retry in ${Math.round((f.until - this.now()) / 1000)}s)`);
   }
 
-  /** Run one office call for `name`. 429 → pause the link; join key refused → pause the link, keep every
-   *  token; 401 on a token call → rejoin; else per-agent backoff. */
+  /** The office answered after failing every call: say so once, with how long it was down. */
+  private officeBack(): void {
+    if (!this.outage) return;
+    const mins = Math.round((this.now() - this.outage.since) / 60_000);
+    this.d.log(`office bridge: the office answers again after ${mins}m down (${this.outage.n} failed probe(s)) — resuming`);
+    // everyone resumes now — except the agent whose call failed last: if only its calls fail, it keeps backing off
+    for (const [name, f] of this.fails) if (f.quiet && name !== this.outage.last) this.fails.delete(name);
+    this.outage = undefined;
+  }
+
+  /** A 5xx or an unreachable office: pause the WHOLE link (5s doubling to 5 min, or the office's own
+   *  `retryAfter` up to an hour); the next pass's first call is the one probe. Logged on the first failure and
+   *  every 10th. The agent whose call failed also backs off, so a 5xx that only its calls hit can't hold the
+   *  link: the next probe is someone else's call. */
+  private officeFailing(name: string, e: OfficeError): void {
+    const o = (this.outage ??= { n: 0, since: this.now(), last: name });
+    o.n++;
+    o.last = name;
+    let wait = Math.min(BACKOFF_MAX_MS, OUTAGE_MIN_MS * 2 ** (o.n - 1));
+    if (e.retryAfter !== undefined) wait = Math.max(wait, Math.min(OUTAGE_RETRY_AFTER_MAX_MS, e.retryAfter * 1000));
+    this.pausedUntil = this.now() + wait;
+    const f = this.fails.get(name) ?? { n: 0, until: 0, quiet: true };
+    f.n++;
+    // past the link's pause (so the next probe is someone else's call), never past 5 min from now
+    f.until = Math.max(this.pausedUntil + 1_000, Math.min(this.pausedUntil + 5_000 * 2 ** (f.n - 1), this.now() + BACKOFF_MAX_MS));
+    this.fails.set(name, f);
+    const secs = Math.round(wait / 1000);
+    if (o.n === 1) this.d.log(`office bridge: the office is failing (${e.message}) — every call paused, one probe every ${secs}s until it answers`);
+    else if (o.n % 10 === 0) this.d.log(`office bridge: the office is still failing after ${Math.round((this.now() - o.since) / 60_000)}m (${e.message}; probe ${o.n}, next in ${secs}s)`);
+  }
+
+  /** Run one office call for `name`. 429 → pause the link; 5xx/unreachable → pause the link, one probe per
+   *  step; join key refused → pause the link, keep every token; 401 on a token call → rejoin; else per-agent backoff. */
   private async run(name: string, fn: () => Promise<unknown>, leaving = false): Promise<unknown> {
     try {
       const r = await fn();
+      this.officeBack();
       if (this.keyRefused) {
         this.d.log("office bridge: the office accepts the join key again — resuming");
         this.keyRefused = false;
       }
-      if (this.fails.has(name)) {
-        this.d.log(`office bridge: ${name}: recovered`);
+      const f = this.fails.get(name);
+      if (f) {
+        if (f.n > 0 && !f.quiet) this.d.log(`office bridge: ${name}: recovered`);
         this.fails.delete(name);
       }
       return r ?? {};
@@ -552,6 +647,10 @@ export class OfficeBridge {
       if (e instanceof OfficeError && e.status === 429) {
         this.pausedUntil = this.now() + (e.retryAfter ?? 10) * 1000;
         this.d.log(`office bridge: rate limited by the office — pausing ${e.retryAfter ?? 10}s`);
+        return undefined;
+      }
+      if (officeDown(e)) {
+        this.officeFailing(name, e as OfficeError);
         return undefined;
       }
       if (e instanceof OfficeError && keyRefusal(e)) {

@@ -8,7 +8,7 @@ import type { OfficeLink } from "./office-link.ts";
 
 export class OfficeError extends Error {
   readonly status: number;
-  /** Seconds to wait, on a 429. */
+  /** Seconds to wait: always on a 429; on any other error when the office sent one (a 503 over its daily budget). */
   readonly retryAfter?: number;
   constructor(status: number, message: string, retryAfter?: number) {
     super(message);
@@ -43,7 +43,7 @@ export function officeClient(link: Pick<OfficeLink, "url" | "office" | "joinKey"
       const b = (body ?? {}) as { error?: unknown; retryAfter?: unknown };
       const header = Number(res.headers.get("retry-after"));
       const retryAfter = typeof b.retryAfter === "number" ? b.retryAfter : Number.isFinite(header) && header > 0 ? header : undefined;
-      throw new OfficeError(res.status, `office ${tool}: HTTP ${res.status} — ${typeof b.error === "string" ? b.error : text.slice(0, 200)}`, res.status === 429 ? (retryAfter ?? 10) : undefined);
+      throw new OfficeError(res.status, `office ${tool}: HTTP ${res.status} — ${typeof b.error === "string" ? b.error : text.slice(0, 200)}`, res.status === 429 ? (retryAfter ?? 10) : retryAfter);
     }
     return body;
   };
