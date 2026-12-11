@@ -107,7 +107,13 @@ every 2s (only while `office.json` exists):
   than its cursor, not yet delivered) makes THAT agent's `office_chat_read` due on the next pass; the snapshot's
   backlog on every (re)connect does the same, so nothing written while the feed was down is missed. The feed
   delivers nothing itself: cursors, dedupe and labels stay on the one poll path. Pinged every 60s (auto-answered,
-  no wake); silent 150s = dead; reconnect 5s doubling to 5 min; one log line per down/up streak.
+  no wake); silent 150s = dead; reconnect 5s doubling to 5 min; one log line per down/up streak; a frame it can't
+  read (not JSON, a chat/snapshot entry of an unknown shape) is skipped with a line per kind (1st + every 100th,
+  never the content) — else a changed frame shape would leave chat to the heartbeat with the feed still "up".
+  A due mark is cleared BEFORE the read (a feed frame landing mid-read keeps the agent due); a full page
+  (`more: true` — room lines share agent-office's 50-message page and its 200-message ring with DMs) keeps the
+  agent due for the next pass, so a backlog drains in seconds, not a page per sweep; a failed paw delivery
+  re-reads that agent 15s later.
   Besides that, every agent's chat is read in ONE sweep (one Durable Object wake, not one per agent spread over
   the interval) every `pollInterval`: 4 min with the feed up (the presence heartbeat — 5 min silent = away),
   else `max(60s, 2s × agents)` capped at 4 min, which is then the delivery path. A message TO that agent
@@ -142,8 +148,11 @@ AND one row written (the office saves the agent's `lastSeen`/`lastRead` on every
 every DO call — all 28 bridges, every office — failed `HTTP 500 — internal error` until 4 PM PT (Dec 4–11). Then
 28 agents retried on their own and logged 28 lines per milestone. Now: chat on the feed, a 4-min heartbeat sweep
 (28 agents ≈ 10k reads/day, ~40k with the feed down), and one probe per step for the whole link while the office
-fails. The agent-office side (a retryable 503 naming the daily budget instead of a bare 500, and a `chat_read`
-that writes nothing unless something changed) is its own PR there.
+fails. The agent-office side (a retryable 503 naming the daily budget instead of a bare 500) is its own PR there
+(caffeinum/agent-office#2). `chat_read` still writes the agent row on every call: it is what keeps `lastSeen`
+durable across Durable Object evictions (the away/removal timers read it), so skipping it is not free. The ~10k
+/~40k figures are arithmetic on chat reads only, not a measurement: before bumping `PAW_REF`, compare the office's
+daily DO requests, rows written and GB-s (Cloudflare analytics) on a day with the fix.
 
 ### Background work shows as working (beads-y1eg, 2026-11-05)
 An agent that launched a Workflow, async subagents (`Agent` with `run_in_background`), a background Bash or a
@@ -269,7 +278,10 @@ leave the view. The route, sidebar row and palette entry are as before.
   `PAW_OFFICE_TEST_URL` + `PAW_OFFICE_TEST_ADMIN_KEY` it also runs against a real agent-office (creates a
   throwaway office; human chat via the owner viewer socket); skipped with a note otherwise.
 - `check:office` 3b/3c (#179): a 28-agent link against an office that 500s for 7h makes ≤100 calls and logs
-  once + every 10th probe, then reads everyone again on recovery; a 503's `retryAfter` (capped 1h); an
+  once a second agent's call fails too (a long `retryAfter` at once) + every 10th probe, then reads everyone again
+  on recovery; a 5xx only one agent's calls hit is logged as that agent's (1st + every 10th), never as the office's;
+  a full page keeps the agent due (191 behind at 150 room lines/min → the DM in ≤5 passes); a feed frame mid-read
+  keeps it due; a failed delivery is retried at 15s; a 503's `retryAfter` (capped 1h); an
   unreachable office; a 500 only one agent's calls hit doesn't hold the link; the sweep reads everyone in one
   pass; with the feed up only a DM to an agent reads its chat (once, never on the reconnect backlog again) plus
   the 4-min sweep; the feed socket (URL without key, subprotocol, snapshot backlog, ping, silent → redial,

@@ -65,6 +65,8 @@ export class OfficeFeed {
   private downSince = 0;
   private retry: unknown;
   private ping: unknown;
+  /** Frames the feed couldn't use, by kind: logged on the 1st and every 100th (kind only, never content). */
+  private unread = new Map<string, number>();
 
   constructor(deps: FeedDeps) {
     this.d = deps;
@@ -134,6 +136,7 @@ export class OfficeFeed {
     try {
       f = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data as ArrayBuffer));
     } catch {
+      this.unusable("a frame that isn't JSON");
       return;
     }
     if (f.type === "snapshot") {
@@ -141,10 +144,23 @@ export class OfficeFeed {
       this.failures = 0;
       this.setUp(true);
       this.schedulePing();
-      const chat = Array.isArray(f.state?.chat) ? f.state.chat.filter(isChatMsg) : [];
+      const all: unknown[] = Array.isArray(f.state?.chat) ? f.state.chat : [];
+      if (f.state?.chat !== undefined && !Array.isArray(f.state.chat)) this.unusable("a snapshot whose chat isn't a list");
+      const chat = all.filter(isChatMsg);
+      if (chat.length < all.length) this.unusable("snapshot chat entries of an unknown shape", `${all.length - chat.length} of ${all.length} in this one`);
       if (chat.length) this.d.onChat(chat);
-    } else if (f.type === "chat" && isChatMsg(f.msg)) this.d.onChat([f.msg]);
-    else if (f.type === "error") this.d.log(`office chat feed: the office says: ${typeof f.error === "string" ? f.error : JSON.stringify(f.error)}`);
+    } else if (f.type === "chat") {
+      if (isChatMsg(f.msg)) this.d.onChat([f.msg]);
+      else this.unusable("a chat frame of an unknown shape");
+    } else if (f.type === "error") this.d.log(`office chat feed: the office says: ${typeof f.error === "string" ? f.error : JSON.stringify(f.error)}`);
+  }
+
+  /** The office sent something the feed can't read: a changed frame shape would otherwise leave chat to the
+   *  4-min heartbeat with the feed still "connected". */
+  private unusable(what: string, detail?: string): void {
+    const n = (this.unread.get(what) ?? 0) + 1;
+    this.unread.set(what, n);
+    if (n === 1 || n % 100 === 0) this.d.log(`office chat feed: the office sent ${what} (${detail ? `${detail}; ` : ""}${n} so far) — skipped; messages it carried reach their agent only at the next heartbeat read`);
   }
 
   private schedulePing(): void {

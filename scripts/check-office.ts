@@ -418,24 +418,26 @@ console.log("3b. #179: a failing office, the sweep, the chat feed");
 {
   let clock = 5_000_000;
   type Call = { tool: string; token?: string };
-  const fleet = (n: number, fail: (c: Call) => Error | undefined, chat: Record<string, unknown[]> = {}) => {
+  type Read = (agent: string, since: number | undefined) => unknown;
+  const fleet = (n: number, fail: (c: Call) => Error | undefined, chat: Record<string, unknown[]> = {}, read?: Read, deliver?: (agent: string) => void) => {
     const calls: Call[] = [];
     const logs: string[] = [];
     const delivered: Array<[string, string]> = [];
     const state: BridgeState = { office: "o", agents: {} };
     for (let i = 0; i < n; i++) state.agents[`a${i}`] = { id: `id-a${i}`, token: `tok-a${i}`, joinedAt: 1 };
     const b = new OfficeBridge({
-      call: async (tool, _args, opts = {}) => {
+      call: async (tool, args, opts = {}) => {
         const c = { tool, token: opts.token };
         calls.push(c);
         const e = fail(c);
         if (e) throw e;
+        if (tool === "chat_read" && read) return read(opts.token!.slice(4), (args as { since?: number }).since);
         if (tool === "chat_read") return { messages: chat[opts.token!.slice(4)] ?? [], more: false, now: clock, names: {} };
         return { ok: true };
       },
       state,
       save: () => {},
-      deliver: async (agent, text) => (delivered.push([agent, text]), { from: "id-office" }),
+      deliver: async (agent, text) => (deliver?.(agent), delivered.push([agent, text]), { from: "id-office" }),
       log: (l) => logs.push(l),
       operator: "aleks",
       now: () => clock,
@@ -450,8 +452,13 @@ console.log("3b. #179: a failing office, the sweep, the chat feed");
   const f = fleet(28, () => (down ? new OfficeError(500, "office chat_read: HTTP 500 — internal error") : undefined));
   await f.b.tick();
   assert(f.calls.length === 1 && f.b.pausedFor() === 5_000, `first 500 → the whole link pauses 5s after ONE call (${f.calls.length} calls)`);
-  assert(f.logs.length === 1 && /the office is failing \(office chat_read: HTTP 500 — internal error\) — every call paused, one probe every 5s/.test(f.logs[0]!), `one log line for the link, not one per agent (${f.logs.join(" | ")})`);
-  let probes = 1;
+  assert(f.logs.length === 1 && /^office bridge: a0: office chat_read: HTTP 500 — internal error \(failure 1; every call paused 5s — the next call, another agent's, tells whether the office or only a0's calls fail\)$/.test(f.logs[0]!), `…logged as a0's failure: one failed call could be that agent's own (${f.logs.join(" | ")})`);
+  f.logs.length = 0;
+  clock += 5_000;
+  await f.b.tick();
+  assert(f.calls.length === 2 && f.calls[1]!.token !== f.calls[0]!.token && f.b.pausedFor() === 10_000, `the probe is another agent's call; it fails too → paused 10s (${f.calls.map((c) => c.token).join(",")})`);
+  assert(f.logs.length === 1 && /the office is failing \(office chat_read: HTTP 500 — internal error; 2 call\(s\) in a row, the last a1's\) — every call paused, one probe every 10s/.test(f.logs[0]!), `one log line for the link, not one per agent, naming whose call failed (${f.logs.join(" | ")})`);
+  let probes = 2;
   const t0 = clock;
   while (clock - t0 < 7 * 3_600_000) {
     clock += f.b.pausedFor() || 2_000;
@@ -478,6 +485,7 @@ console.log("3b. #179: a failing office, the sweep, the chat feed");
   const g = fleet(3, () => new OfficeError(503, "office over its daily budget", 7 * 3_600));
   await g.b.tick();
   assert(g.calls.length === 1 && g.b.pausedFor() === 3_600_000, `503 + retryAfter 7h → one call, link paused 1h (the cap; ${g.b.pausedFor()})`);
+  assert(g.logs.length === 1 && /the office is failing \(office over its daily budget; 1 call\(s\) in a row, the last a0's\) — every call paused, one probe every 3600s/.test(g.logs[0]!), `…a pause that long is logged at once (${g.logs.join(" | ")})`);
   const h = fleet(3, () => new OfficeError(503, "busy", 30));
   await h.b.tick();
   assert(h.b.pausedFor() === 30_000, "503 + retryAfter 30s → paused 30s");
@@ -492,7 +500,8 @@ console.log("3b. #179: a failing office, the sweep, the chat feed");
   clock += 5_000;
   await one.b.tick();
   const reads = [...new Set(one.calls.slice(1).map((c) => c.token))].join(",");
-  assert(reads === "tok-a1,tok-a2" && one.logs.some((l) => /answers again/.test(l)), `…then the others are read (a0 still in its own backoff): ${reads}`);
+  assert(reads === "tok-a1,tok-a2", `…then the others are read (a0 still in its own backoff): ${reads}`);
+  assert(one.logs.length === 1 && /^office bridge: a0: boom \(failure 1; every call paused 5s/.test(one.logs[0]!), `…logged once, as a0's own failure, no "answers again" (${one.logs.join(" | ")})`);
   one.calls.length = 0;
   clock += 2_000;
   await one.b.tick();
@@ -504,6 +513,12 @@ console.log("3b. #179: a failing office, the sweep, the chat feed");
   one.calls.length = 0;
   await one.b.tick();
   assert(!one.calls.some((c) => c.token === "tok-a0"), "…and a0's next retry waits longer (its own backoff doubles)");
+  for (let t = 0; t < 3 * 3_600_000; t += 2_000) {
+    clock += 2_000;
+    await one.b.tick();
+  }
+  const a0Fails = one.calls.filter((c) => c.token === "tok-a0").length;
+  assert(a0Fails >= 30 && one.logs.length <= 2 + Math.ceil(a0Fails / 10) && one.logs.every((l) => /^office bridge: a0: boom \(failure (1|\d+0);/.test(l)) && !one.logs.some((l) => /office is failing|answers again/.test(l)), `3h of only a0's calls 500ing: ${a0Fails} failures → ${one.logs.length} lines, every one naming a0, none blaming the office (${one.logs.join(" | ")})`);
 
   // the sweep: every agent read in ONE pass (one Durable Object wake), not spread over the interval
   const sw = fleet(5, () => undefined);
@@ -548,6 +563,80 @@ console.log("3b. #179: a failing office, the sweep, the chat feed");
   clock += 60_000;
   await fd.b.tick();
   assert(fd.calls.length === 3, "feed down → back to the no-feed cadence (60s)");
+
+  // a busy room with the feed up: agent-office pages 50 per read (room lines and DMs together) and keeps only the
+  // last 200. A full page keeps the agent due, so the backlog drains on the next passes, not one page per sweep.
+  {
+    const ring: Array<{ id: string; from: string; to: string | null; text: string; ts: number }> = [];
+    let seq = 0;
+    const write = (to: string | null) => {
+      ring.push({ id: `r${++seq}`, from: to ? "human:mira" : "id-x", sender: to ? "owner" : "agent", to, text: "t", ts: clock + seq } as never);
+      if (ring.length > 200) ring.shift();
+    };
+    const read = (_agent: string, since: number | undefined) => {
+      const mine = ring.filter((m) => m.ts > (since ?? 0));
+      const messages = mine.slice(0, 50);
+      return { messages, more: mine.length > 50, now: clock + seq, names: {} };
+    };
+    const busy = fleet(1, () => undefined, {}, read);
+    busy.b.setFeed(true);
+    await busy.b.tick();
+    for (let i = 0; i < 180; i++) write(null);
+    write("id-a0");
+    for (let i = 0; i < 10; i++) write(null);
+    const dmId = `r${seq - 10}`;
+    busy.b.noteChat(ring.slice(-11));
+    let ticks = 0;
+    while (busy.delivered.length === 0 && ticks < 10) {
+      clock += 2_000;
+      for (let i = 0; i < 5; i++) write(null); // 150 room lines a minute keep coming
+      await busy.b.tick();
+      ticks++;
+    }
+    assert(busy.delivered.length === 1 && ticks <= 5, `191 messages behind, a DM among them, 150 room lines/min, feed up → delivered after ${ticks} pass(es) (${dmId}), not at the 4-min sweep`);
+  }
+
+  // a feed message for an agent that arrives while its read is in flight keeps it due (the read answered before it)
+  {
+    let inflight: (() => void) | undefined;
+    let n = 0;
+    const late = { id: "late", from: "human:mira", sender: "owner", to: "id-a0", text: "late", ts: 0 };
+    const race = fleet(1, () => undefined, {}, (_a, _since) => {
+      n++;
+      if (n === 2) inflight?.();
+      return { messages: n >= 3 ? [late] : [], more: false, now: clock, names: {} };
+    });
+    race.b.setFeed(true);
+    await race.b.tick(); // the first sweep
+    inflight = () => race.b.noteChat([{ ...late, ts: clock + 1 }]);
+    race.b.noteChat([{ ...late, id: "early", ts: clock + 1 }]);
+    clock += 2_000;
+    await race.b.tick(); // read #2: the late DM lands on the feed while it is in flight
+    clock += 2_000;
+    await race.b.tick();
+    assert(n === 3 && race.delivered.length === 1, `a DM seen on the feed mid-read → read again on the next pass, delivered (${n} reads, ${race.delivered.length} delivered)`);
+  }
+
+  // a failed paw delivery is retried 15s later, not at the next 4-min sweep
+  {
+    let failing = 2;
+    const dm2 = { id: "d2", from: "human:mira", sender: "owner", to: "id-a0", text: "hi", ts: clock + 1 };
+    const rt = fleet(1, () => undefined, { a0: [dm2] }, undefined, () => {
+      if (failing-- > 0) throw new Error("mesh down");
+    });
+    rt.b.setFeed(true);
+    await rt.b.tick();
+    assert(rt.delivered.length === 0 && rt.logs.some((l) => /attempt 1\/3/.test(l)), "first delivery fails");
+    clock += 14_000;
+    await rt.b.tick();
+    assert(rt.calls.filter((c) => c.tool === "chat_read").length === 1, "…nothing re-read before 15s");
+    clock += 2_000;
+    await rt.b.tick();
+    assert(rt.logs.some((l) => /attempt 2\/3/.test(l)), "…retried at 15s");
+    clock += 16_000;
+    await rt.b.tick();
+    assert(rt.delivered.length === 1 && rt.delivered[0]![0] === "a0", `…and the third attempt delivers it, ~30s in, feed up (${rt.logs.join(" | ")})`);
+  }
 }
 
 console.log("3c. the chat feed socket (src/office-feed.ts)");
@@ -601,6 +690,17 @@ console.log("3c. the chat feed socket (src/office-feed.ts)");
   s0.onmessage!({ data: JSON.stringify({ type: "agent", agent: {} }) });
   s0.onmessage!({ data: "not json" });
   assert(got.length === 2 && (got[1]![0] as { id: string }).id === "c1", "a chat frame → onChat; other frames and junk ignored");
+  for (let i = 0; i < 5; i++) s0.onmessage!({ data: JSON.stringify({ type: "chat", msg: { id: 7, secret: "do-not-log" } }) });
+  s0.onmessage!({ data: "also not json" });
+  const odd = logs.filter((l) => /office chat feed: the office sent/.test(l));
+  assert(
+    odd.length === 3 &&
+      odd.some((l) => /snapshot chat entries of an unknown shape \(1 of 2 in this one; 1 so far\)/.test(l)) &&
+      odd.some((l) => /a frame that isn't JSON \(1 so far\)/.test(l)) &&
+      odd.filter((l) => /a chat frame of an unknown shape/.test(l)).length === 1 &&
+      !odd.some((l) => /do-not-log|not json/.test(l)),
+    `frames the feed can't read are logged once per kind (rate-limited), naming the kind, never the content (${odd.join(" | ")})`,
+  );
   runTimers(now + FEED_PING_MS);
   assert(s0.sent.join() === '{"type":"ping"}', "a ping every minute (the office auto-answers it without waking)");
   s0.onclose!({ code: 1006 });
