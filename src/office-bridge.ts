@@ -536,9 +536,12 @@ export class OfficeBridge {
     // a reply to the office peer → whoever asked; a DM to "you" → only ever the office's owner, never a guest
     if (s.to && "office" in s.to) return this.d.call("chat_send", { to: this.lastFrom.get(s.from) ?? owner, text: s.text }, { token });
     if (s.to && "human" in s.to) return this.d.call("chat_send", { to: owner, text: s.text }, { token });
-    const target = s.to ? this.d.state.agents[s.to.agent] : undefined;
+    const target = s.to && "agent" in s.to ? this.d.state.agents[s.to.agent] : undefined;
     if (target) return this.d.call("chat_send", { to: target.id, text: s.text }, { token });
-    return this.d.call("say", { text: clip(`@${s.to?.agent}: ${s.text}`, SPEECH_MAX) }, { token });
+    // A DM is private: with its target not in this office (not joined yet, failing, or under a collision name) it is
+    // DROPPED, never said aloud — the old `say "@target: text"` fallback posted DMs to the room (2026-12-12).
+    this.d.log(`office bridge: dropped ${s.from}'s DM to ${s.to && "agent" in s.to ? s.to.agent : "?"}: that agent isn't in the office`);
+    return undefined;
   }
 
   /** Read one agent's chat and deliver what is addressed to it. False = stop this pass (paused). The due mark is

@@ -197,6 +197,15 @@ Tests: `check:sleep` H1–H7 (probe, CJS require, patch wiring), `check:office` 
 `PAW_HOME=$(mktemp -d) PAW_SPACE=test-$$ PAW_RELEASE=dev node scripts/e2e-stop-background.ts` (the real patched
 mcp.cjs under a fake `claude` parent, Stop events over its control socket, presence watched on an isolated mesh).
 
+### A DM is never said aloud (2026-12-12)
+A mirrored mesh DM to another agent goes to the office as `chat_send` from the sender to that agent's office id. When
+the target isn't one of this bridge's office agents (not joined yet, failing, or listed under a roster collision name
+`<name>~<hash>`), the bridge used to fall back to a public `say` of `@target: text` — a speech bubble plus a room
+message every viewer sees. Live leak: agent-office's and security's private DMs (unreleased findings) sat in the
+Firegoat room. Now such a DM is DROPPED with one `[office] dropped <from>'s DM to <to>` log line; `say` is only ever a
+channel post. Whether DMs should be mirrored into the office at all is open (beads-hyyf2, beads-ldxqz).
+`check:office` asserts it (fails on the old fallback).
+
 ### Limits and caveats
 
 - Key rotation means reconnect: `paw office connect --space <s> --url <url> --join-key <new> [--owner-key <k>]`.
