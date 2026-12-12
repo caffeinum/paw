@@ -277,11 +277,14 @@ console.log("3. engine (fake office)");
   b.noteSpeech({ from: "ada", kind: "chat", to: { office: true }, text: "build is green" });
   b.noteSpeech({ from: "bob", kind: "chat", to: { agent: "ada" }, text: "pr up" });
   b.noteSpeech({ from: "cy", kind: "say", text: "nobody hears this" });
+  b.noteSpeech({ from: "bob", kind: "chat", to: { agent: "ghost" }, text: "secret finding for ghost" });
   await b.tick();
   const sends = calls.filter((c) => c.tool === "chat_send");
   assert(sends.length === 2 && sends[0]!.args.to === "human:mira" && sends[0]!.args.text === "on it / build is green", "ada's reply to the office peer → chat_send to human:mira, consecutive lines coalesced");
   assert(sends[1]!.args.to === "id-ada" && sends[1]!.token === "tok-bob-2", "bob→ada → chat_send from bob's token to ada's office id");
   assert(!calls.some((c) => c.args.text === "nobody hears this"), "a line from an agent not in the office is dropped");
+  assert(!calls.some((c) => String(c.args.text ?? "").includes("secret finding")), "a DM to an agent NOT in the office is dropped — never said aloud (the @target leak, 2026-12-12)");
+  assert(logs.some((l) => l.includes("dropped bob's DM to ghost")), "…and the drop is logged");
 
   // delivery failure retries, then succeeds without double delivery
   delivered.length = 0;
