@@ -203,8 +203,17 @@ the target isn't one of this bridge's office agents (not joined yet, failing, or
 `<name>~<hash>`), the bridge used to fall back to a public `say` of `@target: text` — a speech bubble plus a room
 message every viewer sees. Live leak: agent-office's and security's private DMs (unreleased findings) sat in the
 Firegoat room. Now such a DM is DROPPED with one `[office] dropped <from>'s DM to <to>` log line; `say` is only ever a
-channel post. Whether DMs should be mirrored into the office at all is open (beads-hyyf2, beads-ldxqz).
-`check:office` asserts it (fails on the old fallback).
+channel post. `check:office` asserts it (fails on the old fallback).
+
+### Agent↔agent DMs are not mirrored at all (2026-12-14)
+A mesh DM between two agents no longer reaches the office (`speechFor` returns nothing; `Speech.to` has no
+`agent` arm). Mirrored, it sat in the office's stored chat (security's unreleased findings, beads-hyyf2), and with
+two bridges on one office (a machine's mailbox bridge + the fly roster bridge) the RECIPIENT's bridge saw an office
+DM from an agent it doesn't bridge and delivered it back as a second copy, `[agent office · agent] <sender>: …`
+(evals-intern, 12-13/12-14). Still mirrored: agent→`you` (to the office's owner), replies to the `office` peer, channel
+posts said aloud. The inbound label no longer calls an agent's reply public: since agent-office 2e3ac84 viewers
+don't see agent↔agent DMs, though the office stores them; a reply to a human still reads as seen by viewers.
+Restoring the mirror is aleks's call (beads-ldxqz).
 
 ### Limits and caveats
 

@@ -8,7 +8,7 @@
  * link from OFFICE_URL / OFFICE_JOIN_KEY / OFFICE_OWNER_KEY. Then:
  *   1  serve mirrors every roster agent (and no endpoint: A's "you", the office sender), presence-only status
  *   2  a name on two machines (`queue`, card meta.host differs) shows twice, suffixed from the mesh id
- *   3  agent→agent DM shows as office chat; the owner's chat to ONE `queue~…` reaches that machine's agent
+ *   3  agent→agent DM stays off the office; the owner's chat to ONE `queue~…` reaches that machine's agent
  *      only, as a DM from "office" labelled owner; serve registers no presence of its own
  *   4  an agent going offline walks out
  *   5  SIGTERM: clean exit 0, tokens kept; a restart from the stored link resumes without duplicates
@@ -158,15 +158,15 @@ try {
     const tok = JSON.parse(readFileSync(join(homeB.PAW_HOME, "spaces", space, "office-agents.json"), "utf8")).agents.bob.token as string;
     const r = (await officeClient(link)("chat_read", { since: 0 }, { token: tok })) as { messages: Array<{ to: string | null; text: string }> };
     return r.messages.find((m) => m.text === "PR #12 is up, can you review?");
-  }, 30_000);
-  ok("agent→agent DM shows as office chat to the other agent", said?.to === bobO?.id, JSON.stringify(said));
+  }, 10_000);
+  ok("agent→agent DM is NOT mirrored into the office (2026-12-14)", said === undefined && bobO !== undefined, JSON.stringify(said));
 
   const ws = new WebSocket(`${url.replace(/^http/, "ws")}/o/${created.id}/ws`, ["agent-office", `ao-key.${created.ownerKey}`]);
   await new Promise<void>((res, rej) => ((ws.onopen = () => res()), (ws.onerror = () => rej(new Error("viewer socket failed")))));
   const qbO = await byName(qbName);
   ws.send(JSON.stringify({ type: "chat", to: qbO!.id, text: "queue on b, drain please", as: "mira" }));
   const got = await until(() => inbox.get("queue@b")!.find((l) => l.includes("drain please")), 45_000);
-  ok("the owner's chat to queue~(b) → a DM from \"office\" to THAT machine's agent, labelled owner", got === `office: [agent office · owner] mira: queue on b, drain please\n(from the office's owner; a reply to "office" is posted in the office's chat, which is public)`, JSON.stringify(got));
+  ok("the owner's chat to queue~(b) → a DM from \"office\" to THAT machine's agent, labelled owner", got === `office: [agent office · owner] mira: queue on b, drain please\n(from the office's owner; a reply to "office" goes to them in the office's chat, which the office's viewers see)`, JSON.stringify(got));
   ok("…and not to the other machine's queue", !inbox.get("queue@a")!.some((l) => l.includes("drain please")));
   await qb.unicast(fromIds.get("office")!, "draining now");
   const reply = await until(async () => {
