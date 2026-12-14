@@ -8,7 +8,7 @@ swap_size_mb = 512
 
 # paw for the optional office bridge (README "Office bridge"); OFFICE_URL / OFFICE_JOIN_KEY are Fly secrets.
 [build.args]
-  PAW_REF = "22f0d43f81e4fefe33e812fd1242ebadbeaf614d"
+  PAW_REF = "8218d0e41dcaf6558c739bbc45d0425468ba5318"
 
 [env]
   PUBLIC_HOST = "2027-cotal.fly.dev"
