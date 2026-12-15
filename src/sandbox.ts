@@ -411,6 +411,8 @@ export function seedSandboxClaude(dir: string, cwd: string, opts: { ownMcp?: boo
   merge(".claude.json", (o) => {
     o.hasCompletedOnboarding = true;
     const projects = (o.projects ??= {}) as Record<string, Record<string, unknown>>;
+    // Only the folder: the VM mounts nothing above it, so its claude finds no enclosing git repo and never shows
+    // 2.1.347's "part of the repository at …" prompt that makes the host trust the repo root too (src/cwd.ts).
     projects[cwd] = { ...(projects[cwd] ?? {}), hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true };
   });
   merge("settings.json", (o) => {

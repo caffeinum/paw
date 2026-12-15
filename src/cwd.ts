@@ -96,34 +96,49 @@ export function confineCwd(abs: string): { canonical: string; inRoot: boolean } 
  * then met the dialog (3 of 5 isolated runs, 2026-10-03). The spawn's readiness wait therefore
  * re-checks the entry and re-writes it ({@link isFolderTrusted}), and answers the dialog itself on
  * tmux (addressing.ts `startupWatch`).
+ *
+ * Inside a git repo the repo root ({@link claudeProjectKey}) is trusted too. Claude Code 2.1.347 asks
+ * "This folder is part of the repository at: <root> … Yes, I trust this folder and its repository" when
+ * the folder is trusted but the root is not, and nothing answers it: queue (evals/apps/queue) died at
+ * cotal's 15s startup check 267 times (2026-12-14). The tradeoff, accepted by the operator: claude looks
+ * trust up per folder AND its parents, so trusting the root trusts the whole repo — every other folder in
+ * it, anything added there later, and the root's settings (hooks run commands). paw refuses (throws) when
+ * that root is outside what its own policy trusts ({@link pawTrustedFolder}: PAW_ROOT or paw-managed), so
+ * the repo trust never reaches past the confinement.
  */
 export function pretrustFolder(abs: string): void {
   const file = claudeDirs().userJson;
   const root = claudeProjectKey(abs);
+  if (root !== abs && pawTrustedFolder(root) !== root) {
+    throw new Error(
+      `paw: ${abs} is inside the git repo ${root}, which is outside PAW_ROOT ("${pawRoot()}") — claude asks to trust ` +
+        `the whole repository before it starts there, and paw only trusts what its policy covers. Set PAW_ROOT to a parent of ${root}.`,
+    );
+  }
+  const keys = root === abs ? [abs] : [abs, root];
   withFileLock(`${file}.paw-lock`, () => {
     const config = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
     if (typeof config !== "object" || config === null) {
       throw new Error(`paw: ${file} is not a JSON object; refusing to pre-trust ${abs}`);
     }
     if (!config.projects) config.projects = {};
-    const project = config.projects[abs] ?? {};
-    const rootProject = root === abs ? project : (config.projects[root] ?? {});
-    if (project.hasTrustDialogAccepted === true && project.hasCompletedProjectOnboarding === true && importsSettled(project) && importsSettled(rootProject)) {
-      return;
-    }
-    project.hasTrustDialogAccepted = true;
-    project.hasCompletedProjectOnboarding = true;
-    if (!importsSettled(project)) project.hasClaudeMdExternalIncludesWarningShown = true;
-    config.projects[abs] = project;
-    // Only the imports flag goes on the repo root's entry: trusting the root would trust the whole repo.
-    if (root !== abs && !importsSettled(rootProject)) {
-      rootProject.hasClaudeMdExternalIncludesWarningShown = true;
-      config.projects[root] = rootProject;
+    const stale = keys.filter((k) => !entrySettled(config.projects[k] ?? {}));
+    if (stale.length === 0) return;
+    for (const key of stale) {
+      const project = config.projects[key] ?? {};
+      project.hasTrustDialogAccepted = true;
+      project.hasCompletedProjectOnboarding = true;
+      if (!importsSettled(project)) project.hasClaudeMdExternalIncludesWarningShown = true;
+      config.projects[key] = project;
     }
     const tmp = `${file}.paw-${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(config, null, 2));
     renameSync(tmp, file);
   });
+}
+
+function entrySettled(project: Record<string, unknown>): boolean {
+  return project.hasTrustDialogAccepted === true && project.hasCompletedProjectOnboarding === true && importsSettled(project);
 }
 
 /**
@@ -138,9 +153,10 @@ export function pretrustFolder(abs: string): void {
 /**
  * The key Claude Code files a folder's PROJECT settings under (the imports flags among them): its
  * canonical git root, the main checkout for a worktree, else the folder itself (claude's
- * `fX(xv(cwd) ?? cwd)`, read in the 2.1.x binary). Trust is different: claude looks it up for the folder
- * and its parents, so paw keeps trust on the folder. 2026-11-13: #129 set the imports flag on
- * `evals/apps/queue` while claude read it from `evals`, and queue kept dying at the dialog.
+ * `fX(xv(cwd) ?? cwd)`, read in the 2.1.x binary). Trust is looked up for the folder and its parents,
+ * and since 2.1.347 claude also asks for this key's trust (the repository prompt), so paw trusts both
+ * ({@link pretrustFolder}). 2026-11-13: #129 set the imports flag on `evals/apps/queue` while claude read
+ * it from `evals`, and queue kept dying at the dialog.
  */
 export function claudeProjectKey(abs: string): string {
   const git = (...args: string[]) => {
@@ -159,16 +175,18 @@ function importsSettled(project: { hasClaudeMdExternalIncludesApproved?: unknown
   return project.hasClaudeMdExternalIncludesApproved === true || project.hasClaudeMdExternalIncludesWarningShown === true;
 }
 
-/** Does claude's user config file ({@link claudeDirs}) hold the trust flags for `abs` right now? An unreadable file reads as NOT
- *  trusted — the caller's response (re-writing the entry) is idempotent, so erring that way is safe. */
+/** Does claude's user config file ({@link claudeDirs}) hold the trust flags for `abs` — and, inside a git repo, for
+ *  its root ({@link claudeProjectKey}) — right now? An unreadable file reads as NOT trusted — the caller's response
+ *  (re-writing the entries) is idempotent, so erring that way is safe. */
 export function isFolderTrusted(abs: string): boolean {
   const file = claudeDirs().userJson;
+  let projects: Record<string, { hasTrustDialogAccepted?: unknown } | undefined> | undefined;
   try {
-    const config = JSON.parse(readFileSync(file, "utf8"));
-    return config?.projects?.[abs]?.hasTrustDialogAccepted === true;
+    projects = JSON.parse(readFileSync(file, "utf8"))?.projects;
   } catch {
     return false;
   }
+  return [abs, claudeProjectKey(abs)].every((k) => projects?.[k]?.hasTrustDialogAccepted === true);
 }
 
 /** The canonical folder paw's own policy pre-trusts for `cwd` (the rule confineAndTrustCwd applies:
