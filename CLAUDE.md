@@ -219,7 +219,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   bypassPermissions, disallows AskUserQuestion/ExitPlanMode, the mesh brief, the durable `resume:` pin
   (`--session-id` first boot, `--resume` after), BEADS_DIR/BEADS_ACTOR env. Manager loads it at startup
   — connector edits need a release + restart. → [agents.md#srcconnectorts](docs/notes/agents.md#srcconnectorts)
-- `src/cwd.ts` — PAW_ROOT confinement + claude folder pre-trust at the spawn site. → [agents.md#srccwdts](docs/notes/agents.md#srccwdts)
+- `src/cwd.ts` — PAW_ROOT confinement + claude folder pre-trust (folder AND its git repo root) at the spawn site. → [agents.md#srccwdts](docs/notes/agents.md#srccwdts)
 - `src/claude.ts` — `paw claude [args…]`: managed agent + attach by default (`--fg` = terminal-bound);
   passthrough args persisted as JSON `claudeArgs:` in the persona. → [agents.md#paw-claude](docs/notes/agents.md#paw-claude)
 - `src/foreground.ts` — registry of `paw claude --fg` agents; self-reaps dead pids; prevents duplicate

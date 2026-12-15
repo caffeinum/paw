@@ -70,8 +70,22 @@ once the broker is back (cotal's `superviseConnection` → `reestablishLoop`, fo
   trust only. **The flag's key is the canonical git root** (main checkout for a worktree), not the folder:
   claude files project settings under `fX(xv(cwd) ?? cwd)` and looks trust up per folder and its parents.
   #129 set it on `evals/apps/queue` while claude read `evals`, and queue still died; `claudeProjectKey`
-  (`git rev-parse --git-common-dir`) now picks the key and only the imports flag goes there, never trust
-  (that would trust the whole repo). `check:trust` IMPORTS + IMPORTS root.
+  (`git rev-parse --git-common-dir`) now picks the key. `check:trust` IMPORTS + IMPORTS root.
+- **Repo-root trust (2026-12-14).** Claude Code 2.1.347 shows "This folder is part of the repository at:
+  <root> … Yes, I trust this folder and its repository" (default "No, continue without trusting the
+  repository") when the folder is trusted but its repo root is not. Nothing answers it: queue
+  (`evals/apps/queue`) died at cotal's 15s startup check 267× ("prompt … did not appear within 15000ms. Last
+  visible lines: This folder is part of the repository at …"). Operator's call: `pretrustFolder` now writes the
+  full trusted entry (trust + onboarding + imports-shown) on BOTH the folder and `claudeProjectKey(folder)`;
+  an agent at the root or outside git still gets its one entry. **Tradeoff, accepted:** claude looks trust up
+  per folder and its parents, so this trusts the whole repo — every folder in it, anything added later, and
+  the root's settings/hooks. Bounded by confinement: a root outside paw's policy (`pawTrustedFolder`: PAW_ROOT
+  or paw-managed) throws at pre-trust instead of trusting past PAW_ROOT. `isFolderTrusted` (the readiness
+  re-check in `startupWatch`) requires both entries, so a racing claude that erases only the root's gets it
+  re-written. `classifyStartupScreen` already reads the new prompt as `trust` (`/Yes, I trust this folder/`);
+  nobody answers trust dialogs any more (cotal's trust replies are off), so there is nothing to extend there.
+  Sandboxed seats (`seedSandboxClaude`) keep the folder entry only: the VM mounts nothing above the folder,
+  so its claude sees no enclosing repo. `check:trust` REPO.
 
 ## bypass consent
 

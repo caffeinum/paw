@@ -2203,7 +2203,7 @@ export function startupWatch(
         if (folder && !isFolderTrusted(folder)) {
           erased++;
           pretrustFolder(folder);
-          once("erased", `paw: "${name}": ${claudeDirs().userJson} had lost the trust entry for ${folder} (a concurrent claude rewrite) — re-wrote it`);
+          once("erased", `paw: "${name}": ${claudeDirs().userJson} had lost the trust entry for ${folder} or its repo root (a concurrent claude rewrite) — re-wrote it`);
         }
         if ((deps.runtime ?? readSeatRuntime(personaFilePath(space, name)) ?? readRuntimeMarker(space)) !== "tmux") return;
         const seen = readStartupPrompt(space, name, deps.tmuxEnv ?? defaultTmuxEnv(process.env));

@@ -199,7 +199,8 @@ export function isIdleInput(text: string): boolean {
 
 /**
  * Classify a captured pane. Pure; exported for check:trust. The trust dialog is
- * the "Yes, I trust this folder" menu, whose DEFAULT is "No, exit" — a blind Enter there quits claude.
+ * the "Yes, I trust this folder" menu, whose DEFAULT is "No, exit" — a blind Enter there quits claude — and
+ * 2.1.347's repository prompt ("Yes, I trust this folder and its repository", default "No, continue without…").
  * `prompt` marks an unrecognised screen that is waiting on a keypress, worth logging.
  */
 export function classifyStartupScreen(text: string): StartupScreen {

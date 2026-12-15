@@ -23,6 +23,7 @@ import { join } from "node:path";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "pawtrust-")));
 process.env.HOME = join(root, "home");
 mkdirSync(process.env.HOME, { recursive: true });
+process.env.CLAUDE_CONFIG_DIR = process.env.HOME; // claude's user config → <temp HOME>/.claude.json, never the operator's
 process.env.PAW_HOME = join(root, "paw");
 delete process.env.PAW_ROOT;
 const tmuxDir = mkdtempSync("/tmp/pawtrx-"); // short: tmux socket paths are capped
@@ -55,6 +56,13 @@ const REAL_TRUST = `────────────────────
  Enter to confirm · Esc to cancel`;
 const t = classifyStartupScreen(REAL_TRUST);
 ok("real trust dialog recognised", t.kind === "trust", JSON.stringify(t));
+// Claude Code 2.1.347's repository prompt (folder trusted, its repo root not), as cotal logged it 2026-12-14.
+const REPO_TRUST = ` This folder is part of the repository at: /Users/x/Code/team2027/evals
+ Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.
+ ❯ No, continue without trusting the repository
+   Yes, I trust this folder and its repository
+ Enter to confirm · Esc to cancel`;
+ok("2.1.347's repository-trust prompt is recognised as the trust dialog", classifyStartupScreen(REPO_TRUST).kind === "trust");
 ok("trust dialog with the cursor on Yes recognised", classifyStartupScreen(" ❯ 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm").kind === "trust");
 ok("the dev-channels gate is cotal's to answer (a personal plan's plugin seat), never logged as unrecognised", classifyStartupScreen("WARNING: Loading development channels\nEnter to confirm").kind === "devChannel");
 const idle = classifyStartupScreen("╭───╮\n│ > │\n╰───╯\n ⏵⏵ bypass permissions on");
@@ -259,13 +267,75 @@ async function boot(name: string, opts: { poll: () => void; mode?: string; delay
   pretrustFolder(sub);
   const c = cfg();
   ok("IMPORTS root: the repo root's entry gets the imports flag", c.projects[repo]?.hasClaudeMdExternalIncludesWarningShown === true, JSON.stringify(c.projects[repo]));
-  ok("IMPORTS root: …and NOT trust (that would trust the whole repo)", c.projects[repo]?.hasTrustDialogAccepted === undefined);
   ok("IMPORTS root: the folder keeps its own trust", c.projects[sub]?.hasTrustDialogAccepted === true);
   const wt = join(root, "repo-wt");
   git(repo, "worktree", "add", "-q", wt);
   ok("IMPORTS root: a worktree's project key is the main checkout", claudeProjectKey(realpathSync(wt)) === repo, claudeProjectKey(realpathSync(wt)));
   const plain = realpathSync(mkdtempSync(join(tmpdir(), "pawtrust-nogit-")));
   ok("IMPORTS root: outside git the key is the folder", claudeProjectKey(plain) === plain);
+}
+
+// REPO: Claude Code 2.1.347 asks "This folder is part of the repository at: <root> … Yes, I trust this folder and
+// its repository" when the folder is trusted but its repo root is not; queue (evals/apps/queue) died at cotal's
+// 15s check 267× on it (2026-12-14). paw trusts the root too (the operator's call), within PAW_ROOT only.
+{
+  const { claudeProjectKey } = await import("../src/cwd.ts");
+  const userJson = join(process.env.HOME!, ".claude.json");
+  const cfg = () => JSON.parse(readFileSync(userJson, "utf8"));
+  const reset = () => writeFileSync(userJson, JSON.stringify({ projects: {} }));
+  const git = (cwd: string, ...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf8" });
+  const repo = realpathSync(mkdtempSync(join(root, "trustrepo-")));
+  git(repo, "init", "-q");
+  const sub = join(repo, "apps", "queue");
+  mkdirSync(sub, { recursive: true });
+  const trusted = (p: { hasTrustDialogAccepted?: unknown; hasCompletedProjectOnboarding?: unknown } | undefined) =>
+    p?.hasTrustDialogAccepted === true && p?.hasCompletedProjectOnboarding === true;
+
+  reset();
+  pretrustFolder(sub);
+  let c = cfg();
+  ok("REPO: a repo subfolder's own entry is trusted", trusted(c.projects[sub]), JSON.stringify(c.projects[sub]));
+  ok("REPO: …and so is the repo root's", trusted(c.projects[repo]), JSON.stringify(c.projects[repo]));
+  ok("REPO: exactly those two entries", Object.keys(c.projects).sort().join() === [repo, sub].sort().join(), Object.keys(c.projects).join());
+  ok("REPO: isFolderTrusted(subfolder) is true with both", isFolderTrusted(sub));
+
+  reset();
+  pretrustFolder(repo);
+  c = cfg();
+  ok("REPO: an agent AT the repo root gets one entry", Object.keys(c.projects).join() === repo && trusted(c.projects[repo]), Object.keys(c.projects).join());
+
+  reset();
+  const plain = realpathSync(mkdtempSync(join(tmpdir(), "pawtrust-plain-")));
+  ok("REPO: (precondition) the temp folder is outside any git repo", claudeProjectKey(plain) === plain);
+  pretrustFolder(plain);
+  c = cfg();
+  ok("REPO: a non-git folder gets its one entry, as before", Object.keys(c.projects).join() === plain && trusted(c.projects[plain]) && c.projects[plain].hasClaudeMdExternalIncludesWarningShown === true, JSON.stringify(c.projects));
+
+  // The readiness re-check: a racing claude's rewrite drops ONLY the root's entry; the watch must notice and re-write it.
+  reset();
+  pretrustFolder(sub);
+  const erased = cfg();
+  delete erased.projects[repo];
+  writeFileSync(userJson, JSON.stringify(erased));
+  ok("REPO: with the root's entry erased, the subfolder no longer reads as trusted", !isFolderTrusted(sub));
+  const logs: string[] = [];
+  const w = startupWatch(space, "repo", sub, "claude", { runtime: "pty", tmuxEnv, log: (l) => logs.push(l) });
+  w.poll();
+  ok("REPO: the readiness re-check re-wrote the root's erased entry", trusted(cfg().projects[repo]) && isFolderTrusted(sub), JSON.stringify(cfg().projects[repo]));
+  ok("REPO: …and logged the erased entry", logs.some((l) => /lost the trust entry/.test(l)), logs.join(" | "));
+
+  // Confinement: a repo root outside PAW_ROOT is not paw's to trust — fail loud, write nothing.
+  reset();
+  process.env.PAW_ROOT = repo + "/apps";
+  let err = "";
+  try {
+    pretrustFolder(sub);
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  ok("REPO: a repo root outside PAW_ROOT throws, naming the root", err.includes(repo) && /outside PAW_ROOT/.test(err), err);
+  ok("REPO: …and writes no entry at all", Object.keys(cfg().projects).length === 0, JSON.stringify(cfg().projects));
+  delete process.env.PAW_ROOT;
 }
 
 tmux("kill-server");
