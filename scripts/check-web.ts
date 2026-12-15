@@ -1370,7 +1370,7 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   const { expandAgentWorktrees } = await import("../src/web.ts");
   const fake = {
     toplevel: (d: string) => (d.startsWith("/repo") ? "/repo" : undefined),
-    worktrees: (root: string) => (root === "/repo" ? ["/repo", "/repo-wt-a", "/repo-wt-b"] : []),
+    worktrees: (root: string) => (root === "/repo" ? [{ path: "/repo", branch: "main" }, { path: "/repo-wt-a", branch: "feat/a" }, { path: "/repo-wt-b" }] : []),
   };
   const x = expandAgentWorktrees([{ name: "a1", folder: "/repo" }, { name: "a2", folder: "/repo-wt-a" }, { name: "plain", folder: "/just/a/folder" }], fake);
   assert(x.map((t) => t.folder).join(",") === "/repo,/repo-wt-a,/repo-wt-b", `prs: every worktree of the repo, once (got ${x.map((t) => t.folder).join(",")})`);
@@ -1378,6 +1378,39 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   assert(!x.some((t) => t.folder.startsWith("/just")), "prs: a plain folder (no repo) is skipped");
   const boom = expandAgentWorktrees([{ name: "x", folder: "/repo" }], { toplevel: () => { throw new Error("git gone"); }, worktrees: () => [] });
   assert(boom.length === 0, "prs: one bad repo yields nothing rather than failing the sweep");
+  assert(x[1].root === "/repo" && x[1].branch === "feat/a" && x[2].branch === undefined, "prs: each worktree carries its repo root and branch (detached = none)");
+
+  // One GitHub call per REPO, never per worktree (beads-bx3mx).
+  const G = await import("../src/git.ts");
+  const prs = [
+    { number: 9, url: "u9", state: "CLOSED", branch: "feat/a", headOwner: "o" },
+    { number: 12, url: "u12", state: "OPEN", branch: "feat/a", headOwner: "o" },
+    { number: 15, url: "u15", state: "OPEN", branch: "feat/a", headOwner: "forker" },
+    { number: 3, url: "u3", state: "MERGED", branch: "old", headOwner: "o" },
+  ];
+  assert(G.pickBranchPr(prs, "feat/a", "o")?.number === 12, "prs: the repo's own OPEN head wins over a closed one and a fork's newer one");
+  assert(G.pickBranchPr(prs, "old", "O")?.state === "MERGED", "prs: a merged PR still matches its branch (the own-folder row shows it)");
+  assert(G.pickBranchPr(prs, "nope", "o") === undefined && !("headOwner" in (G.pickBranchPr(prs, "old", "o") ?? {})), "prs: no PR for an unmatched branch; headOwner never leaks to the UI");
+  const calls: string[] = [];
+  const many = await G.prInfoForWorktrees(
+    [
+      ...Array.from({ length: 50 }, (_, i) => ({ folder: `/r/wt${i}`, root: "/r", branch: i === 7 ? "feat/a" : `agent-${i}` })),
+      { folder: "/r/detached", root: "/r" },
+      { folder: "/off", root: "/off" },
+      { folder: "/s", root: "/s", branch: "old" },
+    ],
+    (root) => (root === "/r" ? "o/r" : root === "/s" ? "o/s" : undefined),
+    async (slug) => { calls.push(slug); return prs; },
+  );
+  assert(calls.join(",") === "o/r,o/s", `prs: 53 worktrees in 2 GitHub repos = 2 calls (got ${calls.join(",")})`);
+  assert(many.get("/r/wt7")?.number === 12 && many.get("/r/wt0") === undefined && many.get("/r/detached") === undefined && many.get("/off") === undefined && many.get("/s")?.number === 3, "prs: matched by branch; detached and off-GitHub ask nothing");
+  const parsed = G.parseRepoPrs(JSON.stringify({ data: { repository: { recent: { nodes: [{ number: 4, url: "u4", headRefName: "b" }] }, open: { nodes: [{ number: 4, url: "u4", state: "OPEN", isDraft: true, headRefName: "b", additions: 1, deletions: 0, headRepositoryOwner: { login: "o" }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }, { number: 5, url: "u5", headRefName: "c", commits: { nodes: [{ commit: { statusCheckRollup: null } }] } }] } } } }));
+  assert(parsed.length === 2, "prs: a PR in both the open and the recent list counts once (the open copy)");
+  assert(parsed[0].branch === "b" && parsed[0].checks === "fail" && parsed[0].headOwner === "o" && parsed[0].deletions === 0 && parsed[1].checks === undefined, "prs: the batched reply parses (rollup state → checks; no rollup = no checks)");
+  assert(G.rollupState("SUCCESS") === "pass" && G.rollupState("ERROR") === "fail" && G.rollupState("EXPECTED") === "pending" && G.rollupState("WHAT") === "pending", "prs: rollup state maps; unknown is never green");
+  let threw = false;
+  try { G.parseRepoPrs(JSON.stringify({ data: { repository: null } })); } catch { threw = true; }
+  assert(threw, "prs: a reply without pullRequests fails loud, never 'no PRs'");
   const { keepSidebarPr } = await import("../src/web.ts");
   assert(keepSidebarPr("OPEN", false) && keepSidebarPr("MERGED", true) && !keepSidebarPr("MERGED", false) && !keepSidebarPr("CLOSED", false) && !keepSidebarPr(undefined, false), "prs: sibling worktrees only when OPEN; the agent's own folder always");
 }

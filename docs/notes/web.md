@@ -122,15 +122,19 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   and starts at its first line. Both clamps matter — uncapped, a short message would land halfway down
   the screen. Test: `check:web` (21 assertions incl. the taller-than-viewport case); all verified in a
   real browser.
-  **The PRs section (`web/app/prs.js`, `/api/prs`, `prInfoMany`, 2026-08-19)** — what the RUNNING agents
+  **The PRs section (`web/app/prs.js`, `/api/prs`, `prInfoForWorktrees`, 2026-08-19)** — what the RUNNING agents
   currently have open on GitHub, in one place. Different question from the roster ("who is here"): a
   fleet that mostly writes code is really working on a handful of PRs, and the only way to see one was
   to focus an agent and read its header. **LIVE agents only** — that's what "active agents' cwds" means,
   and a stopped agent's branch isn't work in progress; including 40 of them turns a decoration into a
-  rate limit. **Cost is the whole design constraint:** each entry is a `gh pr view` network call, so it
-  rides git.ts's 60s cache (which caches MISSES too — the common case is a branch with no PR),
-  `prInfoMany` runs them ≤5 at a time, and `shouldRefetch` refuses to run on the 2s message poll or
-  while the section is folded shut. `prInfo` gained `headRefName`→`branch` (the PR's OWN branch, not
+  rate limit. **Cost is the whole design constraint:** since 2026-12-13 (beads-bx3mx) it is ONE GraphQL
+  query per REPO per 60s (`prInfoForWorktrees` → `repoPrs`: every open PR + the 50 most recently
+  updated, head-commit rollup `state` only — cost 2), matched to each worktree's branch locally
+  (`pickBranchPr`: own head over a fork's, open over closed, newest); a detached worktree or an
+  off-GitHub repo asks nothing; failures are cached too. Before, it was a `gh pr view` per worktree
+  (`prInfoMany`): firegoat-ai/evals had ~190 worktrees, one `paw web` burned ~44 points/min and the
+  shared caffeinum token hit 5000/5000 two hours running. `shouldRefetch` refuses to run on the 2s
+  message poll or while the section is folded shut. `prInfo` gained `headRefName`→`branch` (the PR's OWN branch, not
   the folder's current one — a worktree can be checked out elsewhere), `additions`/`deletions`, and
   `rollupChecks`: **any failure dominates, then pending, and an UNRECOGNISED conclusion is pending —
   never claimed as pass.** No checks configured is `undefined` and renders NOTHING, distinct from a

@@ -188,49 +188,6 @@ export function prInfo(folder: string, now = Date.now()): PrInfo | undefined {
 }
 
 /**
- * PRs for MANY folders, in parallel and through the same 60s cache (misses included).
- *
- * Concurrency is capped LOW — each of these is a network round-trip to GitHub, not a local git spawn,
- * so the limit here is about not hammering an API rather than not hammering the scheduler. The cache
- * is what makes a sidebar section affordable at all: after the first sweep, a poll costs nothing until
- * the TTL expires.
- */
-export async function prInfoMany(folders: readonly string[], limit = 5): Promise<Map<string, PrInfo | undefined>> {
-  const out = new Map<string, PrInfo | undefined>();
-  const queue = [...new Set(folders)];
-  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    for (;;) {
-      const folder = queue.shift();
-      if (folder === undefined) return;
-      // Each lookup is independent; one unreachable repo must not sink the sweep.
-      try {
-        out.set(folder, await prInfoAsync(folder));
-      } catch {
-        out.set(folder, undefined);
-      }
-    }
-  });
-  await Promise.all(workers);
-  return out;
-}
-
-async function prInfoAsync(folder: string, now = Date.now()): Promise<PrInfo | undefined> {
-  const hit = prCache.get(folder);
-  if (hit && now - hit.at < PR_TTL_MS) return hit.pr;
-  const out = await runAsync("gh", ["pr", "view", "--json", PR_FIELDS], folder, 8000);
-  let pr: PrInfo | undefined;
-  if (out) {
-    try {
-      pr = parsePr(out);
-    } catch {
-      /* unparseable → no PR, cached so we don't re-ask in a loop */
-    }
-  }
-  prCache.set(folder, { at: now, pr });
-  return pr;
-}
-
-/**
  * A PR by its URL — for beads of type merge-request whose `external_ref` is a GitHub PR link. Same
  * parse, same 60s cache (keyed by the url; misses cached too), same 8s budget; `gh pr view <url>`
  * needs no checkout, so it runs from $HOME. Non-GitHub refs return undefined without a call.
@@ -251,6 +208,132 @@ export async function prInfoByUrl(url: string, now = Date.now()): Promise<PrInfo
   }
   prCache.set(key, { at: now, pr });
   return pr;
+}
+
+/**
+ * The PRs of EVERY worktree of one repo, in ONE GitHub call per repo per TTL (beads-bx3mx).
+ *
+ * The /api/prs sidebar used to run `gh pr view` per worktree: firegoat-ai/evals has ~190 worktrees,
+ * so a 60s TTL meant ~44 GraphQL points a minute from one `paw web`, and the shared token hit
+ * 5000/5000 twice in a row (2026-12-13). Now: one query for the repo's open PRs plus its most recently
+ * updated ones (the agent's own folder shows its merged PR too), matched to each worktree's branch
+ * locally. Checks come from GitHub's own rollup `state` on the head commit, not the per-context list,
+ * which keeps the whole query at cost 2. A detached worktree has no branch and asks nothing.
+ */
+export interface RepoPr extends PrInfo {
+  /** The head branch's owner, to prefer the repo's own branch over a fork's of the same name. */
+  headOwner?: string;
+}
+
+const PR_NODE = `nodes{number url title state isDraft headRefName additions deletions headRepositoryOwner{login} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}`;
+/** Every OPEN PR (an old untouched one is still live work) + the 50 most recently updated of any
+ *  state (an agent's own folder shows its just-merged PR). Measured cost: 2 points (evals, 2026-12-13). */
+const REPO_PRS_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){${PR_NODE}} recent:pullRequests(first:50,orderBy:{field:UPDATED_AT,direction:DESC}){${PR_NODE}}}}`;
+
+/** GitHub's rollup state → the three answers the UI draws. EXPECTED/PENDING are still running; an
+ *  unknown state is pending, never claimed green (same rule as {@link rollupChecks}). */
+export function rollupState(state: unknown): PrInfo["checks"] {
+  if (typeof state !== "string" || !state) return undefined;
+  const s = state.toUpperCase();
+  if (s === "SUCCESS") return "pass";
+  if (s === "FAILURE" || s === "ERROR") return "fail";
+  return "pending";
+}
+
+/** Parse the {@link REPO_PRS_QUERY} payload. Throws on a shape that isn't it — a renamed field must
+ *  not read as "this repo has no PRs". */
+export function parseRepoPrs(json: string): RepoPr[] {
+  type Conn = { nodes?: unknown[] };
+  const j = JSON.parse(json) as { data?: { repository?: { open?: Conn; recent?: Conn } }; errors?: { message?: string }[] };
+  if (j.errors?.length) throw new Error(`github: ${j.errors.map((e) => e.message).join("; ")}`);
+  const open = j.data?.repository?.open?.nodes;
+  const recent = j.data?.repository?.recent?.nodes;
+  if (!Array.isArray(open) || !Array.isArray(recent)) throw new Error("github: open/recent pullRequests missing from the reply");
+  const out: RepoPr[] = [];
+  const seen = new Set<number>();
+  for (const n of [...open, ...recent] as Array<Record<string, any>>) {
+    if (typeof n?.number !== "number" || typeof n?.url !== "string" || seen.has(n.number)) continue;
+    seen.add(n.number);
+    out.push({
+      number: n.number,
+      url: n.url,
+      title: n.title,
+      state: n.state,
+      isDraft: n.isDraft,
+      branch: n.headRefName,
+      additions: typeof n.additions === "number" ? n.additions : undefined,
+      deletions: typeof n.deletions === "number" ? n.deletions : undefined,
+      checks: rollupState(n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
+      headOwner: n.headRepositoryOwner?.login,
+    });
+  }
+  return out;
+}
+
+/** The PR a branch belongs to, as `gh pr view` would pick it: the repo's own head over a fork's,
+ *  an OPEN one over a closed/merged one, then the newest. Pure. */
+export function pickBranchPr(prs: readonly RepoPr[], branch: string, owner: string): PrInfo | undefined {
+  const rank = (p: RepoPr) => [p.headOwner?.toLowerCase() === owner.toLowerCase() ? 1 : 0, p.state === "OPEN" ? 1 : 0, p.number];
+  let best: RepoPr | undefined;
+  for (const p of prs) {
+    if (p.branch !== branch) continue;
+    if (!best) { best = p; continue; }
+    const a = rank(p), b = rank(best);
+    if (a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])))) best = p;
+  }
+  if (!best) return undefined;
+  const { headOwner: _, ...pr } = best;
+  return pr;
+}
+
+/** `owner/repo` the way gh resolves it: the remote `gh repo set-default` marked (`gh-resolved`),
+ *  else origin. Undefined for a repo with neither on GitHub. */
+export function repoSlugOf(root: string): string | undefined {
+  const marked = run("git", ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"], root);
+  const remote = marked?.split("\n").map((l) => l.match(/^remote\.(.+)\.gh-resolved (\S+)$/)).find((m) => m)?.[1] ?? "origin";
+  return parseRemote(run("git", ["remote", "get-url", remote], root));
+}
+
+const repoPrCache = new Map<string, { at: number; prs: RepoPr[] | undefined }>();
+
+/** One repo's recent PRs through a 60s cache (a failed fetch is cached too, so a broken repo can't
+ *  turn every poll into a retry). */
+export async function repoPrs(slug: string, now = Date.now()): Promise<RepoPr[] | undefined> {
+  const hit = repoPrCache.get(slug);
+  if (hit && now - hit.at < PR_TTL_MS) return hit.prs;
+  const [owner, name] = slug.split("/");
+  const out = await runAsync("gh", ["api", "graphql", "-f", `query=${REPO_PRS_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`], homedir(), 15000);
+  let prs: RepoPr[] | undefined;
+  if (out) {
+    try {
+      prs = parseRepoPrs(out);
+    } catch (e) {
+      console.error(`paw web: PRs of ${slug} unreadable: ${(e as Error).message}`);
+    }
+  }
+  repoPrCache.set(slug, { at: now, prs });
+  return prs;
+}
+
+/** PRs for many worktrees: one {@link repoPrs} call per repo, matched by branch. A worktree with no
+ *  branch (detached HEAD) or in a repo off GitHub maps to undefined without a call. */
+export async function prInfoForWorktrees(
+  targets: ReadonlyArray<{ folder: string; root: string; branch?: string }>,
+  slugOf: (root: string) => string | undefined = repoSlugOf,
+  fetch: (slug: string) => Promise<RepoPr[] | undefined> = repoPrs,
+): Promise<Map<string, PrInfo | undefined>> {
+  const out = new Map<string, PrInfo | undefined>();
+  const slugs = new Map<string, string | undefined>();
+  const byRepo = new Map<string, Promise<RepoPr[] | undefined>>();
+  for (const t of targets) {
+    if (!slugs.has(t.root)) slugs.set(t.root, slugOf(t.root));
+    const slug = slugs.get(t.root);
+    if (!t.branch || !slug) { out.set(t.folder, undefined); continue; }
+    if (!byRepo.has(slug)) byRepo.set(slug, fetch(slug));
+    const prs = await byRepo.get(slug)!;
+    out.set(t.folder, prs ? pickBranchPr(prs, t.branch, slug.split("/")[0]) : undefined);
+  }
+  return out;
 }
 
 /** How many GitHub calls this module would make right now, for a test to assert against. */

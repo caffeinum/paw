@@ -102,7 +102,7 @@ import { gitToplevel, listWorktrees } from "./worktree.ts";
 import type { Block } from "./transcript.ts";
 import { randomBytes } from "node:crypto";
 import { imagesDir } from "./images.ts";
-import { prInfo, prInfoByUrl, prInfoMany } from "./git.ts";
+import { prInfo, prInfoByUrl, prInfoForWorktrees } from "./git.ts";
 import { bashMessage } from "./bash.ts";
 import { bangPlace, runBang } from "./sandbox-exec.ts";
 import { bangNoFolder, elsewhereBang, runsElsewhere } from "./hosted.ts";
@@ -866,22 +866,23 @@ export function keepSidebarPr(state: string | undefined, ownFolder: boolean): bo
  */
 export function expandAgentWorktrees(
   rows: ReadonlyArray<{ name: string; folder: string }>,
-  git: { toplevel: (dir: string) => string | undefined; worktrees: (root: string) => string[] },
-): Array<{ agent: string; folder: string }> {
-  const out: Array<{ agent: string; folder: string }> = [];
+  git: { toplevel: (dir: string) => string | undefined; worktrees: (root: string) => Array<{ path: string; branch?: string }> },
+): Array<{ agent: string; folder: string; root: string; branch?: string }> {
+  const out: Array<{ agent: string; folder: string; root: string; branch?: string }> = [];
   const seen = new Set<string>();
   for (const r of rows) {
-    let paths: string[];
+    let root: string | undefined;
+    let wts: Array<{ path: string; branch?: string }>;
     try {
-      const root = git.toplevel(r.folder);
-      paths = root ? git.worktrees(root) : [];
+      root = git.toplevel(r.folder);
+      wts = root ? git.worktrees(root) : [];
     } catch {
-      paths = [];
+      wts = [];
     }
-    for (const folder of paths) {
-      if (seen.has(folder)) continue; // the same worktree reached via two agents is one target
-      seen.add(folder);
-      out.push({ agent: r.name, folder });
+    for (const w of wts) {
+      if (seen.has(w.path)) continue; // the same worktree reached via two agents is one target
+      seen.add(w.path);
+      out.push({ agent: r.name, folder: w.path, root: root!, branch: w.branch });
     }
   }
   return out;
@@ -1346,8 +1347,10 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           // EVERY worktree of each live agent's repo, not just the folder the agent sits in (operator's
           // ask, 2026-08-27): an agent's work is its repo's branches, and those live in sibling
           // worktrees. A plain folder (not a repo) contributes nothing.
-          const targets = expandAgentWorktrees(rows, { toplevel: gitToplevel, worktrees: (root) => listWorktrees(root).map((x) => x.path) });
-          const byFolder = await prInfoMany(targets.map((t) => t.folder));
+          // ONE GitHub call per repo, matched to the worktrees' branches locally (beads-bx3mx: a
+          // `gh pr view` per worktree drained the shared GraphQL quota on a 190-worktree repo).
+          const targets = expandAgentWorktrees(rows, { toplevel: gitToplevel, worktrees: listWorktrees });
+          const byFolder = await prInfoForWorktrees(targets);
           const ownFolders = new Set(rows.map((r) => r.folder));
           const agentPrs = targets
             .map((r) => ({ agent: r.agent, folder: r.folder, pr: byFolder.get(r.folder), task: undefined as string | undefined }))
