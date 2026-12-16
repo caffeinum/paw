@@ -477,6 +477,11 @@ assert(hugeDm.status === 413 && /too long — the limit is 1024 KB/.test(((await
 assert(sent.length === 1, "the over-cap DM was not sent");
 const badDm = await fetch(`${base}/api/dm`, { method: "POST", headers: { ...ORIGIN, "content-type": "application/json" }, body: "{nope" });
 assert(badDm.status === 400 && ((await badDm.json()) as { error: string }).error === "paw: body must be JSON {to, text}", "malformed JSON still answers 400 with the body's shape");
+for (const body of ["null", "[]", "7", '"x"'])
+  for (const path of ["/api/dm", "/api/read"]) {
+    const r = await fetch(`${base}${path}`, { method: "POST", headers: { ...ORIGIN, "content-type": "application/json" }, body });
+    assert(r.status === 400, `POST ${path} with a JSON ${body} body is a 400, not a 500 (got ${r.status})`);
+  }
 
 for (const [label, body] of [
   ["no recipient", { text: "ship it" }],
