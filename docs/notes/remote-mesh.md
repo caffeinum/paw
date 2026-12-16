@@ -177,6 +177,14 @@ hostname. Without it doctor says so (⚠ + the command). → [cotal-dependency.m
 Dial a broker at an address its certificate does not name — a tailnet IP in front of a broker whose only
 certificate is its public hostname's — and still verify that certificate:
 
+**Before switching, know who goes dark.** A tunneled space can't run sandboxed seats (the tunnel's local end is the
+host's 127.0.0.1; a VM's 127.0.0.1 is its own loopback, and nothing forwards the host's loopback into it) nor kit seats
+(kit's NATS client has no TLS server name, #187). Both are refused at launch with that reason, and `paw mesh add
+--wg-*` lists every such persona of the space on stderr. Those agents stay down until they run unsandboxed / as claude,
+or until the space rolls back. List them before the switch:
+
+    paw mesh add <space> … --wg-config … --wg-target … --force   # the ⚠ block names each stranded agent and why
+
     root=$(jq -r .root ~/.paw/spaces/<space>/remote-mesh.json)
     paw mesh add <space> --server tls://<tailnet-ip>:4222 --tls-servername <cert-hostname> --root "$root" --force
     paw restart --full --space <space>      # running daemons and seats keep the old dial until restarted
@@ -226,8 +234,12 @@ resolves inside the tunnel through the config's `DNS`). A tunnel requires the se
 `tls://127.0.0.1:<port>` and a `tlsServername` (#187, [TLS server name](#tls-server-name)) — the broker's certificate
 never names 127.0.0.1, and every connection still verifies it. The config holds a private key: `mesh add`, ensure() and
 doctor refuse one that isn't a regular file owned by you at 0600 (with the `chmod 600`); paw never reads, copies or
-prints it — wireproxy gets its PATH (`WGConfig =` in the generated `spaces/<s>/broker-tunnel/wireproxy.conf`, 0600) and
-log tails paw shows are key-redacted. A re-add without `--wg-*` drops the tunnel (it belongs to the server).
+prints it — wireproxy gets its PATH (`WGConfig =` in the generated `spaces/<s>/broker-tunnel/wireproxy.conf`, 0600).
+wireproxy itself echoes a MALFORMED key in its fatal error (`invalid base64 string: <key>`, `key should be 32 bytes:
+<key>`) and the loop re-runs it every ≤30s, so its output reaches `tunnel.log` (created and kept 0600) only through a
+line-buffered sed redactor (the supervisor's filter): anything after those errors and every base64/hex run of 20+ chars
+becomes `<redacted>`. Tails paw shows (ensure's error, `paw mesh log <space> [-n N]`, which doctor points at) pass the
+same rules — never `tail` the log raw. A re-add without `--wg-*` drops the tunnel (it belongs to the server).
 
 **The client** is wireproxy (github.com/windtf/wireproxy, a checksum-verified release binary): `PAW_WIREPROXY`, else
 `wireproxy` on PATH / `~/.local/bin`. Missing → fail loud.
@@ -252,14 +264,20 @@ restarts in the last hour (≥3 = ⚠), and online one probe: TCP to the local e
 accepts TCP locally whatever the far side does — only INFO proves the tunnel carries), then a TLS handshake verified as
 `tlsServername`. The `broker` row's connect diagnosis runs through the tunnel too.
 
-**Not covered:** kit seats (a pinned broker refuses them, #187); one machine per WireGuard peer (two wireproxies on one
-peer key fight over the endpoint — each machine needs its own peer); agents-host is not tunneled (follow-up).
+**One peer, one client.** Two wireproxies on one peer key fight over the endpoint and both degrade, so a start is refused
+while any other wireproxy of this user (another PAW_HOME's, a test's, a hand-run one) runs a config that is, or names in
+`WGConfig =`, the same WireGuard config — matched on that field only, nothing else of a config is read. Each machine
+(and each home that runs a tunnel) needs its own peer.
+
+**Not covered:** sandboxed seats and kit seats (refused, above); agents-host is not tunneled (follow-up).
 
 Tests: `check:broker-tunnel` (record rules, flag pairing, mode check, generated config, redaction; then a fake
 wireproxy + a fake TLS broker: start, adopt, kill → restart, config change → restart, 3 dead ticks → restart, sweep
 restarts a dead loop, busy port, bad mode, no binary, stop). `scripts/e2e-broker-tunnel.ts` (`E2E_WG_CONFIG=…
 E2E_WG_TARGET=… E2E_TLS_SERVERNAME=…`): a real peer and broker, isolated home and test space — no creds there, so it
-proves the transport: verified TLS 10/10, a wrong name refused, doctor's rows, SIGKILL → restarted.
+proves the transport: verified TLS 10/10, a wrong name refused, doctor's rows, SIGKILL → restarted. It refuses to run while
+ANY wireproxy of this user runs (once a live space is tunneled on that peer, it would degrade it), and SIGINT/SIGTERM/
+SIGHUP, a closed stdout or a crash still stop its tunnel.
 
 ## Attach
 

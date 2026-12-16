@@ -9,7 +9,8 @@
  *   E2E_TLS_SERVERNAME=<broker cert hostname> node scripts/e2e-broker-tunnel.ts
  *
  * Never touches a live space, its daemons or its record; the WireGuard config is used by path, never read here.
- * Run it only while no other wireproxy uses the same peer (one WireGuard peer, one endpoint at a time).
+ * Refuses to run while ANY wireproxy of this user runs (a live tunnel on the same peer key would be degraded: two
+ * clients on one peer fight over the endpoint). SIGINT/SIGTERM/SIGHUP or a crash still stop the test's tunnel.
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -46,6 +47,27 @@ const port = await new Promise<number>((resolve) => {
 });
 
 const t = await import("../src/broker-tunnel.ts");
+const running = t.wireproxyProcs();
+if (running.length) {
+  console.error(`e2e-broker-tunnel: refused — a wireproxy already runs (pid ${running.map((p) => p.pid).join(", ")}); it may be a live tunnel on this peer, and a second client would degrade it. Stop it first.`);
+  rmSync(dir, { recursive: true, force: true });
+  process.exit(2);
+}
+// Whatever ends this run, the test's supervisor and wireproxy (on the REAL peer key) must not outlive it.
+const killNow = () => {
+  for (const p of [...t.tunnelProcs(space)].sort((a, b) => Number(b.supervisor) - Number(a.supervisor)))
+    try {
+      process.kill(p.pid, "SIGKILL");
+    } catch {}
+};
+process.on("exit", killNow);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  process.on(sig, () => {
+    void t.stopBrokerTunnel(space, `e2e ${sig}`).finally(() => {
+      rmSync(dir, { recursive: true, force: true });
+      process.exit(130);
+    });
+  });
 const { writeRemoteMesh } = await import("../src/remote-mesh.ts");
 const doctor = () => {
   const r = spawnSync(process.execPath, [join(REPO, "bin", "paw.ts"), "doctor", "--space", space, "--json"], {

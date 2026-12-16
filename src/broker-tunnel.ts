@@ -12,11 +12,14 @@
  * config's path, which sits under this PAW_HOME, so an isolated test home never sees the live one's tunnel.
  *
  * The WireGuard config holds a private key: paw checks its mode and owner, hands wireproxy its PATH (`WGConfig =`),
- * never reads, copies or prints it; log tails shown on failure are passed through {@link redactKeys}.
+ * never reads, copies or prints it. wireproxy echoes a MALFORMED key in its fatal error ("invalid base64 string: <key>"),
+ * so its output reaches tunnel.log (0600) only through {@link REDACT_FILTER}, and every tail paw shows passes
+ * {@link redactKeys} too. One WireGuard peer, one client: a start is refused while any other wireproxy on this machine
+ * (another PAW_HOME's, a test's, a hand-run one) uses the same WireGuard config ({@link wireproxiesUsing}).
  * → docs/notes/remote-mesh.md#wireguard-tunnel
  */
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { connect as netConnect } from "node:net";
@@ -53,10 +56,17 @@ export function renderWireproxyConf(t: BrokerTunnel, port: number): string {
   return `# written by paw for this space's broker tunnel — edit the space's record (paw mesh add), not this file\nWGConfig = ${t.wgConfig}\n\n[TCPClientTunnel]\nBindAddress = ${TUNNEL_HOST}:${port}\nTarget = ${t.target}\n`;
 }
 
-/** WireGuard keys (44-char base64) blanked out of anything paw shows. Pure. */
+/** Anything key-shaped blanked out of text paw shows: whatever follows wireproxy's key errors ("invalid base64 string:",
+ *  "key should be 32 bytes:") and every base64/hex run of 20+ chars, so a truncated or malformed key goes too. Pure. */
 export function redactKeys(text: string): string {
-  return text.replace(/[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=/g, "<redacted>");
+  return text
+    .replace(/(invalid base64 string|key should be \d+ bytes)[^:\n]*:[^\n]*/g, "$1: <redacted>")
+    .replace(/[A-Za-z0-9+/=_-]{20,}/g, "<redacted>");
 }
+
+/** The same rules as {@link redactKeys} as a line-buffered sed, between wireproxy and tunnel.log (supervisorScript's
+ *  filter): wireproxy's own output never reaches the disk unredacted. */
+export const REDACT_FILTER = `sed -E ${process.platform === "darwin" ? "-l" : "-u"} -e 's#(invalid base64 string|key should be [0-9]+ bytes)[^:]*:.*#\\1: <redacted>#' -e 's#[A-Za-z0-9+/=_-]{20,}#<redacted>#g'`;
 
 /** The client binary: `PAW_WIREPROXY` (absolute), else `wireproxy` on PATH or in paw's tool dirs. Throws naming how. */
 export function wireproxyBin(env: NodeJS.ProcessEnv = process.env): string {
@@ -95,6 +105,45 @@ export function tunnelProcs(space: string): Array<{ pid: number; supervisor: boo
     const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
     const cmd = ps.status === 0 ? ps.stdout.trim() : "";
     return cmd ? [{ pid, supervisor: cmd.startsWith("/bin/sh") }] : [];
+  });
+}
+
+/** Every wireproxy of this user on this machine (clients and their supervisor loops, any PAW_HOME) with the config
+ *  it runs: the `-c <conf>` its command line ends in. */
+export function wireproxyProcs(): Array<{ pid: number; conf: string }> {
+  const r = spawnSync("pgrep", ["-U", String(process.getuid?.() ?? 0), "-f", "wireproxy"], { encoding: "utf8" });
+  if (r.error) throw new Error(`paw: couldn't list wireproxy processes (${r.error.message})`);
+  if (r.status !== 0 && r.status !== 1) throw new Error(`paw: pgrep exited ${r.status} listing wireproxy processes`);
+  const pids = r.stdout.split("\n").map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 1 && n !== process.pid);
+  return pids.flatMap((pid) => {
+    const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+    const m = ps.status === 0 ? / -c (\S+)\s*$/.exec(ps.stdout) : null;
+    return m ? [{ pid, conf: m[1]! }] : [];
+  });
+}
+
+function sameFile(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return a === b;
+  }
+}
+
+/** The wireproxies (other than the one running `ownConf`) whose config is `wgConfig` itself or names it in
+ *  `WGConfig =`. Only that field's NAME is matched: a config may hold a key and nothing of it is kept or shown. A
+ *  config that can't be read counts as a user (it can't be ruled out). */
+export function wireproxiesUsing(wgConfig: string, ownConf: string): Array<{ pid: number; conf: string }> {
+  return wireproxyProcs().filter(({ conf }) => {
+    if (sameFile(conf, ownConf)) return false;
+    if (sameFile(conf, wgConfig)) return true;
+    let text: string;
+    try {
+      text = readFileSync(conf, "utf8");
+    } catch {
+      return true;
+    }
+    return [...text.matchAll(/^\s*WGConfig\s*=\s*(.+?)\s*$/gm)].some((m) => sameFile(m[1]!, wgConfig));
   });
 }
 
@@ -148,17 +197,30 @@ export function tunnelSpec(rec: RemoteMesh): { tunnel: BrokerTunnel; port: numbe
   return { tunnel: rec.tunnel, port, servername: rec.tlsServername!, bin: wireproxyBin(), conf: renderWireproxyConf(rec.tunnel, port) };
 }
 
-function logTail(space: string, n = 8): string {
+/** The last `n` lines of the space's tunnel log, key-redacted (`paw mesh log <space>`, failure messages). */
+export function tunnelLogTail(space: string, n = 8, home = pawHome()): string {
   try {
-    return redactKeys(readFileSync(tunnelLogPath(space), "utf8").trimEnd().split("\n").slice(-n).join("\n"));
+    return redactKeys(readFileSync(tunnelLogPath(space, home), "utf8").trimEnd().split("\n").slice(-n).join("\n"));
   } catch {
     return "(no log yet)";
   }
 }
 
-function logLine(space: string, text: string): void {
+/** The tunnel log, opened for append and 0600 whatever umask or an earlier paw left (wireproxy's lines land here). */
+function openLog(space: string): number {
   mkdirSync(tunnelDir(space), { recursive: true, mode: 0o700 });
-  writeFileSync(tunnelLogPath(space), `[${TUNNEL_TAG}] ${new Date().toISOString()} ${text}\n`, { flag: "a" });
+  const fd = openSync(tunnelLogPath(space), "a", 0o600);
+  fchmodSync(fd, 0o600);
+  return fd;
+}
+
+function logLine(space: string, text: string): void {
+  const fd = openLog(space);
+  try {
+    writeSync(fd, `[${TUNNEL_TAG}] ${new Date().toISOString()} ${text}\n`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -206,6 +268,12 @@ async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Pr
     if (written === spec.conf) return "running";
     await stopBrokerTunnel(space, "the space's record names another tunnel now");
   }
+  const rivals = wireproxiesUsing(spec.tunnel.wgConfig, path);
+  if (rivals.length)
+    throw new Error(
+      `paw: space ${space}'s broker tunnel not started — another wireproxy already uses WireGuard config ${spec.tunnel.wgConfig} (${rivals.map((r) => `pid ${r.pid}, -c ${r.conf}`).join("; ")}). ` +
+        "Two clients on one peer key fight over the endpoint and both degrade; stop that one, or give this home its own peer (one peer per running tunnel)",
+    );
   const busy = await probeTunnel(spec.port, spec.servername, 1500);
   if (busy.ok || !/nothing listens/.test(busy.why))
     throw new Error(`paw: ${TUNNEL_HOST}:${spec.port} (space ${space}'s tunnel port) is already taken by a process that isn't this space's tunnel — pick another port in \`paw mesh add ${space} --server tls://${TUNNEL_HOST}:<port> …\``);
@@ -214,9 +282,9 @@ async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Pr
   renameSync(tmp, path);
   rmSync(healthPath(space), { force: true });
   logLine(space, `starting ${spec.bin} → ${spec.tunnel.target} on ${TUNNEL_HOST}:${spec.port}`);
-  const out = openSync(tunnelLogPath(space), "a");
+  const out = openLog(space);
   try {
-    const child = spawn("/bin/sh", ["-c", supervisorScript(TUNNEL_TAG, "wireproxy"), TUNNEL_TAG, spec.bin, "-s", "-c", path], {
+    const child = spawn("/bin/sh", ["-c", supervisorScript(TUNNEL_TAG, "wireproxy", REDACT_FILTER), TUNNEL_TAG, spec.bin, "-s", "-c", path], {
       detached: true,
       stdio: ["ignore", out, out],
       env: { PATH: "/usr/bin:/bin", HOME: homedir() },
@@ -232,7 +300,7 @@ async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Pr
   }
   throw new Error(
     `paw: space ${space}'s broker tunnel started but carried no verified broker greeting within ${readyMs / 1000}s (${last.why}); ` +
-      `it keeps retrying under its supervisor — see ${tunnelLogPath(space)}:\n${logTail(space)}`,
+      `it keeps retrying under its supervisor — \`paw mesh log ${space}\` for more:\n${tunnelLogTail(space)}`,
   );
 }
 

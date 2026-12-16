@@ -5,7 +5,9 @@
  * Part A, pure: the record field and its rules (absolute config path, host:port target, server = tls://127.0.0.1:<port>,
  * a TLS server name required), `paw mesh add` flag pairing, the config's mode/owner check (0644 refused with the chmod,
  * 0600 passes), the generated wireproxy config (the WireGuard config by PATH only), key redaction, the hub's supervisor
- * text unchanged by the shared supervisorScript.
+ * text unchanged by the shared supervisorScript; a MALFORMED key (wireproxy's "invalid base64 string: <key>") redacted by
+ * redactKeys and by the sed filter between wireproxy and the log; `mesh log -n`; a tunneled space refuses sandboxed
+ * seats (assertSandboxSpace) and kit seats (kitLaunch), and `mesh add` lists the personas it strands.
  *
  * Part B, supervision (a child process, so NODE_EXTRA_CA_CERTS trusts the test CA): a fake broker on 127.0.0.1 that
  * greets with a plaintext NATS INFO then upgrades to TLS with a certificate for `broker.test` only; a fake `wireproxy`
@@ -19,11 +21,13 @@
  *   B7 the tunnel port held by a foreign listener → ensure refuses, naming the port
  *   B8 a 0640 config / no binary → ensure refuses before starting anything
  *   B9 stopBrokerTunnel → no process left
+ *   B10 tunnel.log is 0600; a second space on the SAME WireGuard config is refused while the first runs (one peer, one client)
+ *   B11 a wireproxy that dies printing a malformed key: the key never reaches tunnel.log nor ensure's error
  *
  *   node scripts/check-broker-tunnel.ts
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import tls from "node:tls";
 import { tmpdir } from "node:os";
@@ -96,9 +100,9 @@ async function main(): Promise<void> {
 
 async function partA(dir: string): Promise<void> {
   const spec = await import("../src/broker-tunnel-spec.ts");
-  const { renderWireproxyConf, redactKeys } = await import("../src/broker-tunnel.ts");
+  const { renderWireproxyConf, redactKeys, REDACT_FILTER } = await import("../src/broker-tunnel.ts");
   const { readRemoteMesh, writeRemoteMesh, remoteMeshPath } = await import("../src/remote-mesh.ts");
-  const { parseMeshArgs } = await import("../src/commands/mesh.ts");
+  const { parseMeshArgs, tunnelStrandedPersonas } = await import("../src/commands/mesh.ts");
   const { supervisorScript } = await import("../src/supervisor.ts");
   const { HUB_SUPERVISOR } = await import("../src/lifecycle.ts");
 
@@ -136,6 +140,30 @@ async function partA(dir: string): Promise<void> {
   ok("A17 wireproxy config: WGConfig by path, loopback bind, target", rendered.includes(`WGConfig = ${conf}\n`) && rendered.includes("BindAddress = 127.0.0.1:14222\n") && rendered.includes("Target = app.internal:4222\n"));
   const fakeKey = "aGVsbG8gd29ybGQgdGhpcyBpcyBhIGZha2Uga2V5ISE=";
   ok("A18 a WireGuard-shaped key is redacted from shown text", redactKeys(`PrivateKey = ${fakeKey}`) === "PrivateKey = <redacted>");
+  const bad = ["invalid base64 string: aGVsbG8gd29ybGQ!!", "key should be 32 bytes: aGVsbG8gd29y", "PrivateKey = aGVsbG8gd29ybGQgdGhpcyBpcyBh"];
+  const shown = bad.map(redactKeys);
+  ok("A20 a malformed/truncated key is redacted from shown text", shown.every((l) => !/aGVsbG8/.test(l) && l.includes("<redacted>")), JSON.stringify(shown));
+  const sedOut = spawnSync("/bin/sh", ["-c", `printf '%s\\n' "$@" | ${REDACT_FILTER}`, "sh", ...bad], { encoding: "utf8" });
+  ok("A21 the sed filter in front of tunnel.log redacts the same lines", sedOut.status === 0 && !/aGVsbG8/.test(sedOut.stdout) && sedOut.stdout.trim().split("\n").length === 3 && sedOut.stdout.split("<redacted>").length === 4, JSON.stringify(sedOut.stdout));
+  ok("A22 mesh log parses -n, refuses it elsewhere", parseMeshArgs(["log", "tun", "-n", "5"]).lines === 5 && !!(await throws(() => parseMeshArgs(["ls", "-n", "5"]), /-n belongs to/)));
+
+  writeRemoteMesh({ ...base, tunnel: { wgConfig: conf, target: "app.internal:4222" } });
+  const { assertSandboxSpace } = await import("../src/sandbox.ts");
+  ok("A23 a tunneled space refuses a sandboxed seat (the VM's 127.0.0.1 is not the host's)", !!(await throws(() => assertSandboxSpace("tun", "boxed"), /WireGuard tunnel .* VM's 127\.0\.0\.1 is its own loopback/)));
+  const personas = join(process.env.PAW_HOME!, "spaces", "tun", "personas");
+  mkdirSync(personas, { recursive: true });
+  writeFileSync(join(personas, "boxed.md"), "---\nname: boxed\nsandbox: container\n---\n");
+  writeFileSync(join(personas, "kitty.md"), "---\nname: kitty\nagent: kit\n---\n");
+  writeFileSync(join(personas, "plain.md"), "---\nname: plain\n---\n");
+  ok("A24 mesh add lists the personas a tunnel strands", JSON.stringify(tunnelStrandedPersonas("tun")) === JSON.stringify([{ name: "boxed", why: "sandboxed" }, { name: "kitty", why: "kit" }]), JSON.stringify(tunnelStrandedPersonas("tun")));
+  const { kitLaunch } = await import("../src/kit.ts");
+  ok(
+    "A25 a kit seat on a tunneled space is refused, naming the tunnel",
+    !!(await throws(
+      () => kitLaunch({ name: "kitty", id: "x", lifecycleUid: "u", servers: "tls://127.0.0.1:14222" } as never, { kitArgs: [], body: "", storage: {} } as never, { bin: "/bin/true", brief: "/dev/null", sessionExists: () => false, env: { PAW_TLS_SERVERNAME: "tls://127.0.0.1:14222=broker.test" } }),
+      /reaches the broker through a WireGuard tunnel/,
+    )),
+  );
   ok("A19 the hub's supervisor text is unchanged by the shared script", HUB_SUPERVISOR === supervisorScript("cotal-hub-supervisor", "hub") && HUB_SUPERVISOR.includes('echo "[cotal-hub-supervisor] $(date -u +%FT%TZ) hub exited $rc'));
 }
 
@@ -248,8 +276,25 @@ async function partB(dir: string, key: string, cert: string): Promise<void> {
   const s6 = await t.tunnelSweep(up);
   ok("B6 a missing supervisor is started again by the sweep", s6.length === 1 && /started again/.test(s6[0]!) && t.tunnelProcs(space).filter((p) => p.supervisor).length === 1 && (await t.probeTunnel(port, SERVERNAME)).ok, JSON.stringify(s6));
 
+  ok("B10 tunnel.log is 0600", (statSync(t.tunnelLogPath(space)).mode & 0o777) === 0o600);
+  writeRemoteMesh({ space: "tun2", server: `tls://127.0.0.1:${await freePort()}`, root: dir, tlsServername: SERVERNAME, tunnel: { wgConfig: wg, target: `127.0.0.1:${bport}` }, ts: new Date().toISOString() });
+  ok("B10b a second tunnel on the same WireGuard config is refused while the first runs", !!(await throws(() => t.ensureBrokerTunnel("tun2", 3000), /another wireproxy already uses WireGuard config/)) && t.tunnelProcs("tun2").length === 0);
+
   ok("B9 stop leaves no process", (await t.stopBrokerTunnel(space, "check")) && t.tunnelProcs(space).length === 0);
   ok("B9b … and the port is free again", !(await t.probeTunnel(port, SERVERNAME, 1000)).ok);
+
+  const leaky = join(dir, "leaky", "wireproxy");
+  mkdirSync(join(dir, "leaky"));
+  const secret = "c2VjcmV0LWJ1dC1tYWxmb3JtZWQta2V5";
+  writeFileSync(leaky, `#!/bin/sh\necho "$(date) invalid base64 string: ${secret}!" >&2\nexit 1\n`, { mode: 0o755 });
+  process.env.PAW_WIREPROXY = leaky;
+  const err = await throws(() => t.ensureBrokerTunnel("tun2", 3000), /carried no verified broker greeting/);
+  await sleep(500);
+  const leakLog = readFileSync(t.tunnelLogPath("tun2"), "utf8");
+  ok("B11 a malformed key in wireproxy's fatal error never reaches tunnel.log nor ensure's error", !!err && !err.includes(secret) && !leakLog.includes(secret) && /invalid base64 string: <redacted>/.test(leakLog) && /wireproxy exited 1/.test(leakLog), JSON.stringify(leakLog.split("\n").slice(-3)));
+  await t.stopBrokerTunnel("tun2", "check");
+  ok("B11b stopped", t.tunnelProcs("tun2").length === 0);
+  process.env.PAW_WIREPROXY = fake;
   broker.close();
   broker2.close();
 }

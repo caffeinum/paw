@@ -6,6 +6,7 @@
  *                [--wg-config <file> --wg-target <host:port>] [--force]
  *   paw mesh set <space> [--as <name>] [--fly-app <app>]      your mesh name there / the Fly app running its broker
  *   paw mesh rm <space>
+ *   paw mesh log <space> [-n <lines>]                        the space's broker tunnel log, key-redacted
  *
  * `--as` is the operator's mesh name on the space (src/names.ts `humanPeer`) — default `you`. On a
  * SHARED broker every operator's mailbox would otherwise register as `you`; pick a distinct one.
@@ -35,13 +36,17 @@ import { checkTunnelServer, checkTunnelTarget, checkWgConfigFile, checkWgConfigP
 import { checkFlyApp, checkHumanName, checkRemoteServer, checkSpaceName, listRemoteMeshes, readRemoteMesh, removeRemoteMesh, writeRemoteMesh } from "../remote-mesh.ts";
 import { writeJson } from "../stdout.ts";
 import { checkSignerRoot } from "../signer-root.ts";
+import { readAgentType, readSandbox } from "../session.ts";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export { checkSignerRoot };
 
-const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--tls-servername <name>] [--wg-config <file> --wg-target <host:port>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space>";
+const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--tls-servername <name>] [--wg-config <file> --wg-target <host:port>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space> | mesh log <space> [-n <lines>]";
 
 export interface MeshArgs {
-  verb: "ls" | "add" | "set" | "rm";
+  verb: "ls" | "add" | "set" | "rm" | "log";
   space?: string;
   server?: string;
   root?: string;
@@ -55,8 +60,27 @@ export interface MeshArgs {
   wgConfig?: string;
   /** `--wg-target`: the broker's private host:port inside that WireGuard network. */
   wgTarget?: string;
+  /** `-n`: how many tunnel log lines `mesh log` shows. */
+  lines?: number;
   force: boolean;
   json: boolean;
+}
+
+/** The space's live personas a tunnel strands: sandboxed seats (a VM can't reach the host's 127.0.0.1) and kit seats
+ *  (no TLS server name, #187). Read from `<PAW_HOME>/spaces/<space>/personas/*.md`. */
+export function tunnelStrandedPersonas(space: string, home = process.env.PAW_HOME?.trim() || join(homedir(), ".paw")): Array<{ name: string; why: "sandboxed" | "kit" }> {
+  const dir = join(home, "spaces", space, "personas");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .flatMap((f): Array<{ name: string; why: "sandboxed" | "kit" }> => {
+      const file = join(dir, f);
+      const name = f.slice(0, -3);
+      if (readSandbox(file)) return [{ name, why: "sandboxed" }];
+      if (readAgentType(file) === "kit") return [{ name, why: "kit" }];
+      return [];
+    });
 }
 
 /** bin/paw.ts appends the current `--space`; a positional space wins over it. */
@@ -80,17 +104,23 @@ export function parseMeshArgs(argv: string[]): MeshArgs {
     else if (a === "--wg-target") out.wgTarget = checkTunnelTarget(value(), "--wg-target");
     else if (a === "--space") flagSpace = value();
     else if (a === "--force") out.force = true;
+    else if (a === "-n") {
+      const n = Number(value());
+      if (!Number.isInteger(n) || n < 1) throw new Error(`paw: -n needs a positive line count — ${USAGE}`);
+      out.lines = n;
+    }
     else if (a === "--json") out.json = true;
     else if (a.startsWith("-")) throw new Error(`paw: unknown flag "${a}" — ${USAGE}`);
     else pos.push(a);
   }
   const verb = pos.shift() ?? "ls";
-  if (verb !== "ls" && verb !== "add" && verb !== "set" && verb !== "rm") throw new Error(`paw: unknown \`mesh ${verb}\` — ${USAGE}`);
+  if (verb !== "ls" && verb !== "add" && verb !== "set" && verb !== "rm" && verb !== "log") throw new Error(`paw: unknown \`mesh ${verb}\` — ${USAGE}`);
   out.verb = verb;
   if (pos.length > 1) throw new Error(`paw: unexpected "${pos[1]}" — ${USAGE}`);
   out.space = pos[0] ?? (verb === "ls" ? undefined : flagSpace);
   if (verb !== "add" && (out.server || out.root || out.force || out.tlsServername || out.wgConfig || out.wgTarget))
     throw new Error(`paw: --server/--root/--tls-servername/--wg-config/--wg-target/--force belong to \`paw mesh add\` — ${USAGE}`);
+  if (out.lines !== undefined && verb !== "log") throw new Error(`paw: -n belongs to \`paw mesh log\` — ${USAGE}`);
   if ((out.wgConfig === undefined) !== (out.wgTarget === undefined)) throw new Error(`paw: --wg-config and --wg-target go together — ${USAGE}`);
   if (out.human !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --as belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
   if (out.flyApp !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --fly-app belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
@@ -110,6 +140,11 @@ async function mesh(argv: string[]): Promise<void> {
   const space = args.space;
   if (!space) throw new Error(`paw: which space? — ${USAGE}`);
   checkSpaceName(space);
+  if (args.verb === "log") {
+    const { tunnelLogPath, tunnelLogTail } = await import("../broker-tunnel.ts");
+    console.error(`${tunnelLogPath(space)} (key-redacted):`);
+    return console.log(tunnelLogTail(space, args.lines ?? 40));
+  }
   if (args.verb === "rm") {
     const { managerProcs, mailboxProcs } = await import("../lifecycle.ts");
     const { tunnelProcs } = await import("../broker-tunnel.ts");
@@ -167,6 +202,15 @@ async function mesh(argv: string[]): Promise<void> {
   });
   console.log(`✓ space "${space}" → ${server}${args.tlsServername ? ` (TLS verified as ${args.tlsServername})` : ""} (signer under ${root}), you are "${human ?? HUMAN_PEER}" there`);
   console.log(`  record: ${path}`);
+  if (tunnel) {
+    const stranded = tunnelStrandedPersonas(space);
+    if (stranded.length)
+      console.error(
+        `⚠ paw: on a tunneled "${space}" these agents can't run any more — they stay down until the space is off the tunnel:\n` +
+          stranded.map((p) => `    ${p.name.padEnd(20)} ${p.why === "sandboxed" ? "sandboxed: the VM's 127.0.0.1 is not the host's tunnel end" : "kit: no TLS server name option (#187)"}`).join("\n") +
+          `\n  run them unsandboxed / as claude, or roll the space back (docs/notes/remote-mesh.md#wireguard-tunnel)`,
+      );
+  }
   if (tunnel) console.log(`  broker tunnel: wireproxy ${server.replace("tls://", "")} → ${tunnel.target} over WireGuard (${tunnel.wgConfig}); paw starts and supervises it`);
   if (existing && (existing.server !== server || existing.tlsServername !== args.tlsServername || JSON.stringify(existing.tunnel) !== JSON.stringify(tunnel)))
     console.log(`  running daemons and agents keep dialing ${existing.server}${existing.tlsServername ? ` as ${existing.tlsServername}` : ""} until restarted — \`paw restart --full --space ${space}\``);

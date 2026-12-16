@@ -1289,19 +1289,19 @@ export async function checkBrokerTunnel(ctx: DoctorCtx, s: string, rec: RemoteMe
     if (!up) return [{ id, space: s, status: "ok", fact: `${where}: down with the space — starts with it` }];
     return [{ id, space: s, status: "fail", fact: `${where}: NOT running while the space's daemons are up — its agents have no broker`, command: `paw status --space ${s}  (starts it; the keeper tick does too)` }];
   }
-  if (!client.length) return [{ id, space: s, status: "fail", fact: `${where}: supervisor pid ${supervisor[0]!.pid} is between restarts — wireproxy keeps exiting`, command: `tail -20 ${log}` }];
+  if (!client.length) return [{ id, space: s, status: "fail", fact: `${where}: supervisor pid ${supervisor[0]!.pid} is between restarts — wireproxy keeps exiting`, command: `paw mesh log ${s}  (key-redacted tail of ${log})` }];
   const restarts = recentRestarts(s, ctx.now, ctx.pawHome);
   const pids = `wireproxy pid ${client.map((p) => p.pid).join(",")}, supervised`;
   const churn = restarts ? `, ${restarts} restart${restarts === 1 ? "" : "s"} in the last hour` : "";
-  if (ctx.offline) return [{ id, space: s, status: restarts >= 3 ? "warn" : "ok", fact: `${where}: ${pids}${churn}`, ...(restarts >= 3 ? { command: `tail -20 ${log}` } : {}) }];
+  if (ctx.offline) return [{ id, space: s, status: restarts >= 3 ? "warn" : "ok", fact: `${where}: ${pids}${churn}`, ...(restarts >= 3 ? { command: `paw mesh log ${s}  (key-redacted tail of ${log})` } : {}) }];
   const probe = await probeTunnel(spec.port, spec.servername, ctx.capMs);
-  if (!probe.ok) return [{ id, space: s, status: "fail", fact: `${where}: ${pids}${churn} — ${probe.why}`, command: `tail -20 ${log}` }];
+  if (!probe.ok) return [{ id, space: s, status: "fail", fact: `${where}: ${pids}${churn} — ${probe.why}`, command: `paw mesh log ${s}  (key-redacted tail of ${log})` }];
   return [{
     id,
     space: s,
     status: restarts >= 3 ? "warn" : "ok",
     fact: `${where}: answers, TLS verified as ${spec.servername} (INFO ${probe.infoMs}ms · TLS ${probe.tlsMs}ms), ${pids}${churn}`,
-    ...(restarts >= 3 ? { command: `tail -20 ${log}` } : {}),
+    ...(restarts >= 3 ? { command: `paw mesh log ${s}  (key-redacted tail of ${log})` } : {}),
   }];
 }
 

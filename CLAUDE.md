@@ -182,7 +182,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   <app>.internal:4222 --force`, then `paw restart --full`) — src/broker-tunnel{,-spec}.ts: the broker over a userspace
   WireGuard client (wireproxy) under paw's ONE supervisor loop (src/supervisor.ts, shared with the hub), started by
   ensure()/restartManager and the keeper tick, 3 dead ticks → client restarted, stopped by `paw down`; the conf (private
-  key) 0600 checked, passed by path, never read or printed. doctor `broker.tunnel`. `check:broker-tunnel`,
+  key) 0600 checked, passed by path, never read or printed; wireproxy output → sed redactor → tunnel.log (0600), read via
+  `paw mesh log <space>`; a second wireproxy on the same WireGuard config is refused (one peer, one client); sandboxed and
+  kit seats refused on a tunneled space (VM loopback / #187), `mesh add --wg-*` lists them. doctor `broker.tunnel`. `check:broker-tunnel`,
   `scripts/e2e-broker-tunnel.ts`. → [remote-mesh.md#wireguard-tunnel](docs/notes/remote-mesh.md#wireguard-tunnel)
 
 - `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a

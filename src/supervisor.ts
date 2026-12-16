@@ -10,11 +10,14 @@
  * Chosen over launchd KeepAlive: per space (an isolated test space gets its own and leaves no login item behind),
  * portable, and restarting in seconds rather than at launchd's 10s throttle.
  */
-export function supervisorScript(tag: string, what: string): string {
-  return `d=1
+export function supervisorScript(tag: string, what: string, filter?: string): string {
+  // `filter`: a command every line of the child's stdout+stderr passes through before the log (a redactor); pipefail
+  // (where the shell has it) keeps the child's own exit code for the exit line.
+  const run = filter ? `"$@" 2>&1 | ${filter}` : `"$@"`;
+  return `${filter ? "(set -o pipefail) 2>/dev/null && set -o pipefail\n" : ""}d=1
 while :; do
   t=$(date +%s)
-  "$@"
+  ${run}
   rc=$?
   echo "[${tag}] $(date -u +%FT%TZ) ${what} exited $rc — restarting in \${d}s"
   [ $(( $(date +%s) - t )) -ge 60 ] && d=1

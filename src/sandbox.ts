@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import type { LaunchSpec } from "@cotal-ai/core";
 import { isClaudeHarness, readAgentType, readCwd, readHeadless, readSandbox, sandboxClaudeDir, sandboxStateDir } from "./session.ts";
 import { isRemoteSpace } from "./server.ts";
+import { readRemoteMesh } from "./remote-mesh.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
@@ -249,12 +250,20 @@ function scalarKey(configPath: string | undefined, key: string): string | undefi
   return line?.slice(key.length + 1).trim().replace(/^["']|["']$/g, "") || undefined;
 }
 
-/** v1: remote spaces only — a local broker listens on 127.0.0.1, which a VM cannot reach. */
+/** v1: remote spaces only, and not tunneled ones — a local broker or a tunnel's local end listens on the host's
+ *  127.0.0.1, which a VM cannot reach. */
 export function assertSandboxSpace(space: string, name: string): void {
   if (!isRemoteSpace(space))
     throw new Error(
       `paw: "${name}" can't be sandboxed on "${space}": it is a LOCAL space, and its broker listens on 127.0.0.1, which the VM can't reach. ` +
         "v1 runs sandboxed agents on remote spaces only (`paw mesh add`); see docs/notes/sandbox.md for the local plan",
+    );
+  const tunnel = readRemoteMesh(space)?.tunnel;
+  if (tunnel)
+    throw new Error(
+      `paw: "${name}" can't be sandboxed on "${space}": that space reaches its broker through a WireGuard tunnel whose local end is 127.0.0.1 on this host (→ ${tunnel.target}), ` +
+        "and the VM's 127.0.0.1 is its own loopback — nothing forwards the host's loopback into the VM. Run this agent unsandboxed (drop `sandbox:`), " +
+        "or take the space off the tunnel (docs/notes/remote-mesh.md#wireguard-tunnel)",
     );
 }
 
