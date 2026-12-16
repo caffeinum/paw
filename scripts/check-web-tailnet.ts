@@ -315,6 +315,7 @@ await srv.close();
 /* ── the phone model ──────────────────────────────────────────────────────────────────────────── */
 
 const M = (await import("../web/app/m-model.js")) as typeof import("../web/app/m-model.js");
+const MD = (await import("../web/app/md.js")) as { md: (text: string) => string };
 assert(M.statusOf(undefined) === "asleep" && M.statusOf({ live: false }) === "asleep", "status: not live → asleep");
 assert(M.statusOf({ live: true, busy: true }) === "busy" && M.statusOf({ live: true, mesh: "working" }) === "busy", "status: a turn in flight → busy");
 assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and idle → online");
@@ -343,11 +344,24 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(M.preview("<b>raw</b> a > b") === "<b>raw</b> a > b", "preview: angle brackets inside text survive");
   assert(M.preview("> quoted\n>> deeper") === "quoted deeper", "preview: blockquote markers at line start are dropped");
   const fenced = (n: number, payload: string) => `--- [Pasted text #${n}] (${payload.split("\n").length} lines) ---\n${payload}\n--- end [Pasted text #${n}] ---`;
-  assert(M.inlinePastes(`[Pasted text #1]\n${fenced(1, "a\nb")}`) === "```\na\nb\n```", "inlinePastes: a paste-only message reads as its content in a code block, no wire fences");
-  assert(M.inlinePastes(`see [Pasted text #1] then [Pasted text #2]\n\n${fenced(1, "x ```y```")}\n\n${fenced(2, "z")}`) === "see \n````\nx ```y```\n````\n then \n```\nz\n```", "inlinePastes: each paste lands at its own placeholder; a longer fence wraps inner backticks");
+  assert(M.inlinePastes(`[Pasted text #1]\n${fenced(1, "a\nb")}`).trim() === "```\na\nb\n```", "inlinePastes: a paste-only message reads as its content in a code block, no wire fences");
+  assert(M.inlinePastes(`see [Pasted text #1] then [Pasted text #2]\n\n${fenced(1, "x ```y```")}\n\n${fenced(2, "z")}`).trim() === "see \n````\nx ```y```\n````\n then \n```\nz\n```", "inlinePastes: each paste lands at its own placeholder; a longer fence wraps inner backticks");
   assert(M.inlinePastes("plain $& [Pasted text #9] text") === "plain $& [Pasted text #9] text", "inlinePastes: text with no fence (or a placeholder with no payload) is untouched");
   assert(M.preview(`[Pasted text #1]\n${fenced(1, "yes create\nthe peer")}`) === "yes create the peer", "preview: a paste shows its content, not [code] or the fences");
   assert(!M.peelAttachments(`hi [Pasted text #1]\n${fenced(1, "q")}`).body.includes("--- end"), "peelAttachments: the bubble body carries no paste fences");
+  const readme = M.peelAttachments(`[Pasted text #1]\n${fenced(1, "```js\n**x** [h](https://e)\n```")}`);
+  assert(MD.md(readme.body) === "<pre><code>```js\n**x** [h](https://e)\n```</code></pre>", "md: a pasted code fence stays inside the paste's longer fence (CommonMark close rule)");
+  assert(!MD.md(readme.body).includes("<a ") && !MD.md(readme.body).includes("<strong>"), "md: nothing in a paste renders as markdown");
+  const many = M.inlinePastes(`[Pasted text #1]\n${fenced(1, "` ".repeat(200_000))}`);
+  assert(many.includes("``\n") && many.length > 400_000, "inlinePastes: 200k backtick runs (no argument-spread blow-up)");
+  const nested = M.inlinePastes(`[Pasted text #1] [Pasted text #2]\n\n${fenced(1, "see [Pasted text #2] here")}\n\n${fenced(2, "P2")}`);
+  assert(nested.includes("see [Pasted text #2] here") && nested.indexOf("P2") > nested.indexOf("here"), "inlinePastes: a placeholder inside a payload stays text; the typed one gets the paste");
+  const img = M.peelAttachments(`[Pasted text #1]\n${fenced(1, "log:\n📷 [Image #1] /x/a.png")}`);
+  assert(img.images.length === 0 && img.body.includes("/x/a.png"), "peelAttachments: an image line inside a paste is pasted text, not an attachment");
+  const t0 = Date.now();
+  M.preview("\n".repeat(40_000) + "x");
+  M.peelAttachments("\n".repeat(40_000) + "x");
+  assert(Date.now() - t0 < 200, `peelAttachments/preview: 40k blank lines stay linear (${Date.now() - t0} ms)`);
   const run = M.runPositions([
     { dir: "out", ts: day }, { dir: "in", ts: day + 1000 }, { dir: "in", ts: day + 2000 }, { dir: "in", ts: day + 20 * 60_000 }, { dir: "out", ts: day + 20 * 60_000 + 1 },
   ]);

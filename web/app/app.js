@@ -10,6 +10,7 @@
  * itself and then disagreed with the others about what had been read.
  */
 import { md } from "./md.js";
+import { peelAttachments } from "./m-model.js";
 import { survivingPending } from "./pending.js";
 import { parseInvite } from "./commands.js";
 import { isBangMode, parseBang } from "./bash.js";
@@ -198,32 +199,7 @@ const avatarColor = (name) => {
 /** What the avatar square shows: the agent's emoji, else the first letter as before. */
 const avatarGlyph = (name) => esc(rowFor(name)?.emoji ?? (name[0]?.toUpperCase() ?? "?"));
 
-/**
- * Pull paw's attachment lines out of a message body.
- *
- * The convention is a `📷 [Image #N] <absolute path>` line under the text (src/images.ts explains why
- * the carrier is plain text rather than a data part). In a terminal you read the path and open it; in
- * a browser the image can simply BE there — so the line becomes an <img> and the prose keeps its
- * `[Image #N]` placeholder exactly where the sender put it.
- *
- * Only images are lifted. A `📎 [File #N]` line stays as text, because paw itself refuses to promise a
- * picture for a type Read cannot display, and the browser should not promise more than paw does.
- */
-function peelAttachments(text) {
-  const images = [];
-  const body = String(text ?? "")
-    .split("\n")
-    .filter((line) => {
-      const m = line.match(/^\s*📷\s*\[Image #\d+\]\s+(\/.+)$/);
-      if (m && /\.(png|jpe?g|gif|webp)$/i.test(m[1].trim())) {
-        images.push(m[1].trim());
-        return false; // the line becomes the picture; leaving it would print the path twice
-      }
-      return true;
-    })
-    .join("\n");
-  return { body, images };
-}
+// peelAttachments (attachment lines → <img>, `paw chat` pastes → code blocks) is shared with /m: m-model.js.
 
 /* ── rendering ────────────────────────────────────────────────────────────────────────────────── */
 
