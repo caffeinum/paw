@@ -489,7 +489,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/web.ts` + `web/app/` — localhost-only browser UI on 7788 (busy port throws); exact Origin + Host
   checks; own `web.cursor`; drafts per target; `!cmd`; PRs; search; channels; village; office (the
   space's agent-office viewer in an iframe, `/api/office`); quotes; archive.
-  `!cmd` is arbitrary code execution — never expose paw web beyond loopback. → [web.md#paw-web](docs/notes/web.md#paw-web)
+  `!cmd` is arbitrary code execution — never expose paw web beyond loopback, with ONE exception: the opt-in
+  phone path (`--tailnet-host` + `--tailnet-login`, `tailscale serve` → `/m`), where only the one Tailscale
+  login gets in, a proxied request can never pass as loopback, and an ALLOWLIST of routes applies — `/api/bash`
+  stays off there, as does anything that runs commands, changes agents' lifecycle or reads files beyond your own
+  attachments. `check:web-tailnet`. → [web.md#paw-web](docs/notes/web.md#paw-web), [web.md#phone-tailnet](docs/notes/web.md#phone-tailnet)
 - `paw web` re-execs itself under node when the CLI is bun. → [web.md#node-re-exec](docs/notes/web.md#node-re-exec)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)
