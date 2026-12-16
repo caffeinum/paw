@@ -120,7 +120,10 @@ ok("launch: a spawn permission option wins", pawAcpConnector.buildLaunch(opts(bo
   writeRemoteMesh({ space: "s1", server: "tls://127.0.0.1:1", root: home, ts: new Date().toISOString() });
   ok("launch: a remote space's seat inherits NODE_EXTRA_CA_CERTS", pawAcpConnector.buildLaunch(opts(born)).env!.NODE_EXTRA_CA_CERTS === join(home, "ca.pem"));
   removeRemoteMesh("s1");
-  ok("launch: a local space's seat gets no CA env added", pawAcpConnector.buildLaunch(opts(born)).env!.NODE_EXTRA_CA_CERTS === undefined);
+  // cotal 0.192's launch env passes the manager's NODE_EXTRA_CA_CERTS through by itself, so the seat's env can't
+  // tell; what paw owns is the allowlist it ADDS, and a local space gets none.
+  const { remoteTlsEnv } = await import("../src/connector.ts");
+  ok("launch: a local space's seat gets no CA env added by paw", Object.keys(remoteTlsEnv(opts(born) as never)).length === 0);
   if (ca === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
   else process.env.NODE_EXTRA_CA_CERTS = ca;
 }
