@@ -6,12 +6,21 @@ FROM node:24.21.0-bookworm-slim
 ARG COTAL_VERSION=0.192.0
 ARG LEGO_VERSION=5.5.2
 ARG LEGO_SHA256=2a35505089e7772c92e1e9ac144df91151ef2eca8568630db0ff91fca06d9bef
+ARG TAILSCALE_VERSION=1.106.4
+ARG TAILSCALE_SHA256=b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl procps \
  && rm -rf /var/lib/apt/lists/* \
  && curl -fsSL -o /tmp/lego.tgz "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_amd64.tar.gz" \
  && echo "${LEGO_SHA256}  /tmp/lego.tgz" | sha256sum -c - \
  && tar -xzf /tmp/lego.tgz -C /usr/local/bin lego && rm /tmp/lego.tgz
+
+# Tailscale (README "Tailscale"): tailscaled in userspace networking, started by tailscale.sh.
+RUN curl -fsSL -o /tmp/tailscale.tgz "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_amd64.tgz" \
+ && echo "${TAILSCALE_SHA256}  /tmp/tailscale.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/tailscale.tgz -C /usr/local/bin --strip-components=1 \
+      "tailscale_${TAILSCALE_VERSION}_amd64/tailscale" "tailscale_${TAILSCALE_VERSION}_amd64/tailscaled" \
+ && rm /tmp/tailscale.tgz && tailscale version
 
 # cotal-ai pins every @cotal-ai/* dependency to its own exact version; nats-server comes with it.
 RUN npm install -g --ignore-scripts "cotal-ai@${COTAL_VERSION}" && cotal --version
@@ -43,5 +52,6 @@ RUN if [ -n "$PAW_REF" ]; then \
 
 COPY start.sh /usr/local/bin/start.sh
 COPY office-bridge.sh /usr/local/bin/office-bridge.sh
+COPY tailscale.sh /usr/local/bin/tailscale.sh
 ENV HOME=/data/home COTAL_NO_PROMPT=1 COTAL_SKIP_CONNECTOR_SEED=1 NATS_MONITOR_PORT=8222
 CMD ["/usr/local/bin/start.sh"]
