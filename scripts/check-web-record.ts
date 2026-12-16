@@ -2,12 +2,13 @@
  * check:web-record — `paw web` follows its space's remote record (src/web-record-watch.ts).
  *
  * Hermetic: a temp PAW_HOME and a test space, no broker, no launchd. Proves the dial facts (server, tlsServername,
- * tunnel, local ⇔ remote) are what count and nothing else does (human, flyApp, ts); under the web job's launchd label
+ * tunnel, signer root, local ⇔ remote) are what count and nothing else does (human, flyApp, ts); under the web job's launchd label
  * a dial change is ONE line and an exit (a real child process, its exit code); in a terminal it is one loud line and
- * the process keeps serving; a record that no longer parses counts; web.ts starts following before it dials.
+ * the process keeps serving; an unparsable or unstat-able (EACCES) record is a loud line, never a crash; the default
+ * baseline is broker-guard-nats' import-time read; web.ts starts following before it dials.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,6 +54,12 @@ try {
   const f2 = dialFacts(space);
   write({ ...tunneled, tunnel: { ...tunneled.tunnel, target: "other.internal:4222" } });
   assert(dialFacts(space) !== f2, "a tunnel's target counts");
+  write({});
+  const f3 = dialFacts(space);
+  const otherRoot = realpathSync(mkdtempSync(join(tmpdir(), "paw-web-record-root-")));
+  write({ root: otherRoot });
+  assert(dialFacts(space) !== f3, "the signer root counts (the web's creds are minted from it)");
+  rmSync(otherRoot, { recursive: true, force: true });
 
   console.log("launchd job detection");
   assert(underWebJob({ XPC_SERVICE_NAME: "dev.cotal.paw-web" }), "dev.cotal.paw-web");
@@ -65,7 +72,7 @@ try {
   {
     const lines: string[] = [];
     const exits: number[] = [];
-    const stop = followDialRecord(space, { intervalMs: 20, supervised: true, log: (l) => lines.push(l), exit: (c) => exits.push(c) });
+    const stop = followDialRecord(space, { intervalMs: 20, supervised: true, baseline: dialFacts(space), log: (l) => lines.push(l), exit: (c) => exits.push(c) });
     await sleep(60);
     write({ human: "renamed" });
     await sleep(80);
@@ -84,7 +91,7 @@ try {
   {
     const lines: string[] = [];
     const exits: number[] = [];
-    const stop = followDialRecord(space, { intervalMs: 20, supervised: false, log: (l) => lines.push(l), exit: (c) => exits.push(c) });
+    const stop = followDialRecord(space, { intervalMs: 20, supervised: false, baseline: dialFacts(space), log: (l) => lines.push(l), exit: (c) => exits.push(c) });
     write(tunneled);
     await sleep(80);
     write({ ...tunneled, human: "again" });
@@ -99,7 +106,43 @@ try {
     assert(lines.length === 3 && /→ local broker/.test(lines[2]), `record removed ⇒ local counts: ${lines[2]}`);
     writeFileSync(rm.remoteMeshPath(space), "{ not json");
     await sleep(80);
-    assert(lines.length === 4 && /no longer reads/.test(lines[3]), `a malformed record counts: ${lines[3]}`);
+    assert(lines.length === 4 && /can't be read/.test(lines[3]) && lines[3].includes(rm.remoteMeshPath(space)) && /paw mesh add .* --force/.test(lines[3]) && /keeps serving/.test(lines[3]), `a malformed record counts, names the file + fix: ${lines[3]}`);
+    write({});
+    await sleep(80);
+    assert(lines.length === 5 && /✓/.test(lines[4]), "fixed ⇒ back");
+    const dir = dirname(rm.remoteMeshPath(space));
+    chmodSync(dir, 0o000);
+    try {
+      await sleep(80);
+      assert(exits.length === 0 && lines.length === 6 && /can't be read: .*EACCES/.test(lines[5]), `a stat error (EACCES) is a loud line, never a crash: ${lines[5]}`);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    await sleep(80);
+    assert(lines.length === 7 && /✓/.test(lines[6]), "readable again ⇒ back");
+    stop();
+  }
+
+  console.log("supervised + unreadable record: says the relaunch will fail until fixed");
+  write({});
+  {
+    const lines: string[] = [];
+    const exits: number[] = [];
+    const stop = followDialRecord(space, { intervalMs: 20, supervised: true, baseline: dialFacts(space), log: (l) => lines.push(l), exit: (c) => exits.push(c) });
+    writeFileSync(rm.remoteMeshPath(space), "{ not json");
+    await sleep(80);
+    assert(exits.length === 1 && lines.length === 1 && /✕ .*can't be read/.test(lines[0]) && /will fail until the record is fixed/.test(lines[0]) && /paw mesh add .* --force/.test(lines[0]), `one line: ${lines[0]}`);
+    stop();
+  }
+
+  console.log("default baseline = the record broker-guard-nats read at import (none here), so a record written since counts");
+  write({});
+  {
+    const lines: string[] = [];
+    const exits: number[] = [];
+    const stop = followDialRecord(space, { intervalMs: 20, supervised: true, log: (l) => lines.push(l), exit: (c) => exits.push(c) });
+    await sleep(80);
+    assert(exits.length === 1 && /local broker → tls:\/\/broker\.example\.test/.test(lines[0] ?? ""), `first tick fires: ${lines[0]}`);
     stop();
   }
 

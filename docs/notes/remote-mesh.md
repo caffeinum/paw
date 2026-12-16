@@ -224,7 +224,8 @@ healthy. Userspace only: no tun device, no root, no Tailscale.
       --wg-config <wg-quick conf, 0600> --wg-target <app>.internal:4222 --root "$root" --force
     paw restart --full --space <space>     # starts the tunnel, then every daemon and seat dials 127.0.0.1:<port>
     paw doctor --space <space>             # broker.tunnel: answers, TLS verified as <cert-hostname>
-    # paw web (launchd) restarts itself on the record change; a foreground one says ✕ — rerun it (web.md#follows-the-record)
+    # paw web (launchd) restarts itself within ~5s of the record change — its ensure() starts/swaps the tunnel then,
+    # before your restart (as any paw command's would); a foreground one says ✕ — rerun it (web.md#follows-the-record)
 
     # back to the public address (the full restart also stops the tunnel)
     paw mesh add <space> --server tls://<cert-hostname>:4222 --root "$root" --force
