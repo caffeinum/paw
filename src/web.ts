@@ -93,7 +93,7 @@ import { ensure, resolveSpace, reexecUnderNode } from "./lifecycle.ts";
 import { agentTranscriptFile, blocksForAgent, chooseTranscriptId } from "./log.ts";
 import { meshAgentSession } from "./named.ts";
 import { HUMAN_PEER } from "./names.ts";
-import { sameSpaceAddress } from "./dispatch.ts";
+import { addressDeps, sameSpaceAddress } from "./dispatch.ts";
 import { cachedLedger, ledgerName } from "./peer-ledger.ts";
 import { personaTranscriptRoots, readAgentType, readResumeId } from "./session.ts";
 import { searchEntries, searchTranscript, snippet, type MessageHit, type TranscriptHit } from "./search.ts";
@@ -1873,13 +1873,14 @@ export function webTapSubjects(space: string, remote: boolean): Array<string | u
 }
 
 async function web(argv: string[]): Promise<void> {
-  // BEFORE anything else, and before the mesh is touched: under bun this process cannot serve a
-  // WebSocket at all (node:http never emits `upgrade`), so hand the whole command to node and
-  // become a passthrough. Parse-then-reexec would do the work twice; ensure() twice would be worse.
+  // `paw web phone` only edits a file — no server, no mesh, so no node reexec.
   if (argv[0] === "phone") {
-    webPhone(argv.slice(1), { space: resolveSpace, port: DEFAULT_PORT });
+    webPhone(argv.slice(1), { space: resolveSpace, port: DEFAULT_PORT, isKnownSpace: (s) => addressDeps().isKnownSpace(s) });
     return;
   }
+  // BEFORE anything else that serves, and before the mesh is touched: under bun this process cannot serve a
+  // WebSocket at all (node:http never emits `upgrade`), so hand the whole command to node and
+  // become a passthrough. Parse-then-reexec would do the work twice; ensure() twice would be worse.
   if (reexecUnderNode(["web", ...argv])) return;
   const { port, space: spaceArg, server: serverArg, open, tailnet: flagTailnet } = parseArgs(argv);
   const space = spaceArg ?? resolveSpace();

@@ -18,7 +18,7 @@
  */
 import { connect, createServer } from "node:net";
 import { request } from "node:http";
-import { chmodSync, existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { allowedHost, allowedOrigin, findClientRoot, forTailnet, gate, parseArgs, startWebServer, tailnetRefusal, type WebDeps } from "../src/web.ts";
@@ -393,7 +393,34 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
       console.log = log;
     }
   };
-  const phone = (argv: string[]) => quiet(() => webPhone(argv, { space: () => S, port: 7788 }));
+  const phone = (argv: string[]) => quiet(() => webPhone(argv, { space: () => S, port: 7788, isKnownSpace: (s) => s === S }));
+  const spaceDirOf = (s: string) => join(process.env.PAW_HOME!, "spaces", s);
+  const errorOf = (f: () => unknown): string => {
+    try {
+      f();
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return "";
+  };
+
+  // A stub `tailscale` that WOULD autodetect fine: a flag with no value must fail before it is ever asked.
+  const stubBin = mkdtempSync(join(tmpdir(), "paw-web-tailnet-stub-"));
+  writeFileSync(join(stubBin, "tailscale"), `#!/bin/sh\necho '${JSON.stringify({ BackendState: "Running", Self: { DNSName: `${HOST}.`, UserID: 1 }, User: { "1": { LoginName: LOGIN } } })}'\n`, { mode: 0o755 });
+  const realPath = process.env.PATH;
+  process.env.PATH = `${stubBin}:${realPath}`;
+  try {
+    assert(/--host needs a value/.test(errorOf(() => phone(["on", "--host"]))) && !existsSync(webPhonePath(S)), "`on --host` with no value fails loud, no tailscale fallback, nothing written");
+    assert(/--host needs a value/.test(errorOf(() => phone(["on", "--host", "--login", LOGIN]))) && !existsSync(webPhonePath(S)), "`on --host --login l` does not take --login as the host");
+    assert(/--login needs a value/.test(errorOf(() => phone(["on", "--login"]))) && !existsSync(webPhonePath(S)), "`on --login` with no value fails loud");
+    assert(/--space needs a value/.test(errorOf(() => phone(["on", "--host", HOST, "--login", LOGIN, "--space"]))) && !existsSync(webPhonePath(S)), "`--space` with no value fails loud, not the default space");
+    assert(/--space needs a value/.test(errorOf(() => phone(["--space", "--port", "1"]))), "`--space --port` does not take --port as the space");
+  } finally {
+    process.env.PATH = realPath;
+  }
+  assert(/unknown space "typo"/.test(errorOf(() => phone(["--space", "typo"]))) && !existsSync(spaceDirOf("typo")), "`paw web phone --space typo` fails loud and creates no spaces/typo/");
+  assert(throws(() => phone(["on", "--host", HOST, "--login", LOGIN, "--space", "typo"])) && !existsSync(spaceDirOf("typo")), "`on` for an unknown space writes nothing");
+  assert(readWebPhone("never-made") === undefined && !existsSync(spaceDirOf("never-made")), "reading a space's setting does not create its dir");
 
   assert(resolveTailnet(undefined, S).source === "none" && resolveTailnet(undefined, S).tailnet === undefined, "no flags, no file → loopback only, as before");
   const off = phone([]);
@@ -419,6 +446,20 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   chmodSync(webPhonePath(S), 0o644);
   assert(throws(() => readWebPhone(S)) && throws(() => resolveTailnet(undefined, S)), "a 0644 web-phone.json is refused, not read or skipped");
   assert(!throws(() => resolveTailnet({ host: HOST, login: LOGIN }, S)), "flags still start with a bad file beside them (the file is not read)");
+  {
+    writeFileSync(webPhonePath(S), `{"host": "${HOST}", "login": "${LOGIN}" oops}`, { mode: 0o600 });
+    chmodSync(webPhonePath(S), 0o600);
+    const msg = errorOf(() => readWebPhone(S));
+    assert(/not valid JSON/.test(msg) && !msg.includes("operator") && !msg.includes(LOGIN), "the not-JSON error never quotes the file (no login in logs)");
+  }
+  {
+    const target = join(spaceDirOf(S), "elsewhere.json");
+    writeFileSync(target, JSON.stringify({ host: HOST, login: LOGIN }), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    phone(["off"]);
+    symlinkSync(target, webPhonePath(S));
+    assert(/symlink/.test(errorOf(() => readWebPhone(S))), "a symlinked web-phone.json is refused, not followed");
+  }
   for (const [what, body] of [
     ["not JSON", "{host:"],
     ["no login", JSON.stringify({ host: HOST })],
@@ -437,6 +478,18 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(throws(() => phone(["on", "--host", "https://x.example.ts.net", "--login", LOGIN])) && !existsSync(webPhonePath(S)), "`on` with a bad host writes nothing");
   writeWebPhone(S, { host: HOST, login: LOGIN });
   assert(readWebPhone(S)?.login === LOGIN, "writeWebPhone → readWebPhone round-trips");
+  {
+    const tmp = `${webPhonePath(S)}.${process.pid}.tmp`;
+    writeFileSync(tmp, "stale", { mode: 0o644 });
+    chmodSync(tmp, 0o644);
+    writeWebPhone(S, { host: HOST, login: LOGIN });
+    assert((statSync(webPhonePath(S)).mode & 0o777) === 0o600 && readWebPhone(S)?.host === HOST && !existsSync(tmp), "a leftover 0644 tmp does not make the setting 0644");
+    const victim = join(spaceDirOf(S), "victim.txt");
+    writeFileSync(victim, "untouched");
+    symlinkSync(victim, tmp);
+    writeWebPhone(S, { host: HOST, login: LOGIN });
+    assert(readFileSync(victim, "utf8") === "untouched" && !lstatSync(webPhonePath(S)).isSymbolicLink() && readWebPhone(S)?.login === LOGIN, "a symlink at the tmp path is not followed");
+  }
 
   const ts = (o: unknown) => JSON.stringify(o);
   const self = { DNSName: `${HOST}.`, UserID: 42 };
