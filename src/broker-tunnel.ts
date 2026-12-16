@@ -120,8 +120,8 @@ export function tunnelProcs(space: string): Array<{ pid: number; supervisor: boo
 }
 
 /** This home's gateway relay processes for `space` (its supervisor loop and the node relay) by signature:
- *  `--gateway-for <our wireproxy conf>` last on the command line. */
-export function gatewayProcs(space: string): Array<{ pid: number; supervisor: boolean }> {
+ *  `--gateway-for <our wireproxy conf>` last on the command line; `port` is the `--port` it was started with. */
+export function gatewayProcs(space: string): Array<{ pid: number; supervisor: boolean; port: number | undefined }> {
   const r = spawnSync("pgrep", [...(process.platform === "darwin" ? ["-a", "-f"] : ["-f"]), ` --gateway-for ${escapeRegex(tunnelConfPath(space))}$`], { encoding: "utf8" });
   if (r.error) throw new Error(`paw: couldn't list the tunnel gateway's processes (${r.error.message})`);
   if (r.status !== 0 && r.status !== 1) throw new Error(`paw: pgrep exited ${r.status} listing the tunnel gateway's processes`);
@@ -129,7 +129,8 @@ export function gatewayProcs(space: string): Array<{ pid: number; supervisor: bo
   return pids.flatMap((pid) => {
     const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
     const cmd = ps.status === 0 ? ps.stdout.trim() : "";
-    return cmd ? [{ pid, supervisor: cmd.startsWith("/bin/sh") }] : [];
+    const port = / --port (\d+) /.exec(cmd);
+    return cmd ? [{ pid, supervisor: cmd.startsWith("/bin/sh"), port: port ? Number(port[1]) : undefined }] : [];
   });
 }
 
@@ -252,11 +253,9 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-/** Stop the space's tunnel and its gateway relay (loops first, so they can't restart their clients, then the clients). */
-export async function stopBrokerTunnel(space: string, why: string): Promise<boolean> {
-  const all = () => [...tunnelProcs(space), ...gatewayProcs(space)];
+/** Loops first (so they can't restart their clients), then the clients; SIGKILL whatever is left after 3s. */
+async function stopProcs(all: () => Array<{ pid: number; supervisor: boolean }>): Promise<Array<{ pid: number }>> {
   const procs = all();
-  if (!procs.length) return false;
   const kill = (pid: number, sig: NodeJS.Signals) => {
     try {
       process.kill(pid, sig);
@@ -268,6 +267,18 @@ export async function stopBrokerTunnel(space: string, why: string): Promise<bool
   for (const p of procs.filter((p) => !p.supervisor)) kill(p.pid, "SIGTERM");
   for (let i = 0; i < 30 && all().length; i++) await sleep(100);
   for (const p of all()) kill(p.pid, "SIGKILL");
+  return procs;
+}
+
+async function stopGateway(space: string, why: string): Promise<void> {
+  const procs = await stopProcs(() => gatewayProcs(space));
+  logLine(space, `stopped the gateway relay (pid ${procs.map((p) => p.pid).join(", ")}) — ${why}`);
+}
+
+/** Stop the space's tunnel and its gateway relay. */
+export async function stopBrokerTunnel(space: string, why: string): Promise<boolean> {
+  const procs = await stopProcs(() => [...tunnelProcs(space), ...gatewayProcs(space)]);
+  if (!procs.length) return false;
   logLine(space, `stopped (${why})`);
   console.error(`paw: stopped ${space}'s broker tunnel (pid ${procs.map((p) => p.pid).join(", ")}) — ${why}`);
   return true;
@@ -283,7 +294,12 @@ export async function ensureBrokerTunnel(space: string, readyMs = TUNNEL_READY_M
   if (!rec?.tunnel) return "none";
   mkdirSync(tunnelDir(space), { recursive: true, mode: 0o700 });
   // ensure() (under the space's lifecycle lock) and the keeper sweep (under none) may race: one starter at a time.
-  return withFileLockAsync(join(tunnelDir(space), "start.lock"), () => startOrAdopt(space, rec, readyMs), { maxWaitMs: readyMs + 15_000, staleMs: readyMs + 60_000 });
+  return withStartLock(space, () => startOrAdopt(space, rec, readyMs), readyMs);
+}
+
+/** The space's one-starter-at-a-time lock: the tunnel's start and its gateway relay's both run under it. */
+function withStartLock<T>(space: string, fn: () => Promise<T>, readyMs = TUNNEL_READY_MS): Promise<T> {
+  return withFileLockAsync(join(tunnelDir(space), "start.lock"), fn, { maxWaitMs: readyMs + 15_000, staleMs: readyMs + 60_000 });
 }
 
 async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Promise<"running" | "started"> {
@@ -339,8 +355,9 @@ async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Pr
 /**
  * The gateway relay of a running tunnel (bin/paw-tunnel-gateway.mjs, under the same supervisor loop as wireproxy, its
  * output in tunnel.log): `<vmnet gateway>:<port>` → the tunnel's `127.0.0.1:<port>`, so a sandboxed seat reaches the
- * broker. Only on a machine with Apple's `container` CLI (no VM can run without it); running → adopted. Returns what
- * it did.
+ * broker. Only on a machine with Apple's `container` CLI (no VM can run without it); running on `port` → adopted,
+ * on another port (the record changed while the gateway outlived its tunnel) → stopped and started fresh. Call it
+ * under the space's start.lock (startOrAdopt, the sweep). Returns what it did.
  */
 export async function ensureGateway(space: string, port: number): Promise<"no-container" | "running" | "started"> {
   const { containerBin } = await import("./sandbox.ts");
@@ -350,8 +367,10 @@ export async function ensureGateway(space: string, port: number): Promise<"no-co
   } catch {
     return "no-container";
   }
-  if (gatewayProcs(space).some((p) => p.supervisor)) return "running";
-  for (const p of gatewayProcs(space)) process.kill(p.pid, "SIGTERM");
+  const procs = gatewayProcs(space);
+  const sup = procs.filter((p) => p.supervisor);
+  if (sup.length === 1 && sup[0]!.port === port && procs.every((p) => p.port === port)) return "running";
+  if (procs.length) await stopGateway(space, sup.length ? `its relay runs on another port than the tunnel's ${port}` : "a relay without its supervisor");
   const { nodeBin } = await import("./lifecycle.ts");
   logLine(space, `starting the gateway relay (vmnet gateway:${port} → ${TUNNEL_HOST}:${port}) for sandboxed seats`);
   const out = openLog(space);
@@ -412,7 +431,7 @@ export async function tunnelSweep(daemonsUp: (space: string) => boolean): Promis
         continue;
       }
       const spec = tunnelSpec(rec);
-      if ((await ensureGateway(space, spec.port)) === "started") said.push(`${space}: tunnel gateway relay started again`);
+      if ((await withStartLock(space, () => ensureGateway(space, spec.port))) === "started") said.push(`${space}: tunnel gateway relay started again`);
       const probe = await probeTunnel(spec.port, spec.servername);
       const misses = probe.ok ? 0 : readMisses(space) + 1;
       writeFileSync(healthPath(space), `${JSON.stringify({ misses, at: new Date().toISOString(), ...(probe.ok ? {} : { why: probe.why }) })}\n`, { mode: 0o600 });

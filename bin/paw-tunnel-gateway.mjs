@@ -193,7 +193,13 @@ export function startGateway({ port, upstream, discover, hasAddress = hostHasAdd
         return;
       }
       if (stopped) return close("stopped");
-      bound = `${net.gateway}:${port}`;
+      const at = server.address();
+      bound = `${at.address}:${at.port}`;
+      if (at.address !== net.gateway) {
+        why = `listening on ${bound}, not the gateway ${net.gateway} — refusing to serve`;
+        close(why);
+        return;
+      }
       refusedFrom.clear();
       say(`listening on ${bound} → ${upstream.host}:${upstream.port} (VM subnet ${net.subnet} only)`);
     } finally {

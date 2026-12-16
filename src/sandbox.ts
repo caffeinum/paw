@@ -58,19 +58,38 @@ export const SANDBOX_LOOPBACK_ARGV = `/usr/local/bin/node ${SANDBOX_LOOPBACK} `;
 const LOOPBACK_READY = "/tmp/paw-vm-loopback.ready";
 const LOOPBACK_LOG = "/tmp/paw-vm-loopback.log";
 const LOOPBACK_SRC = fileURLToPath(new URL("../bin/paw-vm-loopback.mjs", import.meta.url));
+/** How the loopback relay's keeper loop starts (its argv in the VM's `ps` is `/bin/sh -c <this>…`): paw sleep reads
+ *  it as plumbing. */
+export const SANDBOX_LOOPBACK_KEEPER = "paw_vm_loopback=1; d=1; while :; do";
+/** Most seconds between two respawns of the VM's loopback relay; a relay that lived this long restarts the backoff. */
+export const LOOPBACK_BACKOFF_MAX_S = 30;
+/**
+ * The keeper loop (POSIX sh, single-quote free): runs the relay in the foreground and respawns it whenever it exits
+ * (an agent's `pkill node`), with doubling backoff capped at {@link LOOPBACK_BACKOFF_MAX_S}s, one line per respawn
+ * into the relay's log. `node` and `log` are overridable for the host-side check only.
+ */
+export function loopbackKeeperSh(port: number, o: { node?: string; script?: string; ready?: string } = {}): string {
+  const run = `${o.node ?? "/usr/local/bin/node"} ${o.script ?? SANDBOX_LOOPBACK} ${port} ${o.ready ?? LOOPBACK_READY}`;
+  return (
+    `${SANDBOX_LOOPBACK_KEEPER} t0=$(date +%s); ${run}; rc=$?; ` +
+    `[ $(($(date +%s) - t0)) -ge ${LOOPBACK_BACKOFF_MAX_S} ] && d=1; ` +
+    `echo "[paw-vm-loopback] $(date -u +%Y-%m-%dT%H:%M:%SZ) relay exited $rc — respawning in \${d}s (the seat reaches its broker only through it)"; ` +
+    `sleep $d; d=$((d * 2)); [ $d -gt ${LOOPBACK_BACKOFF_MAX_S} ] && d=${LOOPBACK_BACKOFF_MAX_S}; done`
+  );
+}
 /**
  * The VM's command, run by /bin/sh. `controlDir`: a claude seat's private control dir first. `tunnelPort` (a tunneled space): start the
- * VM's loopback relay DETACHED (a child of the VM's init, never of the seat — sleep's process walk names it as
- * plumbing), wait ≤10s for it to listen on the VM's 127.0.0.1:<port>, and refuse to start the seat without it (a seat
- * that could never reach its broker). Then exec the seat (`$0` + args), so the seat's process is still the
- * image's claude (or the mounted kit), a child of the VM's init.
+ * VM's loopback relay under its keeper loop ({@link loopbackKeeperSh}) DETACHED (a child of the VM's init, never of
+ * the seat — sleep's process walk names both as plumbing), wait ≤10s for the relay to listen on the VM's
+ * 127.0.0.1:<port>, and refuse to start the seat without it (a seat that could never reach its broker). Then exec the
+ * seat (`$0` + args), so the seat's process is still the image's claude (or the mounted kit), a child of the VM's init.
  */
 export function sandboxSeatSh(o: { controlDir: boolean; tunnelPort?: number }): string {
   const steps = o.controlDir ? [`mkdir -m 700 ${SANDBOX_CONTROL_DIR}`] : [];
   if (o.tunnelPort !== undefined) {
     if (!Number.isInteger(o.tunnelPort) || o.tunnelPort < 1 || o.tunnelPort > 65535) throw new Error(`paw: tunnel port ${o.tunnelPort} is not a TCP port`);
     steps.push(
-      `( ${SANDBOX_LOOPBACK_ARGV}${o.tunnelPort} ${LOOPBACK_READY} </dev/null >>${LOOPBACK_LOG} 2>&1 & )`,
+      `( /bin/sh -c '${loopbackKeeperSh(o.tunnelPort)}' </dev/null >>${LOOPBACK_LOG} 2>&1 & )`,
       `i=0; while [ ! -e ${LOOPBACK_READY} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${LOOPBACK_READY} ] || { echo "paw: the VM's broker tunnel relay (127.0.0.1:${o.tunnelPort}) did not start — the seat could never reach its broker:" >&2; cat ${LOOPBACK_LOG} >&2; exit 1; }`,
     );
   }

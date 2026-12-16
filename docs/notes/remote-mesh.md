@@ -290,8 +290,11 @@ by default). Two relays, nothing rewritten — the seat keeps dialing the record
 only move ciphertext:
 - **Gateway relay** (bin/paw-tunnel-gateway.mjs) — one per tunneled space, under the same supervisor loop as wireproxy
   (`paw-tunnel-gateway`, signature `--gateway-for <the tunnel's wireproxy.conf>`, output in tunnel.log), started and
-  adopted with the tunnel (ensure, restartManager, the keeper sweep restarts a missing one), stopped with it. Only on a
-  machine with Apple's `container`. Listens on `<gateway>:<P>`, never a wildcard; pipes to `127.0.0.1:<P>`; drops any
+  adopted with the tunnel (ensure, restartManager, the keeper sweep restarts a missing one — under the space's
+  start.lock, like ensure's start), stopped with it; adopted only on the tunnel's `--port` (one left on an old port is
+  stopped and started fresh). `paw mesh rm` refuses while it runs. Only on a machine with Apple's `container`. Listens
+  on `<gateway>:<P>`, never a wildcard (it checks its listener's own address and refuses to serve otherwise); pipes to
+  `127.0.0.1:<P>`; drops any
   source outside the VM subnet (`status.ipv4Subnet`; the host forwards IP, so a LAN peer could route to the gateway
   address), logged once per source. The bridge exists only while some VM runs and vmnet may move: it binds when the
   gateway address is on an interface, closes when it leaves, re-reads the network while it is missing, never exits for
@@ -299,10 +302,12 @@ only move ciphertext:
   not running or failing = ✕).
 - **VM loopback relay** (bin/paw-vm-loopback.mjs, copied into the launch's read-only `/paw/seat`) — the seat's shell
   (src/sandbox.ts `sandboxSeatSh`, claude AND kit: a tunneled kit seat now runs through `/bin/sh -c` too) starts it
-  detached under the image's `/usr/local/bin/node` before it execs the seat; it listens on the VM's 127.0.0.1:<P> and
-  pipes to the VM's default gateway (from `/proc/net/route`). The shell waits ≤10s for it and REFUSES to start the seat
-  without it (its log on stderr) — never a seat that can't reach its broker. `paw sleep` reads it as plumbing
-  (`vmPlumbing`), never the agent's detached work.
+  detached under the image's `/usr/local/bin/node` before it execs the seat, inside a POSIX-sh keeper loop
+  (`loopbackKeeperSh`) that respawns it whenever it exits (an agent's `pkill node`) with backoff 1s doubling to 30s
+  (reset after a 30s life), one line per respawn in `/tmp/paw-vm-loopback.log`; it listens on the VM's 127.0.0.1:<P>
+  and pipes to the VM's default gateway (from `/proc/net/route`). The shell waits ≤10s for it and REFUSES to start the
+  seat without it (its log on stderr) — never a seat that can't reach its broker. `paw sleep` reads the relay and its
+  keeper as plumbing (`vmPlumbing`), never the agent's detached work.
 - **The forwarder never takes <P>** (`--no-forward <P>` on the launcher): the VM's relay listens on it, and forwarding it
   back to the host's 127.0.0.1:<P> while wireproxy restarts would loop the tunnel's end into the VM and keep wireproxy
   off its own port — every host seat dark.

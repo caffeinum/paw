@@ -152,8 +152,8 @@ async function mesh(argv: string[]): Promise<void> {
   }
   if (args.verb === "rm") {
     const { managerProcs, mailboxProcs } = await import("../lifecycle.ts");
-    const { tunnelProcs } = await import("../broker-tunnel.ts");
-    if (managerProcs(space).length || mailboxProcs(space).length || tunnelProcs(space).length)
+    const { tunnelProcs, gatewayProcs } = await import("../broker-tunnel.ts");
+    if (managerProcs(space).length || mailboxProcs(space).length || tunnelProcs(space).length || gatewayProcs(space).length)
       throw new Error(`paw: space "${space}" still has paw daemons running — \`paw down --space ${space}\` first`);
     if (!removeRemoteMesh(space)) throw new Error(`paw: space "${space}" has no remote record`);
     return console.log(`✓ "${space}" is no longer a remote mesh (the signer under its root was left alone)`);

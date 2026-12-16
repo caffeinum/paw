@@ -186,7 +186,7 @@ try {
   const id = cs[0]?.id ?? "";
   ok("A2b one running container for it", cs.length === 1 && cs[0]!.agent === NAME, JSON.stringify(containers()));
   const vmPs = id ? execFileSync("container", ["exec", id, "ps", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }) : "";
-  ok("A2c in the VM: the loopback relay (a child of init) and kit run --server tls://127.0.0.1:<P> --tls-servername broker.test", new RegExp(`^\\s*\\d+\\s+1\\s+/usr/local/bin/node /paw/seat/paw-vm-loopback\\.mjs ${P} `, "m").test(vmPs) && new RegExp(`/paw/kit/kit run .*--server tls://127\\.0\\.0\\.1:${P} --tls-servername ${SERVERNAME.replace(".", "\\.")} `).test(vmPs), vmPs.split("\n").filter((l) => /kit run|loopback/.test(l)).join(" | ").slice(0, 600));
+  ok("A2c in the VM: the loopback relay under its keeper loop (a child of init) and kit run --server tls://127.0.0.1:<P> --tls-servername broker.test", new RegExp(`^\\s*\\d+\\s+\\d+\\s+/usr/local/bin/node /paw/seat/paw-vm-loopback\\.mjs ${P} `, "m").test(vmPs) && new RegExp(`^\\s*\\d+\\s+1\\s+/bin/sh -c paw_vm_loopback=1; `, "m").test(vmPs) && new RegExp(`/paw/kit/kit run .*--server tls://127\\.0\\.0\\.1:${P} --tls-servername ${SERVERNAME.replace(".", "\\.")} `).test(vmPs), vmPs.split("\n").filter((l) => /kit run|loopback/.test(l)).join(" | ").slice(0, 600));
 
   must("dm", paw(["dm", "--space", R, NAME, `${shell("uname -sm; cat /proc/net/tcp")}\nprobe-one`]));
   const r1 = await inboxHas(/FAKE-REPLY.*probe-one/, 150_000);

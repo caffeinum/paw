@@ -26,6 +26,9 @@
  *   B11 a wireproxy that dies printing a malformed key: the key never reaches tunnel.log nor ensure's error
  *   B12 the tunnel's gateway relay (sandboxed seats) runs supervised beside it, waiting while no VM network is up
  *   B13 a missing gateway relay → the sweep starts it again; B9 covers its stop
+ *   B14 a gateway relay on another port than the tunnel's → stopped and started fresh (adopt checks --port)
+ *   B15 `paw mesh rm` refuses while the gateway relay alone still runs
+ *   B16 the sweep's gateway start waits for the space's start.lock (ensure's starter holds it)
  *
  *   node scripts/check-broker-tunnel.ts
  */
@@ -36,6 +39,7 @@ import tls from "node:tls";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Command } from "@cotal-ai/core";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const SERVERNAME = "broker.test";
@@ -261,7 +265,38 @@ async function partB(dir: string, key: string, cert: string): Promise<void> {
   const s12 = await t.tunnelSweep(() => true);
   ok("B13 a missing gateway relay is started again by the sweep", s12.some((l) => /tunnel gateway relay started again/.test(l)) && t.gatewayProcs(space).filter((p) => p.supervisor).length === 1, JSON.stringify(s12));
 
-  const client = procs.find((p) => !p.supervisor)!.pid;
+  const onPort = (p: number) => t.gatewayProcs(space).filter((g) => g.port === p);
+  ok("B14a the running relay is adopted on its own port, nothing restarted", (await t.ensureGateway(space, port)) === "running" && onPort(port).length === 2 && t.gatewayProcs(space).length === 2);
+  const stalePort = await freePort();
+  ok("B14 a relay on another port (the record changed while it outlived its tunnel) is stopped and started fresh", (await t.ensureGateway(space, stalePort)) === "started" && onPort(port).length === 0 && onPort(stalePort).filter((g) => g.supervisor).length === 1, JSON.stringify(t.gatewayProcs(space)));
+  const s14 = await t.tunnelSweep(() => true);
+  ok("B14b … and the sweep puts it back on the tunnel's port", s14.some((l) => /tunnel gateway relay started again/.test(l)) && onPort(stalePort).length === 0 && onPort(port).filter((g) => g.supervisor).length === 1 && /another port than the tunnel's/.test(readFileSync(t.tunnelLogPath(space), "utf8")), JSON.stringify({ s14, g: t.gatewayProcs(space) }));
+
+  const { withFileLockAsync } = await import("../src/lock.ts");
+  for (const p of t.gatewayProcs(space).sort((a, b) => Number(b.supervisor) - Number(a.supervisor))) process.kill(p.pid, "SIGKILL");
+  await sleep(300);
+  let sweep16: Promise<string[]> | undefined;
+  let duringLock = -1;
+  await withFileLockAsync(join(t.tunnelDir(space), "start.lock"), async () => {
+    sweep16 = t.tunnelSweep(() => true);
+    await sleep(1500);
+    duringLock = t.gatewayProcs(space).length;
+  });
+  const s16 = await sweep16!;
+  ok("B16 the sweep starts the gateway relay only under the space's start.lock (never beside a starter holding it)", duringLock === 0 && s16.some((l) => /gateway relay started again/.test(l)) && t.gatewayProcs(space).filter((g) => g.supervisor).length === 1, JSON.stringify({ duringLock, s16 }));
+
+  const { registry } = await import("@cotal-ai/core");
+  await import("../src/commands/mesh.ts");
+  const meshCmd = registry.resolve<Command>("command", "mesh");
+  for (const p of t.tunnelProcs(space).sort((a, b) => Number(b.supervisor) - Number(a.supervisor))) process.kill(p.pid, "SIGKILL");
+  await sleep(300);
+  ok(
+    "B15 `paw mesh rm` refuses while only the gateway relay still runs",
+    t.tunnelProcs(space).length === 0 && t.gatewayProcs(space).length > 0 && !!(await throws(() => meshCmd.run({ raw: ["rm", space] } as never), /still has paw daemons running/)),
+  );
+  await t.ensureBrokerTunnel(space);
+
+  const client = t.tunnelProcs(space).find((p) => !p.supervisor)!.pid;
   process.kill(client, "SIGKILL");
   let back: Array<{ pid: number; supervisor: boolean }> = [];
   for (let i = 0; i < 40; i++) {

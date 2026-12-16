@@ -274,7 +274,7 @@ console.log("a tunneled space: kit dials the tunnel's end through the VM's loopb
   const tpre = t.args.slice(0, t.args.indexOf("--"));
   const tr = t.args.slice(t.args.indexOf("--") + 1);
   const img = tr.indexOf(sbx.readSandboxImage(tp));
-  assert(tr[img + 1] === "/bin/sh" && tr[img + 2] === "-c" && tr[img + 3]!.startsWith("( /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14998 ") && tr[img + 4] === sk.SANDBOX_KIT_BIN && tr[img + 5] === "run", "the VM starts the loopback relay, then execs /paw/kit/kit run … (no control dir for kit)", tr.slice(img, img + 6).join(" | "));
+  assert(tr[img + 1] === "/bin/sh" && tr[img + 2] === "-c" && tr[img + 3]!.startsWith(`( /bin/sh -c '${sbx.SANDBOX_LOOPBACK_KEEPER} `) && tr[img + 3]!.includes(" /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14998 ") && tr[img + 4] === sk.SANDBOX_KIT_BIN && tr[img + 5] === "run", "the VM starts the loopback relay under its keeper loop, then execs /paw/kit/kit run … (no control dir for kit)", tr.slice(img, img + 6).join(" | "));
   const ka = tr.slice(img + 5);
   assert(ka[ka.indexOf("--server") + 1] === tserver && ka[ka.indexOf("--tls-servername") + 1] === "broker.test", "kit dials tls://127.0.0.1:<port> and verifies broker.test");
   assert(tpre[tpre.indexOf("--no-forward") + 1] === "14998", "the launcher never forwards the tunnel's port");

@@ -187,7 +187,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `broker.tunnel`. `check:broker-tunnel`, `scripts/e2e-broker-tunnel.ts`. → [remote-mesh.md#wireguard-tunnel](docs/notes/remote-mesh.md#wireguard-tunnel)
   Sandboxed + kit seats ride it: a supervised gateway relay (bin/paw-tunnel-gateway.mjs, `<vmnet gateway>:<P>` →
   127.0.0.1:<P>, VM subnet only, binds/rebinds with the bridge) + a loopback relay in the VM started by the seat shell
-  (bin/paw-vm-loopback.mjs; no relay → no seat), the forwarder never takes <P>; kit gets `--tls-servername` (cotal-go
+  under a respawning sh keeper loop (bin/paw-vm-loopback.mjs; no relay → no seat), the forwarder never takes <P>; kit gets `--tls-servername` (cotal-go
   `TLSServerName`; an old kit is refused naming the rebuild, `mesh add --tls-servername` lists them). doctor
   `broker.tunnel.gateway`. `check:tunnel-seats`, `scripts/e2e-tunnel-seats.ts`. → [remote-mesh.md#sandboxed-and-kit-seats](docs/notes/remote-mesh.md#sandboxed-and-kit-seats)
 

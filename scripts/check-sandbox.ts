@@ -310,7 +310,7 @@ console.log("a tunneled space (record `tunnel`): the VM's loopback relay, docs/n
   const at = tr.indexOf(sbx.readSandboxImage(tunPersona));
   const sh = tr[at + 3]!;
   assert(tr[at + 1] === "/bin/sh" && tr[at + 2] === "-c" && tr[at + 4] === "/usr/local/bin/claude", "the seat still runs through the shell, then the image's claude");
-  assert(sh.startsWith("mkdir -m 700 /tmp/cotal-control && ( /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14999 ") && sh.endsWith('exec "$0" "$@"'), "…which starts the loopback relay on the tunnel's port, detached, before exec", sh);
+  assert(sh.startsWith(`mkdir -m 700 /tmp/cotal-control && ( /bin/sh -c '${sbx.SANDBOX_LOOPBACK_KEEPER} `) && sh.includes(" /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14999 ") && sh.endsWith('exec "$0" "$@"'), "…which starts the loopback relay on the tunnel's port under its keeper loop, detached, before exec", sh);
   assert(/did not start — the seat could never reach its broker/.test(sh) && /exit 1/.test(sh), "…and refuses to start the seat when the relay never listened");
   const tstate = join(home, ".paw", "spaces", tunSpace, "sandbox", "tunseat");
   assert(readFileSync(join(tstate, "seat", "paw-vm-loopback.mjs"), "utf8").includes("defaultGateway"), "the relay script is copied into the read-only seat dir");
@@ -327,6 +327,48 @@ console.log("a tunneled space (record `tunnel`): the VM's loopback relay, docs/n
     .replaceAll("/tmp/paw-vm-loopback", join(tdir, "lb"));
   const ran = spawnSync("/bin/sh", ["-c", hostSh, "/bin/echo", "SEAT-STARTED"], { encoding: "utf8", timeout: 30_000 });
   assert(ran.status === 1 && !ran.stdout.includes("SEAT-STARTED") && /did not start/.test(ran.stderr) && /proc\/net\/route|ENOENT/.test(ran.stderr), "a relay that can't start keeps the seat from starting, loud (its log on stderr)", `${ran.status} ${ran.stderr.slice(0, 300)}`);
+  spawnSync("pkill", ["-f", join(tdir, "lb")]);
+
+  // The keeper loop, on this host: a stand-in relay (listens on the port, writes its pid as the ready file) under the
+  // real seat shell; killed (an agent's `pkill node`) → respawned with one loud line in the relay log.
+  const kdir = join(home, "keeper-run");
+  mkdirSync(kdir);
+  const net = await import("node:net");
+  const kport = await new Promise<number>((r) => {
+    const s = net.createServer().listen(0, "127.0.0.1", () => {
+      const p = (s.address() as import("node:net").AddressInfo).port;
+      s.close(() => r(p));
+    });
+  });
+  const stub = join(kdir, "relay.mjs");
+  writeFileSync(stub, `import net from "node:net"; import fs from "node:fs";\nnet.createServer((s) => s.end("RELAY " + process.pid)).listen(Number(process.argv[2]), "127.0.0.1", () => fs.writeFileSync(process.argv[3], String(process.pid)));\n`);
+  const keeperSh = sbx
+    .sandboxSeatSh({ controlDir: false, tunnelPort: kport })
+    .replaceAll("/usr/local/bin/node", process.execPath)
+    .replaceAll("/paw/seat/paw-vm-loopback.mjs", stub)
+    .replaceAll("/tmp/paw-vm-loopback", join(kdir, "lb"));
+  assert(keeperSh.includes(`/bin/sh -c '${sbx.SANDBOX_LOOPBACK_KEEPER} `), "the relay runs under its keeper loop", keeperSh);
+  const seat = spawnSync("/bin/sh", ["-c", keeperSh, "/bin/echo", "SEAT-STARTED"], { encoding: "utf8", timeout: 30_000 });
+  const answer = () =>
+    new Promise<string>((r) => {
+      const c = net.connect({ host: "127.0.0.1", port: kport });
+      c.on("data", (d) => (c.destroy(), r(String(d))));
+      c.on("error", (e: NodeJS.ErrnoException) => r(e.code ?? e.message));
+    });
+  const first = Number(readFileSync(join(kdir, "lb.ready"), "utf8"));
+  assert(seat.status === 0 && seat.stdout.includes("SEAT-STARTED") && (await answer()) === `RELAY ${first}`, "with a relay that listens, the seat starts and the relay answers", `${seat.status} ${seat.stderr}`);
+  process.kill(first, "SIGKILL");
+  let second = first;
+  for (let i = 0; i < 50 && (second === first || !Number.isInteger(second)); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    second = Number(readFileSync(join(kdir, "lb.ready"), "utf8"));
+  }
+  const klog = readFileSync(join(kdir, "lb.log"), "utf8");
+  assert(second !== first && (await answer()) === `RELAY ${second}`, "a killed relay is respawned by its keeper and answers again", `${first} → ${second}`);
+  assert((klog.match(/relay exited \d+ — respawning in 1s/g) ?? []).length === 1, "…with one loud line in the relay's log", klog);
+  spawnSync("pkill", ["-f", join(kdir, "lb")]);
+  await new Promise((r) => setTimeout(r, 300));
+  spawnSync("pkill", ["-f", stub]);
 }
 
 console.log("the operator's skills + plugins, read-only (src/sandbox-skills.ts)");

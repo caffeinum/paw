@@ -28,7 +28,7 @@ import { withManagerControl, type ManagerControl } from "./control.ts";
 import { groupProcs, parsePs, type Proc } from "./fleet.ts";
 import { KIT_AGENT, kitAgentDir, kitBinPath, preflightKitArgs, readKitPersona } from "./kit.ts";
 import { PS_ALL_ENV } from "./ps-env.ts";
-import { containerBin, reapSandbox, SANDBOX_CLAUDE_BIN, SANDBOX_LOOPBACK_ARGV } from "./sandbox.ts";
+import { containerBin, reapSandbox, SANDBOX_CLAUDE_BIN, SANDBOX_LOOPBACK_ARGV, SANDBOX_LOOPBACK_KEEPER } from "./sandbox.ts";
 import { liveSandboxContainer } from "./sandbox-exec.ts";
 import { kitLinuxBinPath, SANDBOX_KIT_BIN } from "./sandbox-kit.ts";
 import { hostedElsewhereError, hosting } from "./hosted.ts";
@@ -185,9 +185,9 @@ export function kitSessionProcs(space: string, name: string, procs: Proc[], now 
 }
 
 /** A VM process that is paw's or cotal's plumbing, never the agent's work: cotal's reclaim watcher, and on a tunneled
- *  space the broker tunnel's loopback relay (src/sandbox.ts sandboxSeatSh), which lives as long as the VM. */
+ *  space the broker tunnel's loopback relay and its keeper loop (src/sandbox.ts sandboxSeatSh), which live as long as the VM. */
 export function vmPlumbing(argv: string): boolean {
-  return COTAL_RECLAIM_WATCHER.test(argv) || argv.startsWith(SANDBOX_LOOPBACK_ARGV);
+  return COTAL_RECLAIM_WATCHER.test(argv) || argv.startsWith(SANDBOX_LOOPBACK_ARGV) || argv.startsWith(`/bin/sh -c ${SANDBOX_LOOPBACK_KEEPER} `);
 }
 
 /** `container exec <id> ps -eo pid=,ppid=,etimes=,args=` → rows (pure). */

@@ -9,16 +9,18 @@
  *      why while it can't read the network
  *   T4 the VM loopback relay: the default gateway from /proc/net/route; a connection on its port reaches the gateway's
  *   T5 the port forwarder never forwards the tunnel's port (bin/paw-sandbox-forward.mjs `exclude`), said once
- *   T6 paw sleep reads the VM loopback relay as plumbing (claude seat)
+ *   T6 paw sleep reads the VM loopback relay and its keeper loop as plumbing (claude seat)
  *
  *   node scripts/check-tunnel-seats.ts
  */
 import net from "node:net";
+import { networkInterfaces } from "node:os";
 
 const gw = await import("../bin/paw-tunnel-gateway.mjs");
 const lb = await import("../bin/paw-vm-loopback.mjs");
 const fwd = await import("../bin/paw-sandbox-forward.mjs");
 const { vmSessionProcs } = await import("../src/sleep.ts");
+const { loopbackKeeperSh } = await import("../src/sandbox.ts");
 
 let fails = 0;
 const ok = (label: string, cond: boolean, detail = "") => {
@@ -98,6 +100,11 @@ ok("T2b outside: another net, a LAN host, v6, junk", !gw.inSubnet("192.168.65.1"
   present = true;
   await sleep(200);
   ok("T3c the address appears → listens on it and relays to the tunnel's end", (await roundTrip(port)) === "ECHO ping" && g.state().bound === `127.0.0.1:${port}`, JSON.stringify(g.state()));
+  // The listener's own address (server.address(), not the discovered gateway) and reachability elsewhere: a wildcard
+  // bind would answer on this host's other addresses (then drop by subnet) instead of refusing the connection.
+  const other = Object.values(networkInterfaces()).flat().find((i) => i?.family === "IPv4" && !i.internal)?.address;
+  ok("T3c2 bound to the gateway address only, never a wildcard", g.state().bound === `127.0.0.1:${port}` && (!other || (await roundTrip(port, other)) === "ECONNREFUSED"), `${JSON.stringify(g.state())} other=${other} → ${other ? await roundTrip(port, other) : "-"}`);
+  if (!other) console.log("  (no non-loopback IPv4 address here: T3c2 checked the bound address only)");
   present = false;
   await sleep(200);
   ok("T3d the address leaves (bridge torn down) → closed", (await roundTrip(port)) === "ECONNREFUSED" && g.state().bound === null && notes.some((n) => /left this host's interfaces/.test(n)));
@@ -152,7 +159,7 @@ ok("T2b outside: another net, a LAN host, v6, junk", !gw.inSubnet("192.168.65.1"
 
 // T6
 {
-  const ps = ["  1     0  100 /sbin/init", " 10     1   99 /usr/local/bin/claude --resume x", " 11     1   99 /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14999 /tmp/paw-vm-loopback.ready"].join("\n");
+  const ps = ["  1     0  100 /sbin/init", " 10     1   99 /usr/local/bin/claude --resume x", " 11    12   99 /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14999 /tmp/paw-vm-loopback.ready", ` 12     1   99 /bin/sh -c ${loopbackKeeperSh(14999)}`].join("\n");
   const p = vmSessionProcs(ps);
   ok("T6 paw sleep: a claude seat's loopback relay is plumbing, not detached work", p.ok && p.detached.length === 0, JSON.stringify(p));
 }
