@@ -103,6 +103,31 @@ export function standInActorFor(space: string, name: string): string | undefined
   return readRemoteMesh(space) ? readStandInIdentity(space, name)?.id : standInActor(space, name);
 }
 
+/**
+ * The agent whose stand-in the mesh id `id` is, or undefined. Answered from paw's own record of the
+ * stand-in — the persisted nkey `sleep/<name>.standin.nkey` on a remote space, the stable hash of a
+ * `candidates` name on an open mesh (nothing per-name is left on disk once the agent woke) — never from
+ * the roster, where a lowered stand-in is gone. A DM "you" sends to a sleeping agent's
+ * name lands on its stand-in id and is re-delivered to the woken agent, so this is who it was for.
+ */
+export function standInNameOf(space: string, id: string, candidates: Iterable<string>): string | undefined {
+  const actor = id.slice(id.indexOf(".") + 1);
+  const dir = join(process.env.PAW_HOME?.trim() || join(homedir(), ".paw"), "spaces", space, "sleep");
+  if (readRemoteMesh(space)) {
+    if (!existsSync(dir)) return undefined;
+    const suffix = ".standin.nkey";
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(suffix)) continue;
+      const name = f.slice(0, -suffix.length);
+      if (readStandInIdentity(space, name)?.id === actor) return name;
+    }
+    return undefined;
+  }
+  if (!actor.startsWith("pawsleep_")) return undefined;
+  for (const name of candidates) if (standInActor(space, name) === actor) return name;
+  return undefined;
+}
+
 function parse(file: string): SleepRecord {
   const rec = JSON.parse(readFileSync(file, "utf8")) as SleepRecord;
   if (typeof rec.name !== "string" || typeof rec.folder !== "string" || typeof rec.cursorSeq !== "number") {

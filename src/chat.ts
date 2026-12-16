@@ -113,7 +113,8 @@ import { folderIdentitiesIn, folderNotHereLine, folderSessions, isLocalHere, loc
 import { spaceChoice } from "./space.ts";
 import { bangNoFolder, elsewhereBang, elsewhereBanner, elsewhereFiles, elsewhereLogs, elsewhereStatus, localMachine, machineOf, machineOfCard, runsElsewhere, type Elsewhere, type Machine } from "./hosted.ts";
 import { readTeleported } from "./teleport-plan.ts";
-import { cachedLedger, ledgerName } from "./peer-ledger.ts";
+import { cachedLedger } from "./peer-ledger.ts";
+import { recipientName } from "./peer-name.ts";
 import { awayOfflineNote, backLine, heldCell, heldLine, HeldForReturn, ledgerHost, targetDown, type AwayTarget } from "./chat-away.ts";
 import { KNOWN_PEER_MAX_AGE_MS } from "./dm-wait.ts";
 import { localHost, machineLabel } from "./host-stamp.ts";
@@ -1186,7 +1187,7 @@ async function chat(argv: string[]): Promise<void> {
   /** An id → agent name, from the live roster, else paw's peer ledger (a restarted agent's old id).
    *  Unknown ids stay ids — never invent a name. */
   const rosterName = (id?: string): string | undefined =>
-    id ? ((roster() ?? []).find((p) => p.card.id === id)?.card.name ?? ledgerName(cachedLedger(space), id)) : undefined;
+    id ? ((roster() ?? []).find((p) => p.card.id === id)?.card.name ?? recipientName(space, id)) : undefined;
 
   /** The NEWEST live record of `to`, else its newest record: a seat killed a moment ago reads live beside its successor. */
   const findPeer = (to: string) => {
