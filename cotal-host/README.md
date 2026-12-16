@@ -118,6 +118,33 @@ Turn it off: `fly secrets unset -a 2027-cotal OFFICE_URL OFFICE_JOIN_KEY OFFICE_
 stay until the office times them out; `PAW_HOME=/data/office-bridge node /opt/paw/bin/paw.mjs office
 disconnect --space team2027` over `fly ssh console` walks them out first).
 
+## Tailscale (tailnet path to the broker)
+
+Fly's public proxy drops the long-lived :4222 connections now and then (fly-proxy `tcp-backhaul:
+connection reset`, the broker logs `TLS handshake error: EOF`), and the whole mesh drops at once. So the
+box also joins the tailnet as `cotal-broker`, and a machine on the tailnet can dial the broker directly.
+
+- `tailscale.sh` (started in the background by `start.sh`) runs `tailscaled --tun=userspace-networking`
+  with its state on the volume (`/data/tailscale`), so the node keeps its identity across deploys and
+  restarts. It never blocks or stops the broker. Its own log: `/tmp/tailscaled.log`; its lines in
+  `fly logs` start with `tailscale:`.
+- No auth key anywhere. Log the node in once, by hand:
+  ```sh
+  fly ssh console -a 2027-cotal
+  tailscale up --hostname=cotal-broker   # open the printed URL in your browser and approve
+  tailscale status                        # cotal-broker, with its 100.x address
+  ```
+  Until then each boot logs `tailscale: not logged in - …` and the broker runs as before. Once logged in,
+  each boot runs `tailscale up --hostname=cotal-broker` by itself. Disable key expiry for the node in the
+  Tailscale admin console, or it needs this login again when the key expires.
+- How a tailnet dial reaches nats: in userspace networking tailscaled accepts TCP to its tailnet address
+  and dials `127.0.0.1:<port>` on the box. nats-server listens on `0.0.0.0:4222` (`--host 0.0.0.0`), so
+  :4222 is reachable. The same holds for every other port listening on the box, so restrict the node in
+  the tailnet ACL to `tcp:4222` (monitoring on :8222 has no auth).
+- TLS: the cert names only `2027-cotal.fly.dev`, and cotal has no TLS server-name option. A client keeps
+  `--server tls://2027-cotal.fly.dev:4222` and resolves that name to the node's tailnet address instead,
+  e.g. a hosts entry `<cotal-broker 100.x address> 2027-cotal.fly.dev` (`tailscale ip -4 cotal-broker`).
+
 ## Known
 
 - nats-server also opens an unencrypted websocket listener on a random port. Fly routes only

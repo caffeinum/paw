@@ -11,6 +11,9 @@ lego run --path "$ACME" --accept-tos --tls --domains "$PUBLIC_HOST"
 
 # cotal's local daemons dial the broker by the cert's name; keep that dial on the box.
 grep -q " $PUBLIC_HOST\$" /etc/hosts || echo "127.0.0.1 $PUBLIC_HOST" >> /etc/hosts
+# Tailscale (README "Tailscale"): a tailnet path to :4222 past Fly's proxy. Background only; it never
+# blocks or stops the broker, and logs one line saying how to log in when it isn't yet.
+/usr/local/bin/tailscale.sh &
 # Process records from the previous boot point at pids of a dead container.
 rm -f /data/cotal/.cotal/*.pid /data/cotal/.cotal/*.pid.identity
 # cotal >= 0.100: the root's maintenance lock names the previous container's pid, which a fresh boot
