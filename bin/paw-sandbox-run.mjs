@@ -21,7 +21,8 @@
  * 6. Watches the guest: a VM that stops answering `container exec` (memory exhaustion) is killed and this
  *    launcher exits 75: the seat ends, loud, and the wake gate revives it (see the watchdog below).
  * 5. Forwards every TCP port listening in the VM to the same port on the host's loopback (./paw-sandbox-forward.mjs;
- *    `--forward off` = persona `sandboxForward: false`), listing them in `forwards.json` beside `--log`.
+ *    `--forward off` = persona `sandboxForward: false`), listing them in `forwards.json` beside `--log`; never the
+ *    `--no-forward <port>` (a tunneled space's broker port, which the VM's loopback relay listens on).
  * Plain node ESM, no dependencies: it starts in the manager's node without tsx.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -47,6 +48,9 @@ for (; i < argv.length; i++) {
 }
 const run = argv.slice(i);
 const { container, "token-file": tokenFile, name, space, agent, log, forward = "on" } = opt;
+// A tunneled space's port (src/sandbox.ts sandboxSeatSh): the VM listens on it for its own seat; never forwarded.
+const noForward = opt["no-forward"] === undefined ? [] : [Number(opt["no-forward"])];
+if (noForward.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) die(`--no-forward is a TCP port, not "${opt["no-forward"]}"`);
 const kitProvider = opt["kit-provider"];
 const kitMirror = opt["kit-auth-mirror"];
 const kitHostBin = opt["kit-host-bin"];
@@ -177,7 +181,7 @@ token = undefined;
 
 const forwarder =
   forward === "on"
-    ? startForwarder({ transport: containerTransport(container, name), note, stateFile: join(dirname(log), "forwards.json"), container: name })
+    ? startForwarder({ transport: containerTransport(container, name), note, stateFile: join(dirname(log), "forwards.json"), container: name, exclude: noForward })
     : undefined;
 
 // The guest watchdog (docs/notes/sandbox.md#a-wedged-vm). A guest out of memory with no swap can thrash

@@ -1030,9 +1030,12 @@ console.log("safety guard");
 // cache before `container run` — the manager runs the launcher, so the fix reaches a seat only after a restart.
 // The broker tunnel (docs/notes/remote-mesh.md#wireguard-tunnel): src/remote-mesh.ts parses the record's `tunnel` through
 // src/broker-tunnel-spec.ts; switching a space onto a tunnel is a `paw restart --full` anyway (its server changes).
+// Sandboxed + kit seats on a tunnel (docs/notes/remote-mesh.md#sandboxed-and-kit-seats): the manager builds the seat's
+// launch (src/sandbox*.ts, src/kit.ts) and runs the launcher, which never forwards the tunnel's port and copies
+// bin/paw-vm-loopback.mjs into the VM — a seat gets them only from a manager restarted onto the release.
 const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
   bead: "beads-mz792",
-  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts", "src/cotal-plugin.ts", "src/plugin-launch.ts", "bin/paw-sandbox-run.mjs", "src/broker-tunnel-spec.ts"],
+  files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts", "src/cotal-plugin.ts", "src/plugin-launch.ts", "bin/paw-sandbox-run.mjs", "src/broker-tunnel-spec.ts", "bin/paw-sandbox-forward.mjs", "src/sandbox-kit.ts", "bin/paw-vm-loopback.mjs"],
   decls: ["src/remote-mesh.ts#parseRecord", "src/broker-tunnel-spec.ts#checkTunnelServer", "src/broker-tunnel-spec.ts#TUNNEL_HOST", "src/broker-tunnel-spec.ts#parseTunnel", "src/broker-tunnel-spec.ts#checkTunnelTarget", "src/broker-tunnel-spec.ts#checkWgConfigPath"],
 };
 console.log("restart-free (A1)");

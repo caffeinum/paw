@@ -176,16 +176,20 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - record `tlsServername` (`paw mesh add … --server tls://<ip>:4222 --tls-servername <cert-host> --force`, then
   `paw restart --full`): dial a broker by an address its cert lacks (tailnet IP) and verify the cert's hostname. cotal
   has no servername option, so the broker guard sets `tls.servername` on every connection to that server
-  (`PAW_TLS_SERVERNAME`, built from the records in broker-guard-nats, carried into seats by brokerGuardEnv); kit refused.
-  `check:tls-servername`. → [remote-mesh.md#tls-server-name](docs/notes/remote-mesh.md#tls-server-name)
+  (`PAW_TLS_SERVERNAME`, built from the records in broker-guard-nats, carried into seats by brokerGuardEnv);
+  kit gets it as `--tls-servername` (an old kit refused). `check:tls-servername`. → [remote-mesh.md#tls-server-name](docs/notes/remote-mesh.md#tls-server-name)
 - record `tunnel` (`paw mesh add … --server tls://127.0.0.1:<port> --tls-servername <cert-host> --wg-config <conf> --wg-target
   <app>.internal:4222 --force`, then `paw restart --full`) — src/broker-tunnel{,-spec}.ts: the broker over a userspace
   WireGuard client (wireproxy) under paw's ONE supervisor loop (src/supervisor.ts, shared with the hub), started by
   ensure()/restartManager and the keeper tick, 3 dead ticks → client restarted, stopped by `paw down`; the conf (private
   key) 0600 checked, passed by path, never read or printed; wireproxy output → sed redactor → tunnel.log (0600), read via
-  `paw mesh log <space>`; a second wireproxy on the same WireGuard config is refused (one peer, one client); sandboxed and
-  kit seats refused on a tunneled space (VM loopback / #187), `mesh add --wg-*` lists them. doctor `broker.tunnel`. `check:broker-tunnel`,
-  `scripts/e2e-broker-tunnel.ts`. → [remote-mesh.md#wireguard-tunnel](docs/notes/remote-mesh.md#wireguard-tunnel)
+  `paw mesh log <space>`; a second wireproxy on the same WireGuard config is refused (one peer, one client). doctor
+  `broker.tunnel`. `check:broker-tunnel`, `scripts/e2e-broker-tunnel.ts`. → [remote-mesh.md#wireguard-tunnel](docs/notes/remote-mesh.md#wireguard-tunnel)
+  Sandboxed + kit seats ride it: a supervised gateway relay (bin/paw-tunnel-gateway.mjs, `<vmnet gateway>:<P>` →
+  127.0.0.1:<P>, VM subnet only, binds/rebinds with the bridge) + a loopback relay in the VM started by the seat shell
+  (bin/paw-vm-loopback.mjs; no relay → no seat), the forwarder never takes <P>; kit gets `--tls-servername` (cotal-go
+  `TLSServerName`; an old kit is refused naming the rebuild, `mesh add --tls-servername` lists them). doctor
+  `broker.tunnel.gateway`. `check:tunnel-seats`, `scripts/e2e-tunnel-seats.ts`. → [remote-mesh.md#sandboxed-and-kit-seats](docs/notes/remote-mesh.md#sandboxed-and-kit-seats)
 
 - `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
   holder other than the broker's `doctor:` pass = the squat only on a self-renewing `flyApp` broker, else a fact, no `lease.0` = daemon down) and `broker.creds` (the box's

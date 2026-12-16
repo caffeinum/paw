@@ -19,16 +19,16 @@
  * tracks it as a managed seat. It publishes no AG-UI event plane, so paw spawns it with `events: false`.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadAgentFile, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 import { beadsDir } from "./beads-dir.ts";
-import { tlsServernameFor, TLS_NAMES_ENV } from "./broker-guard.ts";
+import { tlsServernameFor } from "./broker-guard.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, SANDBOX_KIT_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
 import { briefWhere } from "./names.ts";
 import { voiceLineFor } from "./personality.ts";
-import { SANDBOX_KIT_BIN, sandboxKitLaunch, sandboxKitProvider } from "./sandbox-kit.ts";
+import { kitLinuxBinPath, kitLinuxBuildCommand, SANDBOX_KIT_BIN, sandboxKitLaunch, sandboxKitProvider } from "./sandbox-kit.ts";
 import { personaTranscriptRoots, readKitArgs, readKitStorage, readResumeId, readSandbox, transcriptExists, type KitStorage } from "./session.ts";
 
 export const KIT_AGENT = "kit";
@@ -128,6 +128,7 @@ const PAW_OWNED_KIT_FLAGS: Record<string, string> = {
   name: "the agent's name",
   space: "the agent's space",
   server: "the space's mesh server",
+  "tls-servername": "the space record's `tlsServername` (PAW_TLS_SERVERNAME)",
   channels: "the persona's channel subscriptions",
   actor: "the manager-assigned identity",
   "lifecycle-uid": "the manager-assigned identity",
@@ -182,6 +183,42 @@ export function preflightKitArgs(bin: string, args: string[], where: string): vo
   throw new Error(`paw: ${where}: \`${bin} run\` does not accept the kit args ${JSON.stringify(args)} — ${why}`);
 }
 
+/** The kit flag paw passes for a pinned broker (#187, a tunnel); kits built before it lack it. */
+export const KIT_TLS_FLAG = "tls-servername";
+const tlsFlagSeen = new Map<string, boolean>();
+
+/** Does this HOST kit accept `--tls-servername`? Its own `run -h` lists every flag (cached per binary + mtime). */
+export function hostKitHasTlsFlag(bin: string): boolean {
+  const key = `${bin}@${statSync(bin).mtimeMs}`;
+  const seen = tlsFlagSeen.get(key);
+  if (seen !== undefined) return seen;
+  const r = spawnSync(bin, ["run", "-h"], { encoding: "utf8", timeout: 15_000 });
+  if (r.status !== 0) throw new Error(`paw: \`${bin} run -h\` exited ${r.status ?? r.signal} — can't tell which flags this kit has: ${(r.stderr || r.error?.message || "").trim().split("\n")[0]}`);
+  const has = new RegExp(`^\\s*-${KIT_TLS_FLAG}\\b`, "m").test(`${r.stdout}${r.stderr}`);
+  tlsFlagSeen.set(key, has);
+  return has;
+}
+
+/** Does the LINUX kit (it can't run on this Mac) know `--tls-servername`? Go keeps every flag's name as a string in a
+ *  static binary, and a kit without the flag has no such string. */
+export function linuxKitHasTlsFlag(bin: string): boolean {
+  return readFileSync(bin).includes(KIT_TLS_FLAG);
+}
+
+/** Why this kit binary can't dial a broker pinned to a TLS server name, or undefined when it can. */
+export function kitTlsFlagMissing(bin: string, linux: boolean, rebuild: string): string | undefined {
+  if (linux ? linuxKitHasTlsFlag(bin) : hostKitHasTlsFlag(bin)) return undefined;
+  return `${bin} has no --${KIT_TLS_FLAG} (kit predates it) — its space's broker is verified by a TLS server name (a pinned address or the WireGuard tunnel), which kit would check against the dialed address and be refused; rebuild it: \`${rebuild}\``;
+}
+
+/** The binary a kit agent would run (the linux kit when sandboxed, else `hostBin`) lacks `--tls-servername` → why;
+ *  undefined when it has it, or when the linux kit isn't built yet (its own launch check names that). */
+export function kitTlsFlagProblem(sandboxed: boolean, hostBin: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (!sandboxed) return kitTlsFlagMissing(hostBin, false, `cd ${env.KIT_SRC?.trim() || "<your kit checkout>"} && go build -o ${hostBin} ./cmd/kit`);
+  const linux = kitLinuxBinPath(env);
+  return existsSync(linux) ? kitTlsFlagMissing(linux, true, kitLinuxBuildCommand(env)) : undefined;
+}
+
 export type KitPersona = { provider?: string; model?: string; variant?: string; kitArgs: string[]; body: string; pin?: string; storage: KitStorage; voice?: string };
 
 /** What the persona says about this kit agent. Throws on what kit cannot run. */
@@ -206,15 +243,15 @@ export function kitLaunch(opts: LaunchOpts, persona: KitPersona, deps: { bin: st
   if (!opts.id || !opts.lifecycleUid) refuse("no manager-assigned identity (COTAL_ID / lifecycle uid) — kit runs as a managed seat");
   if (!opts.servers) refuse("no mesh server");
   const tlsName = tlsServernameFor(opts.servers!, deps.env ?? process.env);
-  if (tlsName && /^(?:[a-z][a-z0-9+.-]*:\/\/)?127\.0\.0\.1(?::|$)/i.test(opts.servers!.split(",")[0]!.trim()))
-    refuse(`its space reaches the broker through a WireGuard tunnel (${opts.servers} verified as "${tlsName}"), and kit's own NATS client has no TLS server name option — the certificate never names 127.0.0.1, so kit would be refused; run this agent as claude, or take the space off the tunnel (docs/notes/remote-mesh.md#wireguard-tunnel)`);
-  if (tlsName) refuse(`its broker ${opts.servers} is verified as "${tlsName}" (${TLS_NAMES_ENV}), and kit's own NATS client has no TLS server name option — it would check the certificate against the dialed address and be refused; dial that space by the certificate's hostname (\`paw mesh add --force\` without --tls-servername) or run this agent as claude`);
   if (opts.prompt) refuse("kit takes no initial prompt — DM it once it is up");
   if (opts.resume || opts.continueSession || opts.reopenSession) refuse("the session is paw's `resume:` pin; cotal session handles are not supported");
   if (opts.mcpServers && Object.keys(opts.mcpServers).length) refuse("kit has no MCP client — shared MCP servers can't reach it (shareTools: none)");
   if (!persona.pin) refuse("its persona has no `resume:` pin — kit needs a durable session id");
 
   const args = ["run", "--cwd", ".", "--name", opts.name, "--space", opts.space, "--server", opts.servers!];
+  // A broker dialed at an address its certificate doesn't name (a tunnel's 127.0.0.1 end, a pinned IP, #187): kit's
+  // own NATS client verifies the record's `tlsServername` instead. The binary must know the flag (buildLaunch checks).
+  if (tlsName) args.push("--tls-servername", tlsName);
   if (persona.provider) args.push("--provider", persona.provider);
   const model = opts.model?.trim() || persona.model;
   if (model) args.push("--model", model);
@@ -254,6 +291,8 @@ export const kitConnector: Connector = {
     // `sandbox: container`: the same launch, run by a linux kit INSIDE the agent's VM (src/sandbox-kit.ts).
     const sandboxed = readSandbox(opts.configPath) !== undefined;
     const provider = sandboxed ? sandboxKitProvider({ provider: persona.provider, model: opts.model?.trim() || persona.model, kitArgs: persona.kitArgs }, opts.name) : undefined;
+    const tlsMissing = opts.servers && tlsServernameFor(opts.servers) ? kitTlsFlagProblem(sandboxed, bin) : undefined;
+    if (tlsMissing) throw new Error(`paw: kit agent "${opts.name}": ${tlsMissing}`);
     const dir = kitAgentDir(opts.space, opts.name);
     mkdirSync(dir, { recursive: true });
     const brief = join(dir, "system.md");

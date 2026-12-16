@@ -21,8 +21,8 @@ for (const k of ["PAW_SPACE", "PAW_COTAL_HUB", "PAW_CONTAINER", "PAW_CLAUDE_TOKE
 writeFileSync(join(home, ".claude.json"), "{}");
 
 let failures = 0;
-const assert = (cond: unknown, msg: string) => {
-  console.log(`  ${cond ? "ok  " : "FAIL"}  ${msg}`);
+const assert = (cond: unknown, msg: string, detail = "") => {
+  console.log(`  ${cond ? "ok  " : "FAIL"}  ${msg}${!cond && detail ? ` — ${detail}` : ""}`);
   if (!cond) failures++;
 };
 const throwsLike = (fn: () => unknown, re: RegExp): boolean => {
@@ -255,6 +255,35 @@ const homeDir = sbx.sandboxHomeDir("neon");
   writeFileSync(stray, "x");
   assert(throwsLike(build, /must hold only kit/), "a linux kit dir holding anything else is refused (it is mounted whole)");
   rmSync(stray);
+}
+
+console.log("a tunneled space: kit dials the tunnel's end through the VM's loopback relay, verified by name");
+{
+  const TS = "sbktun";
+  const tserver = "tls://127.0.0.1:14998";
+  writeRemoteMesh({ space: TS, server: tserver, root, tlsServername: "broker.test", tunnel: { wgConfig: join(home, "wg.conf"), target: "app.internal:4222" }, ts: new Date().toISOString() });
+  mkdirSync(join(home, ".paw", "spaces", TS, "personas"), { recursive: true });
+  const tp = join(home, ".paw", "spaces", TS, "personas", "tkit.md");
+  writeFileSync(tp, `---\nname: tkit\npawCwd: ${folder}\nresume: ${PIN}\nsandbox: container\nagent: kit\nkitArgs: ["-P","fake:codex"]\n---\n`);
+  process.env.PAW_TLS_SERVERNAME = `${tserver}=broker.test`;
+  const tb = () => kitConnector.buildLaunch({ space: TS, name: "tkit", configPath: tp, workspaceRoot: root, servers: tserver, creds, id: "a", lifecycleUid: "l" } as never);
+  writeFileSync(linuxKit, "#!/bin/sh\n# an old kit: -server -creds\n", { mode: 0o755 });
+  assert(throwsLike(tb, /linux-arm64\/kit has no --tls-servername .*GOOS=linux GOARCH=arm64 go build/), "a linux kit that predates --tls-servername is refused, naming the cross-build");
+  writeFileSync(linuxKit, "#!/bin/sh\n# flags: -server -tls-servername\n", { mode: 0o755 });
+  const t = tb();
+  const tpre = t.args.slice(0, t.args.indexOf("--"));
+  const tr = t.args.slice(t.args.indexOf("--") + 1);
+  const img = tr.indexOf(sbx.readSandboxImage(tp));
+  assert(tr[img + 1] === "/bin/sh" && tr[img + 2] === "-c" && tr[img + 3]!.startsWith("( /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14998 ") && tr[img + 4] === sk.SANDBOX_KIT_BIN && tr[img + 5] === "run", "the VM starts the loopback relay, then execs /paw/kit/kit run … (no control dir for kit)", tr.slice(img, img + 6).join(" | "));
+  const ka = tr.slice(img + 5);
+  assert(ka[ka.indexOf("--server") + 1] === tserver && ka[ka.indexOf("--tls-servername") + 1] === "broker.test", "kit dials tls://127.0.0.1:<port> and verifies broker.test");
+  assert(tpre[tpre.indexOf("--no-forward") + 1] === "14998", "the launcher never forwards the tunnel's port");
+  assert(existsSync(join(sandboxStateDir(tp), "seat", "paw-vm-loopback.mjs")), "the relay script is in its seat dir");
+  delete process.env.PAW_TLS_SERVERNAME;
+  putLinuxKit();
+  const ps = ["  1     0  100 /sbin/init", " 20     1   99 /paw/kit/kit run --cwd . --name tkit", " 19     1   99 /usr/local/bin/node /paw/seat/paw-vm-loopback.mjs 14998 /tmp/paw-vm-loopback.ready"].join("\n");
+  const procs = vmKitSessionProcs(ps);
+  assert(procs.ok && procs.detached.length === 0 && procs.shells.length === 0, "paw sleep: the loopback relay is plumbing, never the agent's detached work", JSON.stringify(procs));
 }
 
 console.log("the launcher: mirror, host refresh, renewal");

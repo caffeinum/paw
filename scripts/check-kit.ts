@@ -12,7 +12,7 @@
  *  - paw log reads kit transcripts: writesClaudeTranscript("kit"), and a kit turn of cotal envelopes
  *    renders as wake + the message itself.
  */
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,7 +22,7 @@ process.env.PAW_BEADS_DIR = join(home, "beads");
 process.env.HOME = join(home, "h"); // claude's store (~/.claude/projects) — the session-storage section plants transcripts here
 process.env.KIT_HOME = join(home, "k"); // kit's own store (<KIT_HOME>/sessions)
 
-const { kitLaunch, readKitPersona, kitBrief, kitConnector, kitBinPath, KIT_AGENT } = await import("../src/kit.ts");
+const { kitLaunch, readKitPersona, kitBrief, kitConnector, kitBinPath, KIT_AGENT, kitTlsFlagProblem, checkKitArgs: kitArgsCheck } = await import("../src/kit.ts");
 const { isClaudeHarness, writesClaudeTranscript, transcriptRoots, personaTranscriptRoots, readKitStorage, transcriptPath, transcriptPaths, claudeProjectsRoot, kitSessionsRoot } = await import("../src/session.ts");
 const { agentTranscriptFile, chooseTranscriptId } = await import("../src/log.ts");
 const { liveTurn } = await import("../src/status.ts");
@@ -86,11 +86,33 @@ ok("no MCP config, no claude flags", !a.some((x) => /mcp|--plugin-dir|--permissi
 const e = first.env!;
 ok("env: OS allow-list only (no manager secrets)", e.PATH === "/bin" && e.HOME === "/h" && e.KIT_HOME === "/k" && !("AWS_SECRET_ACCESS_KEY" in e));
 ok("env: COTAL_NAME/SPACE stamps + BEADS", e.COTAL_NAME === "evals-reviewer" && e.COTAL_SPACE === "kit-test-1" && e.BEADS_ACTOR === "evals-reviewer" && e.BEADS_DIR === join(home, "beads"));
-ok(
-  "a broker pinned to a TLS server name refuses kit (its Go client can't verify a name other than the dialed host)",
-  throws(() => kitLaunch({ ...opts, servers: "tls://10.1.2.3:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }), /verified as "broker\.example".*no TLS server name option/),
-);
-ok("a pin for another broker leaves kit alone", kitLaunch({ ...opts, servers: "tls://10.9.9.9:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }).command === "/b/kit");
+{
+  const pinned = kitLaunch({ ...opts, servers: "tls://10.1.2.3:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }).args;
+  ok("a broker pinned to a TLS server name: kit verifies that name (--tls-servername)", flag(pinned, "--tls-servername") === "broker.example" && flag(pinned, "--server") === "tls://10.1.2.3:4222");
+  const tunneled = kitLaunch({ ...opts, servers: "tls://127.0.0.1:14222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://127.0.0.1:14222=broker.example" } }).args;
+  ok("a tunneled space (tls://127.0.0.1:<port>): the same flag, the tunnel's end as --server", flag(tunneled, "--tls-servername") === "broker.example" && flag(tunneled, "--server") === "tls://127.0.0.1:14222");
+  ok("a pin for another broker passes no server name", !kitLaunch({ ...opts, servers: "tls://10.9.9.9:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }).args.includes("--tls-servername"));
+  ok("--tls-servername is paw's to set (kitArgs refuse it)", throws(() => kitArgsCheck(["--tls-servername", "x"], "kitArgs"), /paw's to set/));
+  // The flag probes: a host kit's `run -h` lists it; a linux kit (can't run here) carries the flag's name as a string.
+  const kdir = mkdtempSync(join(tmpdir(), "kit-tlsflag-"));
+  const fake = (name: string, help: string) => {
+    const f = join(kdir, name);
+    writeFileSync(f, `#!/bin/sh\ncat <<'X'\n${help}\nX\n`, { mode: 0o755 });
+    return f;
+  };
+  const newKit = fake("new", "flags:\n  -server string\n  -tls-servername string\n    \tverify …");
+  const oldKit = fake("old", "flags:\n  -server string\n  -creds string");
+  ok("host kit with the flag: no problem", kitTlsFlagProblem(false, newKit) === undefined);
+  ok("host kit without it: refused naming the rebuild", /has no --tls-servername .* rebuild it: `cd .* go build -o .*old \.\/cmd\/kit`/.test(kitTlsFlagProblem(false, oldKit) ?? ""), kitTlsFlagProblem(false, oldKit));
+  const linuxDir = join(kdir, "linux");
+  mkdirSync(linuxDir);
+  writeFileSync(join(linuxDir, "kit"), Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from("...server\x00creds\x00")]));
+  ok("linux kit without the flag's name: refused naming the cross-build", /has no --tls-servername .*GOOS=linux GOARCH=arm64 go build/.test(kitTlsFlagProblem(true, oldKit, { KIT_LINUX_BIN: join(linuxDir, "kit") }) ?? ""));
+  writeFileSync(join(linuxDir, "kit"), Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from("...server\x00tls-servername\x00")]));
+  ok("linux kit with it: no problem", kitTlsFlagProblem(true, oldKit, { KIT_LINUX_BIN: join(linuxDir, "kit") }) === undefined);
+  ok("linux kit not built yet: left to its own launch check", kitTlsFlagProblem(true, oldKit, { KIT_LINUX_BIN: join(kdir, "nope") }) === undefined);
+  rmSync(kdir, { recursive: true, force: true });
+}
 ok("env: operator envAllow forwarded", kitLaunch({ ...opts, envAllow: ["AWS_SECRET_ACCESS_KEY"] }, p, deps(false)).env!.AWS_SECRET_ACCESS_KEY === "nope");
 ok("explicit --model / variant beat the persona", (() => {
   const x = kitLaunch({ ...opts, model: "gpt-x", variant: "low" }, p, deps(false)).args;

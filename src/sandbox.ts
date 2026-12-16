@@ -32,6 +32,7 @@ import type { LaunchSpec } from "@cotal-ai/core";
 import { isClaudeHarness, readAgentType, readCwd, readHeadless, readSandbox, sandboxClaudeDir, sandboxStateDir } from "./session.ts";
 import { isRemoteSpace } from "./server.ts";
 import { readRemoteMesh } from "./remote-mesh.ts";
+import { checkTunnelServer } from "./broker-tunnel-spec.ts";
 import { outsideGuiSession } from "./gui-session.ts";
 import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
@@ -50,9 +51,42 @@ export const SANDBOX_SEAT_MOUNT = "/paw/seat";
  *  so the VM command makes {@link SANDBOX_CONTROL_DIR} before it execs claude. */
 export const SANDBOX_CONTROL_DIR = "/tmp/cotal-control";
 export const SANDBOX_CONTROL_SOCKET = `${SANDBOX_CONTROL_DIR}/ctl.sock`;
-/** The VM's command: make the private control dir, then exec claude (`$0` + args), so the seat's process is
- *  still the image's claude, a child of the VM's init. */
-export const SANDBOX_SEAT_SH = `mkdir -m 700 ${SANDBOX_CONTROL_DIR} && exec "$0" "$@"`;
+/** The broker tunnel's VM half (bin/paw-vm-loopback.mjs), copied into the seat dir on a tunneled space, run by the
+ *  image's node (absolute: a node the agent installs into its home never replaces it). */
+export const SANDBOX_LOOPBACK = `${SANDBOX_SEAT_MOUNT}/paw-vm-loopback.mjs`;
+export const SANDBOX_LOOPBACK_ARGV = `/usr/local/bin/node ${SANDBOX_LOOPBACK} `;
+const LOOPBACK_READY = "/tmp/paw-vm-loopback.ready";
+const LOOPBACK_LOG = "/tmp/paw-vm-loopback.log";
+const LOOPBACK_SRC = fileURLToPath(new URL("../bin/paw-vm-loopback.mjs", import.meta.url));
+/**
+ * The VM's command, run by /bin/sh. `controlDir`: a claude seat's private control dir first. `tunnelPort` (a tunneled space): start the
+ * VM's loopback relay DETACHED (a child of the VM's init, never of the seat — sleep's process walk names it as
+ * plumbing), wait ≤10s for it to listen on the VM's 127.0.0.1:<port>, and refuse to start the seat without it (a seat
+ * that could never reach its broker). Then exec the seat (`$0` + args), so the seat's process is still the
+ * image's claude (or the mounted kit), a child of the VM's init.
+ */
+export function sandboxSeatSh(o: { controlDir: boolean; tunnelPort?: number }): string {
+  const steps = o.controlDir ? [`mkdir -m 700 ${SANDBOX_CONTROL_DIR}`] : [];
+  if (o.tunnelPort !== undefined) {
+    if (!Number.isInteger(o.tunnelPort) || o.tunnelPort < 1 || o.tunnelPort > 65535) throw new Error(`paw: tunnel port ${o.tunnelPort} is not a TCP port`);
+    steps.push(
+      `( ${SANDBOX_LOOPBACK_ARGV}${o.tunnelPort} ${LOOPBACK_READY} </dev/null >>${LOOPBACK_LOG} 2>&1 & )`,
+      `i=0; while [ ! -e ${LOOPBACK_READY} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${LOOPBACK_READY} ] || { echo "paw: the VM's broker tunnel relay (127.0.0.1:${o.tunnelPort}) did not start — the seat could never reach its broker:" >&2; cat ${LOOPBACK_LOG} >&2; exit 1; }`,
+    );
+  }
+  return [...steps, 'exec "$0" "$@"'].join(" && ");
+}
+/** The port a sandboxed seat on `space` dials through the broker tunnel (the record's `tls://127.0.0.1:<port>`), or
+ *  undefined when the space has no tunnel. */
+export function sandboxTunnelPort(space: string): number | undefined {
+  const rec = readRemoteMesh(space);
+  if (!rec?.tunnel) return undefined;
+  return checkTunnelServer(rec.server, rec.tlsServername, `space ${space}'s record`);
+}
+/** On a tunneled space: the relay script into the launch's seat dir (mounted read-only at /paw/seat). */
+export function copySandboxLoopback(seatDir: string): void {
+  copyFileSync(LOOPBACK_SRC, join(seatDir, basename(SANDBOX_LOOPBACK)));
+}
 export const DEFAULT_SANDBOX_MEMORY = "2G";
 /** The VM's HOME: the agent's persistent home dir on the host ({@link sandboxHomeDir}) is mounted here, rw.
  *  claude runs as the VM's root, whose home is /root — tools that assume `~` find it where they expect. */
@@ -250,20 +284,14 @@ function scalarKey(configPath: string | undefined, key: string): string | undefi
   return line?.slice(key.length + 1).trim().replace(/^["']|["']$/g, "") || undefined;
 }
 
-/** v1: remote spaces only, and not tunneled ones — a local broker or a tunnel's local end listens on the host's
- *  127.0.0.1, which a VM cannot reach. */
+/** v1: remote spaces only — a local broker listens on the host's 127.0.0.1, which a VM cannot reach. A TUNNELED
+ *  remote space is fine: the seat reaches the tunnel's host end through the gateway relay (bin/paw-tunnel-gateway.mjs)
+ *  and the VM's loopback relay ({@link sandboxSeatSh}). */
 export function assertSandboxSpace(space: string, name: string): void {
   if (!isRemoteSpace(space))
     throw new Error(
       `paw: "${name}" can't be sandboxed on "${space}": it is a LOCAL space, and its broker listens on 127.0.0.1, which the VM can't reach. ` +
         "v1 runs sandboxed agents on remote spaces only (`paw mesh add`); see docs/notes/sandbox.md for the local plan",
-    );
-  const tunnel = readRemoteMesh(space)?.tunnel;
-  if (tunnel)
-    throw new Error(
-      `paw: "${name}" can't be sandboxed on "${space}": that space reaches its broker through a WireGuard tunnel whose local end is 127.0.0.1 on this host (→ ${tunnel.target}), ` +
-        "and the VM's 127.0.0.1 is its own loopback — nothing forwards the host's loopback into the VM. Run this agent unsandboxed (drop `sandbox:`), " +
-        "or take the space off the tunnel (docs/notes/remote-mesh.md#wireguard-tunnel)",
     );
 }
 
@@ -565,6 +593,8 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
   };
   copyIn("COTAL_AGENT_FILE", "agent.md");
   writeFileSync(join(seatDir, basename(SANDBOX_BASH_ENV)), sandboxBashEnv(), { mode: 0o644 });
+  const tunnelPort = sandboxTunnelPort(o.space);
+  if (tunnelPort !== undefined) copySandboxLoopback(seatDir);
   // The VM's fixed env (paths only) as a host file the run CLI reads — not under /paw/seat, the VM has no use for it.
   const vmEnvFile = join(sandboxStateDir(configPath), "vm.env");
   writeFileSync(vmEnvFile, Object.entries(SANDBOX_VM_ENV).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
@@ -632,14 +662,14 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
     // The IMAGE's claude, never spec.command: the manager resolves that to the HOST binary's absolute
     // path (~/.local/bin/claude), which the VM doesn't have. Absolute, so a `claude` the agent installs
     // into its home's ~/.local/bin (first on the VM's PATH) never replaces the seat's own.
-    "/bin/sh", "-c", SANDBOX_SEAT_SH,
+    "/bin/sh", "-c", sandboxSeatSh({ controlDir: true, tunnelPort }),
     SANDBOX_CLAUDE_BIN,
     ...args,
   ];
   return {
     ...spec,
     command: process.execPath,
-    args: [SANDBOX_RUNNER, "--container", bin, "--token-file", tokenFile, "--plugin-cache", pluginCacheDir(claudeDir, plugin.version), "--name", name, "--space", o.space, "--agent", o.name, "--log", join(sandboxStateDir(configPath), "launcher.log"), "--forward", readSandboxForward(configPath) ? "on" : "off", "--mirror-src", creds, "--mirror-dst", join(credsMirror, basename(creds)), "--", ...run],
+    args: [SANDBOX_RUNNER, "--container", bin, "--token-file", tokenFile, "--plugin-cache", pluginCacheDir(claudeDir, plugin.version), "--name", name, "--space", o.space, "--agent", o.name, "--log", join(sandboxStateDir(configPath), "launcher.log"), "--forward", readSandboxForward(configPath) ? "on" : "off", ...(tunnelPort !== undefined ? ["--no-forward", String(tunnelPort)] : []), "--mirror-src", creds, "--mirror-dst", join(credsMirror, basename(creds)), "--", ...run],
     env: seatEnv,
   };
 }
