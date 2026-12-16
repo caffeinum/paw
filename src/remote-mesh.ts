@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { checkTlsServername } from "./broker-guard.ts";
+import { checkTunnelServer, parseTunnel, type BrokerTunnel } from "./broker-tunnel-spec.ts";
 
 export interface RemoteMesh {
   space: string;
@@ -38,6 +39,10 @@ export interface RemoteMesh {
    *  Every connection to `server` — paw's, cotal's, every seat's — is verified as this name (src/broker-guard.ts).
    *  Absent ⇒ the dialed host is the name. */
   tlsServername?: string;
+  /** Reach the broker through a userspace WireGuard client paw supervises (src/broker-tunnel.ts): `server` is then the
+   *  tunnel's local end `tls://127.0.0.1:<port>` and `tlsServername` the broker certificate's hostname. Absent ⇒ the
+   *  server is dialed directly. → docs/notes/remote-mesh.md#wireguard-tunnel */
+  tunnel?: BrokerTunnel;
   /** ISO time the record was written. */
   ts: string;
 }
@@ -118,6 +123,8 @@ function parseRecord(space: string, path: string, raw: string): RemoteMesh {
     if (typeof r.tlsServername !== "string") throw new Error(`paw: remote mesh record ${path} has a non-string tlsServername`);
     checkTlsServername(r.tlsServername, path);
   }
+  const tunnel = r.tunnel !== undefined ? parseTunnel(r.tunnel, path) : undefined;
+  if (tunnel) checkTunnelServer(r.server, r.tlsServername, path);
   return {
     space: r.space,
     server: r.server,
@@ -125,6 +132,7 @@ function parseRecord(space: string, path: string, raw: string): RemoteMesh {
     ...(r.human !== undefined ? { human: r.human } : {}),
     ...(r.flyApp !== undefined ? { flyApp: r.flyApp } : {}),
     ...(r.tlsServername !== undefined ? { tlsServername: r.tlsServername } : {}),
+    ...(tunnel ? { tunnel } : {}),
     ts: r.ts,
   };
 }

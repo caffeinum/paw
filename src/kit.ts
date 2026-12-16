@@ -206,6 +206,8 @@ export function kitLaunch(opts: LaunchOpts, persona: KitPersona, deps: { bin: st
   if (!opts.id || !opts.lifecycleUid) refuse("no manager-assigned identity (COTAL_ID / lifecycle uid) — kit runs as a managed seat");
   if (!opts.servers) refuse("no mesh server");
   const tlsName = tlsServernameFor(opts.servers!, deps.env ?? process.env);
+  if (tlsName && /^(?:[a-z][a-z0-9+.-]*:\/\/)?127\.0\.0\.1(?::|$)/i.test(opts.servers!.split(",")[0]!.trim()))
+    refuse(`its space reaches the broker through a WireGuard tunnel (${opts.servers} verified as "${tlsName}"), and kit's own NATS client has no TLS server name option — the certificate never names 127.0.0.1, so kit would be refused; run this agent as claude, or take the space off the tunnel (docs/notes/remote-mesh.md#wireguard-tunnel)`);
   if (tlsName) refuse(`its broker ${opts.servers} is verified as "${tlsName}" (${TLS_NAMES_ENV}), and kit's own NATS client has no TLS server name option — it would check the certificate against the dialed address and be refused; dial that space by the certificate's hostname (\`paw mesh add --force\` without --tls-servername) or run this agent as claude`);
   if (opts.prompt) refuse("kit takes no initial prompt — DM it once it is up");
   if (opts.resume || opts.continueSession || opts.reopenSession) refuse("the session is paw's `resume:` pin; cotal session handles are not supported");

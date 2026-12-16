@@ -52,6 +52,7 @@ import { connect } from "@nats-io/transport-node";
 // @cotal-ai/workspace in cotal v0.8 (#120).
 import { authDir, loadSpaceAuth, saveSpaceAuth } from "@cotal-ai/workspace";
 import { daemonRoot } from "./release.ts";
+import { supervisorScript } from "./supervisor.ts";
 import { pawCotalRoot } from "./cotal-root.ts";
 import { outsideGuiSession, spawnInGuiSession } from "./gui-session.ts";
 import { withManagerControl, type ManagerControl } from "./control.ts";
@@ -1161,6 +1162,17 @@ async function ensureRemoteMesh(space: string, server: string): Promise<void> {
   );
   e.diag = { space, server, at: `${host}:${port}`, word: v.word, hint: v.hint, trace: explainConnectFailure(r.reason, trace, REMOTE_CONNECT_MS) };
   throw e;
+}
+
+/** The broker tunnel of a remote space whose record names one (src/broker-tunnel.ts). Lazy: most spaces have none. */
+async function ensureTunnelFor(space: string): Promise<void> {
+  if (!readRemoteMesh(space)?.tunnel) return;
+  await (await import("./broker-tunnel.ts")).ensureBrokerTunnel(space);
+}
+
+async function stopStaleTunnel(space: string): Promise<void> {
+  if (readRemoteMesh(space)?.tunnel) return;
+  await (await import("./broker-tunnel.ts")).stopBrokerTunnel(space, "the space's record names no tunnel any more");
 }
 
 /** The mesh step of ensure()/restartManager: prove a remote broker, or start/adopt the local one. */
@@ -2273,29 +2285,10 @@ function hubLogPath(space: string): string {
   return join(pawDir(space), "hub.log");
 }
 
-/**
- * The hub's supervisor: a POSIX shell loop (~1MB, no runtime of its own to crash) that restarts the
- * hub whenever it exits — the watchdog's SIGKILL on a stalled loop, a crash, an uncaught-error burst.
- * Backoff doubles to 30s while it keeps dying young and resets after a run of a minute, so a hub that
- * cannot start costs one attempt per 30s rather than a spin. `$@` is the hub command line, so the
- * shell's own argv carries it and {@link hubMatchPattern} finds (and `paw down` kills) both.
- *
- * Chosen over launchd KeepAlive: per space (an isolated test space gets its own and leaves no
- * login item behind), portable, owned and torn down by the same pgrep signature as the manager and
- * mailbox, and restarting in seconds rather than at launchd's 10s throttle. If the supervisor
- * itself dies, the next ensure() — every paw command, and the 60s `paw global` keeper tick — starts
- * it again; meanwhile the shims answer tool calls with "hub unavailable" and keep reconnecting.
- */
-export const HUB_SUPERVISOR = `d=1
-while :; do
-  t=$(date +%s)
-  "$@"
-  rc=$?
-  echo "[cotal-hub-supervisor] $(date -u +%FT%TZ) hub exited $rc — restarting in \${d}s"
-  [ $(( $(date +%s) - t )) -ge 60 ] && d=1
-  sleep "$d"
-  d=$(( d * 2 )); [ "$d" -gt 30 ] && d=30
-done`;
+/** The hub's supervisor (src/supervisor.ts): restarts the hub whenever it exits — the watchdog's SIGKILL on a stalled
+ *  loop, a crash, an uncaught-error burst. Meanwhile the shims answer tool calls with "hub unavailable" and keep
+ *  reconnecting. */
+export const HUB_SUPERVISOR = supervisorScript("cotal-hub-supervisor", "hub");
 
 /** Live shims connected to (or retrying) this space's hub — one per claude in hub mode. */
 export function hubShimProcs(space: string): number[] {
@@ -2436,6 +2429,8 @@ export async function ensure(opts: EnsureOpts): Promise<{ space: string; server:
   // the full proof (connect + step-by-step diagnosis), which still names the broker fault plainly.
   const proveByProbe = !!(opts.needManager && opts.managerProbe && isRemoteSpace(space));
   await withLock(space, async () => {
+    // A tunneled remote space's broker is reached only through its tunnel: up before anything dials (the probe too).
+    if (opts.needMesh || opts.needManager) await ensureTunnelFor(space);
     if (opts.needMesh || opts.needManager) {
       if (!proveByProbe) await ensureMeshFor(space, server);
       opts.onMeshUp?.();
@@ -2588,6 +2583,7 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
   assertPluginLaunchable(`restarting ${space}'s manager`, claudeSeatPersonas([pawDir(space)])); // every claude it revives would refuse — the old manager keeps serving
   const throughBlip = <T>(what: string, fn: () => Promise<T>) => restartThroughMeshBlip(space, server, what, fn);
   await withLock(space, async () => {
+    await ensureTunnelFor(space);
     await throughBlip("before stopping anything", async () => {
       await ensureMeshFor(space, server);
       if (wantsSpaceStreams(space)) await ensureSpaceStreams(space, server); // the revival below may start a kit agent first
@@ -2620,6 +2616,8 @@ export async function restartManager(opts: { space: string; onDespawnTargets?: (
     // once neither old daemon reads the space, its personas move from `cwd:` to `pawCwd:` before the
     // new ones start (src/persona-cwd-gate.ts).
     await stopMailbox(space);
+    // A tunnel the record no longer names (rolled back to a direct server): nothing of this space uses it any more.
+    await stopStaleTunnel(space);
     migrateBeforeStart(space);
     // A restart renews the hub too, so it runs the code the new manager's connector expects.
     let managerError: unknown;
@@ -2658,6 +2656,7 @@ export async function stop(opts: { space: string }): Promise<void> {
     reapRuntimeUi(space, runtime);
     await stopMailbox(space);
     await stopHub(space);
+    await (await import("./broker-tunnel.ts")).stopBrokerTunnel(space, "paw down");
     killOwned(meshPidPath(space), "mesh");
   });
 }
