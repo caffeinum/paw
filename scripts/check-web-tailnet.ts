@@ -342,6 +342,12 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(M.mergeEntry([], { from: "a", channel: "g", text: "x", ts: 1 } as never).length === 0, "mergeEntry: channel frames stay out of the phone chat");
   assert(M.preview("<b>raw</b> a > b") === "<b>raw</b> a > b", "preview: angle brackets inside text survive");
   assert(M.preview("> quoted\n>> deeper") === "quoted deeper", "preview: blockquote markers at line start are dropped");
+  const fenced = (n: number, payload: string) => `--- [Pasted text #${n}] (${payload.split("\n").length} lines) ---\n${payload}\n--- end [Pasted text #${n}] ---`;
+  assert(M.inlinePastes(`[Pasted text #1]\n${fenced(1, "a\nb")}`) === "```\na\nb\n```", "inlinePastes: a paste-only message reads as its content in a code block, no wire fences");
+  assert(M.inlinePastes(`see [Pasted text #1] then [Pasted text #2]\n\n${fenced(1, "x ```y```")}\n\n${fenced(2, "z")}`) === "see \n````\nx ```y```\n````\n then \n```\nz\n```", "inlinePastes: each paste lands at its own placeholder; a longer fence wraps inner backticks");
+  assert(M.inlinePastes("plain $& [Pasted text #9] text") === "plain $& [Pasted text #9] text", "inlinePastes: text with no fence (or a placeholder with no payload) is untouched");
+  assert(M.preview(`[Pasted text #1]\n${fenced(1, "yes create\nthe peer")}`) === "yes create the peer", "preview: a paste shows its content, not [code] or the fences");
+  assert(!M.peelAttachments(`hi [Pasted text #1]\n${fenced(1, "q")}`).body.includes("--- end"), "peelAttachments: the bubble body carries no paste fences");
   const run = M.runPositions([
     { dir: "out", ts: day }, { dir: "in", ts: day + 1000 }, { dir: "in", ts: day + 2000 }, { dir: "in", ts: day + 20 * 60_000 }, { dir: "out", ts: day + 20 * 60_000 + 1 },
   ]);

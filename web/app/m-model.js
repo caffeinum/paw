@@ -29,11 +29,30 @@ export function isDm(m) {
   return !!m && !("channel" in m) && typeof peerOf(m) === "string" && peerOf(m) !== "";
 }
 
+/** The fence src/paste.ts composePastes writes around each pasted payload (src/compose-view.ts FENCE). */
+const PASTE_FENCE = /\n*--- (\[Pasted text #\d+\]) \((\d+) lines?\) ---\n([\s\S]*?)\n--- end \1 ---/g;
+
+/** A `paw chat` paste reads as its content: each fenced payload moves to where its `[Pasted text #N]`
+ *  sits in the typed body, as a code block (fence longer than any backtick run inside it). */
+export function inlinePastes(text) {
+  const pastes = [];
+  let body = String(text ?? "").replace(PASTE_FENCE, (_all, placeholder, _lines, payload) => {
+    pastes.push({ placeholder, payload });
+    return "";
+  });
+  for (const { placeholder, payload } of pastes) {
+    const ticks = "`".repeat(Math.max(3, ...(payload.match(/`+/g) ?? []).map((r) => r.length + 1)));
+    const block = `\n${ticks}\n${payload}\n${ticks}\n`;
+    body = body.includes(placeholder) ? body.replace(placeholder, () => block) : `${body.trimEnd()}\n${block}`;
+  }
+  return body.trim();
+}
+
 /** paw's attachment lines → image paths; the prose keeps its `[Image #N]` placeholder. Same rule as
- *  the desktop (app.js peelAttachments): only image types Read can show are lifted. */
+ *  the desktop (app.js peelAttachments): only image types Read can show are lifted. Pastes are inlined. */
 export function peelAttachments(text) {
   const images = [];
-  const body = String(text ?? "")
+  const body = inlinePastes(text)
     .split("\n")
     .filter((line) => {
       const m = line.match(IMAGE_LINE);
@@ -56,9 +75,10 @@ export function composeWithImages(typed, paths) {
 
 /** One line for the list row: attachments become "📷 Photo", markdown punctuation is dropped. */
 export function preview(text, max = 90) {
-  const { body, images } = peelAttachments(text);
+  const pasted = String(text ?? "").replace(PASTE_FENCE, (_all, _placeholder, _lines, payload) => ` ${payload}`);
+  const { body, images } = peelAttachments(pasted);
   let s = body
-    .replace(/\[Image #\d+\]/g, "")
+    .replace(/\[Image #\d+\]|\[Pasted text #\d+\]/g, "")
     .replace(/```[\s\S]*?```/g, " [code] ")
     .replace(/^\s*>+/gm, "")
     .replace(/[*_`#]+/g, "")
