@@ -2,7 +2,7 @@
  * `paw mesh` — which spaces live on a REMOTE broker (src/remote-mesh.ts).
  *
  *   paw mesh [ls] [--json]                                   list remote records
- *   paw mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--force]
+ *   paw mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--tls-servername <name>] [--force]
  *   paw mesh set <space> [--as <name>] [--fly-app <app>]      your mesh name there / the Fly app running its broker
  *   paw mesh rm <space>
  *
@@ -12,6 +12,10 @@
  * `--fly-app` names the Fly app that runs the space's broker, so `paw doctor` (broker.creds) can read the broker's
  * own daemon creds over `fly ssh`. Never derived from the server's hostname.
  *
+ * `--tls-servername` is the name on the broker's certificate when `--server` reaches it at an address the certificate
+ * does not carry (a tailnet IP): every connection to that server is verified as that name. It belongs to the server, so
+ * a re-add (`--force`) without it drops it. → docs/notes/remote-mesh.md#tls-server-name
+ *
  * `--root` is a directory whose `.cotal/auth/auth.json` is the space's account signer — the file
  * `cotal auth signer --out` (before cotal 0.100: `cotal mint --signer`) writes on the box that runs the broker. It is a bearer secret: paw checks it
  * loads for this space and is private to you (0600), and never prints it. Local only: no broker is
@@ -20,13 +24,14 @@
 import { registry, type Command } from "@cotal-ai/core";
 import { HUMAN_PEER } from "../names.ts";
 import { DEFAULT_SPACE } from "../space.ts";
+import { checkTlsServername } from "../broker-guard.ts";
 import { checkFlyApp, checkHumanName, checkRemoteServer, checkSpaceName, listRemoteMeshes, readRemoteMesh, removeRemoteMesh, writeRemoteMesh } from "../remote-mesh.ts";
 import { writeJson } from "../stdout.ts";
 import { checkSignerRoot } from "../signer-root.ts";
 
 export { checkSignerRoot };
 
-const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space>";
+const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--tls-servername <name>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space>";
 
 export interface MeshArgs {
   verb: "ls" | "add" | "set" | "rm";
@@ -37,6 +42,8 @@ export interface MeshArgs {
   human?: string;
   /** `--fly-app`: the Fly app running this space's broker (validated by checkFlyApp). */
   flyApp?: string;
+  /** `--tls-servername`: the name the broker's certificate carries, when `server` dials an address it doesn't. */
+  tlsServername?: string;
   force: boolean;
   json: boolean;
 }
@@ -57,6 +64,7 @@ export function parseMeshArgs(argv: string[]): MeshArgs {
     else if (a === "--root") out.root = value();
     else if (a === "--as") out.human = checkHumanName(value());
     else if (a === "--fly-app") out.flyApp = checkFlyApp(value());
+    else if (a === "--tls-servername") out.tlsServername = checkTlsServername(value(), "--tls-servername");
     else if (a === "--space") flagSpace = value();
     else if (a === "--force") out.force = true;
     else if (a === "--json") out.json = true;
@@ -68,7 +76,7 @@ export function parseMeshArgs(argv: string[]): MeshArgs {
   out.verb = verb;
   if (pos.length > 1) throw new Error(`paw: unexpected "${pos[1]}" — ${USAGE}`);
   out.space = pos[0] ?? (verb === "ls" ? undefined : flagSpace);
-  if (verb !== "add" && (out.server || out.root || out.force)) throw new Error(`paw: --server/--root/--force belong to \`paw mesh add\` — ${USAGE}`);
+  if (verb !== "add" && (out.server || out.root || out.force || out.tlsServername)) throw new Error(`paw: --server/--root/--tls-servername/--force belong to \`paw mesh add\` — ${USAGE}`);
   if (out.human !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --as belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
   if (out.flyApp !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --fly-app belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
   if (verb === "set" && out.human === undefined && out.flyApp === undefined) throw new Error(`paw: \`paw mesh set\` needs --as <name> and/or --fly-app <app> — ${USAGE}`);
@@ -81,7 +89,7 @@ async function mesh(argv: string[]): Promise<void> {
     const all = listRemoteMeshes();
     if (args.json) return writeJson(all);
     if (!all.length) return console.log("no remote meshes — every space is on the local broker. add one: paw mesh add <space> --server tls://host:port --root <dir>");
-    for (const r of all) console.log(`${r.space.padEnd(20)} ${r.server.padEnd(36)} as ${(r.human ?? HUMAN_PEER).padEnd(16)} ${r.root}${r.flyApp ? `  fly:${r.flyApp}` : ""}`);
+    for (const r of all) console.log(`${r.space.padEnd(20)} ${r.server.padEnd(36)} as ${(r.human ?? HUMAN_PEER).padEnd(16)} ${r.root}${r.flyApp ? `  fly:${r.flyApp}` : ""}${r.tlsServername ? `  tls-name:${r.tlsServername}` : ""}`);
     return;
   }
   const space = args.space;
@@ -131,10 +139,13 @@ async function mesh(argv: string[]): Promise<void> {
     root,
     ...(human !== undefined && human !== HUMAN_PEER ? { human } : {}),
     ...(flyApp !== undefined ? { flyApp } : {}),
+    ...(args.tlsServername !== undefined ? { tlsServername: args.tlsServername } : {}),
     ts: new Date().toISOString(),
   });
-  console.log(`✓ space "${space}" → ${server} (signer under ${root}), you are "${human ?? HUMAN_PEER}" there`);
+  console.log(`✓ space "${space}" → ${server}${args.tlsServername ? ` (TLS verified as ${args.tlsServername})` : ""} (signer under ${root}), you are "${human ?? HUMAN_PEER}" there`);
   console.log(`  record: ${path}`);
+  if (existing && (existing.server !== server || existing.tlsServername !== args.tlsServername))
+    console.log(`  running daemons and agents keep dialing ${existing.server}${existing.tlsServername ? ` as ${existing.tlsServername}` : ""} until restarted — \`paw restart --full --space ${space}\``);
   console.log(`  next: paw dm --space ${space} <folder> "hi"   (paw runs a manager + mailbox here; it never starts that broker)`);
 }
 

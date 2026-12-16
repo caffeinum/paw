@@ -34,6 +34,9 @@
  *    event loop out from under a CLI's top-level await (exit 13) — {@link guardTeardown}.
  *  - NAME: a connection opened with no `name` is named `paw:<role>@<machine>` ({@link connName}) so the broker's
  *    monitoring (/connz) can say whose it is; an explicit name (cotal's endpoints: `cotal:<agent>`) is never touched.
+ *  - TLS SERVER NAME: a connection to a broker pinned in {@link TLS_NAMES_ENV} (a remote record's `tlsServername`) is
+ *    verified as that name ({@link pinTlsServername}) — cotal has no option for it, and this is the one point every
+ *    connection passes.
  *  - RETRY DELAYS: cotal's own fixed-cadence retry loops (describe re-publish, creds refresh, control dials, static
  *    reconcile, run take-back, attach reconnect) take their waits from {@link RETRY_HOOK}, which this sets; paw's
  *    patches on @cotal-ai/core, workspace, manager and the connector bundles read it and throw when it is absent.
@@ -123,6 +126,68 @@ export function connName(argv: readonly string[] = process.argv, env: NodeJS.Pro
 }
 /** nats-core's dial timeout when the options set none. */
 const NATS_DIAL_TIMEOUT_MS = 20_000;
+
+/** The env naming the TLS server name a broker's certificate is checked against when paw dials it at an address the
+ *  certificate does not name (a tailnet IP in front of a broker whose only cert is for its public hostname):
+ *  `tls://host:port=name[,tls://host:port=name]`. src/broker-guard-nats.ts sets it from the remote records'
+ *  `tlsServername`; brokerGuardEnv hands it to every seat. → docs/notes/remote-mesh.md#tls-server-name */
+export const TLS_NAMES_ENV = "PAW_TLS_SERVERNAME";
+const DNS_NAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+/** `host:port` of a broker URL as one key (`tls://H:4222`, `nats://h:4222`, `h:4222` and `h` are one broker). */
+const brokerKey = (server: string): string => {
+  const hp = server.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").toLowerCase();
+  return /:\d+$/.test(hp) ? hp : `${hp}:4222`;
+};
+
+/** A TLS server name a certificate can carry as a DNS SAN: a hostname, never an IP literal (an IP is checked as an IP). */
+export function checkTlsServername(name: string, where: string): string {
+  if (!DNS_NAME.test(name) || /^[\d.]+$/.test(name))
+    throw new Error(`paw: ${where}: TLS server name "${name}" must be a DNS hostname (the name on the broker's certificate), not an IP or URL`);
+  return name;
+}
+
+/** {@link TLS_NAMES_ENV} parsed: broker key → server name. Anything malformed throws — a pin that silently fails to
+ *  apply would dial the IP and be refused by the certificate check with no word about why. */
+export function parseTlsNames(raw: string | undefined): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const entry of (raw ?? "").split(",").map((e) => e.trim()).filter(Boolean)) {
+    const at = entry.lastIndexOf("=");
+    const server = entry.slice(0, at);
+    if (at < 0 || !/^tls:\/\/[^\s/=,]+:\d+$/i.test(server))
+      throw new Error(`paw: ${TLS_NAMES_ENV} entry "${entry}" must be tls://host:port=name — a server name applies only to a TLS-required broker`);
+    names.set(brokerKey(server), checkTlsServername(entry.slice(at + 1), TLS_NAMES_ENV));
+  }
+  return names;
+}
+
+/** The {@link TLS_NAMES_ENV} value for these remote records (src/remote-mesh.ts shape). */
+export function formatTlsNames(records: ReadonlyArray<{ server: string; tlsServername?: string }>): string {
+  return records.flatMap((r) => (r.tlsServername ? [`${r.server}=${r.tlsServername}`] : [])).join(",");
+}
+
+/** The server name `server` is verified as, when one is pinned for it. */
+export function tlsServernameFor(server: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return parseTlsNames(env[TLS_NAMES_ENV]).get(brokerKey(server.split(",")[0] ?? ""));
+}
+
+type TlsOptions = Record<string, unknown> & { servername?: string };
+/** Verify a connection to a pinned broker as its pinned name: `tls.servername` is the name Node sends as SNI and checks
+ *  the certificate against (over the dialed host, which for an IP literal would otherwise be checked as an IP). The
+ *  pin REQUIRES TLS: a connection that turned TLS off, or named another server name, is refused before it dials. */
+export function pinTlsServername(options: { servers?: string | string[]; tls?: TlsOptions | null }, names: ReadonlyMap<string, string>): void {
+  if (!names.size) return;
+  const servers = [options.servers ?? []].flat().flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
+  const pinned = new Set(servers.map((s) => names.get(brokerKey(s))));
+  if (!pinned.size || (pinned.size === 1 && pinned.has(undefined))) return;
+  const shown = servers.join(",");
+  if (pinned.size > 1) throw new Error(`paw: ${shown} mixes brokers with different TLS server names (${TLS_NAMES_ENV}) — one connection verifies one name`);
+  const name = [...pinned][0]!;
+  if (options.tls === null) throw new Error(`paw: ${shown} is verified as "${name}" (${TLS_NAMES_ENV}), but this connection turns TLS off`);
+  const tls = options.tls ?? {};
+  if (tls.servername !== undefined && tls.servername !== name)
+    throw new Error(`paw: ${shown} is verified as "${name}" (${TLS_NAMES_ENV}), but this connection asks for "${tls.servername}"`);
+  options.tls = { ...tls, servername: name };
+}
 export interface RetryHook {
   /** A flat retry loop's wait before attempt `attempt`: {@link backoffMs}. */
   backoffMs(attempt: number): number;
@@ -189,7 +254,7 @@ export class WindowBudget {
   }
 }
 
-type Options = { name?: string; servers?: string | string[]; reconnectDelayHandler?: () => number; timeout?: number };
+type Options = { name?: string; servers?: string | string[]; reconnectDelayHandler?: () => number; timeout?: number; tls?: TlsOptions | null };
 /** A pending PING's settle handle: nats-core's `deferred()` (a promise carrying its own reject). */
 interface Pong extends Promise<void> {
   reject(e: Error): void;
@@ -358,6 +423,7 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   const who = `pid ${process.pid} (${process.argv.slice(1, 3).map((a) => a.split("/").slice(-2).join("/")).join(" ")})`;
   const requests: Trip = { what: "request", unit: "requests", budget: new WindowBudget(guard.requestsPerMin, now), refused: 0 };
   const dials = { budget: new WindowBudget(guard.dialsPerMin, now), waited: 0 };
+  const tlsNames = parseTlsNames(process.env[TLS_NAMES_ENV]);
   const conns = new WeakMap<Options, ConnState>();
   const servers = new Map<string, ServerState>();
 
@@ -391,6 +457,7 @@ export function installBrokerGuard(nats: NatsClasses, o: GuardOptions = {}): Bro
   const connect = P.connect;
   P.connect = async function (this: unknown, options: Options, publisher: unknown) {
     if (!options.name) options.name = connName();
+    pinTlsServername(options, tlsNames);
     const server = serverOf(options);
     const st: ConnState = { server, attempts: 0, okAt: 0, drawnFor: -1, drawn: 0, timeouts: 0, opens: 0, openUntil: 0, openedAt: 0, probing: false, dropped: 0 };
     conns.set(options, st);

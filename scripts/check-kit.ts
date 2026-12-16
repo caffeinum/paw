@@ -86,6 +86,11 @@ ok("no MCP config, no claude flags", !a.some((x) => /mcp|--plugin-dir|--permissi
 const e = first.env!;
 ok("env: OS allow-list only (no manager secrets)", e.PATH === "/bin" && e.HOME === "/h" && e.KIT_HOME === "/k" && !("AWS_SECRET_ACCESS_KEY" in e));
 ok("env: COTAL_NAME/SPACE stamps + BEADS", e.COTAL_NAME === "evals-reviewer" && e.COTAL_SPACE === "kit-test-1" && e.BEADS_ACTOR === "evals-reviewer" && e.BEADS_DIR === join(home, "beads"));
+ok(
+  "a broker pinned to a TLS server name refuses kit (its Go client can't verify a name other than the dialed host)",
+  throws(() => kitLaunch({ ...opts, servers: "tls://10.1.2.3:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }), /verified as "broker\.example".*no TLS server name option/),
+);
+ok("a pin for another broker leaves kit alone", kitLaunch({ ...opts, servers: "tls://10.9.9.9:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }).command === "/b/kit");
 ok("env: operator envAllow forwarded", kitLaunch({ ...opts, envAllow: ["AWS_SECRET_ACCESS_KEY"] }, p, deps(false)).env!.AWS_SECRET_ACCESS_KEY === "nope");
 ok("explicit --model / variant beat the persona", (() => {
   const x = kitLaunch({ ...opts, model: "gpt-x", variant: "low" }, p, deps(false)).args;

@@ -13,6 +13,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP, createConnection, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
+import { tlsServernameFor } from "./broker-guard.ts";
 
 export type DiagStep = "dns" | "tcp" | "info" | "tls";
 
@@ -119,9 +120,10 @@ function readInfo(sock: Socket, ms: number): Promise<{ r: Omit<StepResult, "step
   });
 }
 
-function tlsHandshake(sock: Socket, host: string, ms: number): Promise<Omit<StepResult, "step" | "ms">> {
+function tlsHandshake(sock: Socket, host: string, servername: string | undefined, ms: number): Promise<Omit<StepResult, "step" | "ms">> {
   return new Promise((resolve) => {
-    const tls = tlsConnect({ socket: sock, ...(isIP(host) ? {} : { servername: host }) });
+    const name = servername ?? (isIP(host) ? undefined : host);
+    const tls = tlsConnect({ socket: sock, ...(name ? { servername: name } : {}) });
     const t = setTimeout(() => (tls.destroy(), resolve({ outcome: "timeout" })), ms);
     tls.once("secureConnect", () => (clearTimeout(t), tls.destroy(), resolve({ outcome: "ok" })));
     tls.once("error", (e) => (clearTimeout(t), tls.destroy(), resolve({ outcome: "error", ...errCode(e) })));
@@ -134,6 +136,7 @@ export async function diagnoseConnect(server: string, opts: DiagOpts = {}): Prom
   const stepMs = opts.stepMs ?? 3000;
   const lookup = opts.lookup ?? ((h: string) => dnsLookup(h));
   const { host, port } = serverHostPort(server);
+  const servername = tlsServernameFor(server);
   const trace: ConnectTrace = { host, port, steps: [], stepMs };
   const timed = async <T>(step: DiagStep, f: () => Promise<T>, r: (v: T) => Omit<StepResult, "step" | "ms">): Promise<T> => {
     const t0 = performance.now();
@@ -167,7 +170,7 @@ export async function diagnoseConnect(server: string, opts: DiagOpts = {}): Prom
         trace.steps.push({ step: "tls", ms: 0, outcome: "not-offered" });
         return trace;
       }
-      await timed("tls", () => tlsHandshake(sock, host, stepMs), (v) => v);
+      await timed("tls", () => tlsHandshake(sock, host, servername, stepMs), (v) => v);
       return trace;
     }
     if (info.r.outcome !== "timeout") return trace;
@@ -179,7 +182,7 @@ export async function diagnoseConnect(server: string, opts: DiagOpts = {}): Prom
   const again = await tcpConnect(host, port, stepMs);
   if (!again.sock) return trace;
   const t0 = performance.now();
-  const first = await tlsHandshake(again.sock, host, stepMs);
+  const first = await tlsHandshake(again.sock, host, servername, stepMs);
   again.sock.destroy();
   if (first.outcome === "ok") {
     trace.tlsFirst = true;

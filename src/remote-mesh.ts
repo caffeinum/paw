@@ -13,11 +13,13 @@
  * by `paw mesh ls`, and the signer is a bearer secret. No record ⇒ the space is local and every code
  * path behaves exactly as before.
  *
- * Zero paw imports (a leaf like space.ts/cotal-root.ts) so server.ts and cotal-root.ts can read it.
+ * Imports only the broker guard (itself a leaf) for the TLS server name rule, so server.ts and cotal-root.ts
+ * can read it.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { checkTlsServername } from "./broker-guard.ts";
 
 export interface RemoteMesh {
   space: string;
@@ -31,6 +33,11 @@ export interface RemoteMesh {
   /** The Fly app that runs this space's broker (`paw mesh set --fly-app`). Absent ⇒ doctor can't read the broker's
    *  own creds (`broker.creds` says so); never derived from the server's hostname. */
   flyApp?: string;
+  /** The name on the broker's TLS certificate when `server` dials it at an address the certificate does not carry
+   *  (`paw mesh add --tls-servername`: a tailnet IP in front of a broker whose only cert is for its public hostname).
+   *  Every connection to `server` — paw's, cotal's, every seat's — is verified as this name (src/broker-guard.ts).
+   *  Absent ⇒ the dialed host is the name. */
+  tlsServername?: string;
   /** ISO time the record was written. */
   ts: string;
 }
@@ -107,12 +114,17 @@ function parseRecord(space: string, path: string, raw: string): RemoteMesh {
       throw new Error(`${(e as Error).message} — in ${path}; fix it with \`paw mesh set ${space} --fly-app <app>\``);
     }
   }
+  if (r.tlsServername !== undefined) {
+    if (typeof r.tlsServername !== "string") throw new Error(`paw: remote mesh record ${path} has a non-string tlsServername`);
+    checkTlsServername(r.tlsServername, path);
+  }
   return {
     space: r.space,
     server: r.server,
     root: r.root,
     ...(r.human !== undefined ? { human: r.human } : {}),
     ...(r.flyApp !== undefined ? { flyApp: r.flyApp } : {}),
+    ...(r.tlsServername !== undefined ? { tlsServername: r.tlsServername } : {}),
     ts: r.ts,
   };
 }
