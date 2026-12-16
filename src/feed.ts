@@ -17,6 +17,7 @@ import { humanEndpointAuth, stableHumanId } from "./addressing.ts";
 import { HUMAN_PEER, humanPeer } from "./names.ts";
 import { forwardedFrom, isForwardOf, withoutForwardNote } from "./forward-mark.ts";
 import { cachedLedger } from "./peer-ledger.ts";
+import { recipientName } from "./peer-name.ts";
 
 /** How deep to read a backlog. cotal's dmHistory returns the OLDEST N, so to surface the NEWEST we
  *  fetch up to this many and take the tail. Bounds the read on a busy mesh; a history deeper than this
@@ -164,12 +165,22 @@ export function conversationEntries(rows: DmRow[], me: string, space: string, op
   const nameById = new Map<string, string>();
   for (const [id, e] of Object.entries(ledger)) nameById.set(id, e.name);
   for (const m of all) if (m.from.id && m.from.name) nameById.set(m.from.id, m.from.name);
+  // …and a sleep stand-in the DM landed on (src/peer-name.ts) — the ledger never records those.
+  const unnamed = new Set<string>();
+  const nameOf = (id: string): string | undefined => {
+    if (!nameById.has(id) && !unnamed.has(id)) {
+      const standIn = recipientName(space, id);
+      if (standIn) nameById.set(id, standIn);
+      else unnamed.add(id);
+    }
+    return nameById.get(id);
+  };
   return all
     .filter((m) => m.to === me || m.from.id === me)
     .sort((a, b) => a.ts - b.ts)
     .map((m): Entry =>
       m.from.id === me
-        ? { from: HUMAN_PEER, text: m.text, ts: m.ts, dir: "out", to: (m.to && nameById.get(m.to)) ?? m.to, ...forwardMark(m), ...idOf(m) }
+        ? { from: HUMAN_PEER, text: m.text, ts: m.ts, dir: "out", to: (m.to && nameOf(m.to)) ?? m.to, ...forwardMark(m), ...idOf(m) }
         : { from: m.from.name, text: m.text, ts: m.ts, dir: "in", ...forwardMark(m), ...idOf(m) },
     );
 }

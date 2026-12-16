@@ -165,6 +165,95 @@ assert(lateHist.entries()[0]?.to === "local.newvibe", "a reconciled history entr
 lateHist.accept({ id: "h10", from: { id: "local.newvibe", name: "vibeos-landing" }, to: ME, ts: 700, parts: parts("yo") } as never);
 assert(lateHist.entries()[0]?.to === "vibeos-landing", "a reconciled history entry is re-resolved too, not only the live tail");
 
+/* ── a DM to a sleeping agent lands on its stand-in id, and is shown as that agent's ─────────────── */
+{
+  // `paw dm queue` / the web composer while queue sleeps resolves to the sleep host's stand-in; the host wakes
+  // queue and re-delivers. The stand-in is lowered after, the ledger never records it — and every inbox listed
+  // a conversation titled `local.<stand-in nkey>` (2026-12-16).
+  const { claimStandInIdentity, standInActor } = await import("../src/sleep-state.ts");
+  const { writeRemoteMesh } = await import("../src/remote-mesh.ts");
+  const { writeLedger } = await import("../src/peer-ledger.ts");
+  const standInEp = (space: string, history: unknown[]) =>
+    ({ space, card: { id: ME, name: "you" }, getRoster: () => [], dmHistory: async () => history }) as never;
+
+  const REMOTE = "webcheck-remote";
+  writeRemoteMesh({ space: REMOTE, server: "tls://broker.example:4222", root: process.env.PAW_HOME!, ts: new Date(0).toISOString() });
+  claimStandInIdentity(REMOTE, "queue", { id: "USTANDINQUEUE", seed: "SFAKESEED" });
+  const remote = new Conversation(standInEp(REMOTE, [{ id: "s1", from: { id: ME, name: "you" }, to: "local.USTANDINQUEUE", ts: 1000, parts: parts("smoke it") }]));
+  await remote.reconcile();
+  assert(remote.entries()[0]?.to === "queue", "remote space: a DM to a stand-in id is named after the agent its persisted stand-in nkey belongs to");
+  const live = remote.accept({ id: "s2", from: { id: ME, name: "you" }, to: "local.USTANDINQUEUE", ts: 1100, parts: parts("hey") } as never);
+  assert(live?.to === "queue", "remote space: a live-tapped DM to a lowered stand-in is named too");
+  const stranger = new Conversation(standInEp(REMOTE, [{ id: "s3", from: { id: ME, name: "you" }, to: "local.UNOBODYKNOWS", ts: 1200, parts: parts("?") }]));
+  await stranger.reconcile();
+  assert(stranger.entries()[0]?.to === "local.UNOBODYKNOWS", "remote space: an id that is no stand-in of ours and unknown to the ledger stays a raw id");
+
+  const OPEN = "webcheck-open";
+  writeLedger(OPEN, { "local.oldqueue": { name: "queue", first: 1, last: 2 } });
+  const openId = `local.${standInActor(OPEN, "queue")}`;
+  const open = new Conversation(standInEp(OPEN, [{ id: "s4", from: { id: ME, name: "you" }, to: openId, ts: 1300, parts: parts("wake") }]));
+  await open.reconcile();
+  assert(open.entries()[0]?.to === "queue", "open mesh: a DM to a stand-in's stable actor is named after the agent it hashes from");
+  const otherSpace = new Conversation(standInEp(OPEN, [{ id: "s5", from: { id: ME, name: "you" }, to: `local.${standInActor("elsewhere", "queue")}`, ts: 1400, parts: parts("x") }]));
+  await otherSpace.reconcile();
+  assert(otherSpace.entries()[0]?.to?.startsWith("local.pawsleep_") === true, "open mesh: another space's stand-in actor is not ours to name");
+}
+
+/* ── a name lookup that misses does not re-scan the sleep dir; one bad stand-in file breaks nothing else ── */
+{
+  // Each miss re-read every `*.standin.nkey` (3.9 ms with 200 of them): 1000 DMs to an unknown id held the web
+  // daemon's loop for ~4 s. The index is read once and reused until the sleep dir changes.
+  const fs = (await import("node:fs")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { claimStandInIdentity, sleepPath } = await import("../src/sleep-state.ts");
+  const { recipientName } = await import("../src/peer-name.ts");
+  const { writeRemoteMesh } = await import("../src/remote-mesh.ts");
+  const BIG = "webcheck-many-standins";
+  writeRemoteMesh({ space: BIG, server: "tls://broker.example:4222", root: process.env.PAW_HOME!, ts: new Date(0).toISOString() });
+  for (let i = 0; i < 200; i++) claimStandInIdentity(BIG, `agent${i}`, { id: `USTANDIN${i}`, seed: `SSEED${i}` });
+  assert(claimStandInIdentity(BIG, "agent7", { id: "UOTHER", seed: "SOTHER" }).id === "USTANDIN7", "a second claim returns the stand-in already on disk");
+  assert(recipientName(BIG, "local.USTANDIN199") === "agent199", "a persisted stand-in resolves among 200");
+
+  const realReaddir = fs.readdirSync;
+  const realRead = fs.readFileSync;
+  let reads = 0;
+  (fs as { readdirSync: unknown }).readdirSync = (...a: unknown[]) => (reads++, (realReaddir as (...x: unknown[]) => unknown)(...a));
+  (fs as { readFileSync: unknown }).readFileSync = (...a: unknown[]) => (reads++, (realRead as (...x: unknown[]) => unknown)(...a));
+  syncBuiltinESMExports();
+  const t0 = performance.now();
+  try {
+    for (let i = 0; i < 1000; i++) {
+      assert(recipientName(BIG, `local.UNKNOWN${i % 7}`) === undefined, "an unknown id stays unnamed");
+      assert(recipientName(BIG, `local.pawsleep_${i % 7}`) === undefined, "an unknown pawsleep_ id stays unnamed");
+    }
+  } finally {
+    (fs as { readdirSync: unknown }).readdirSync = realReaddir;
+    (fs as { readFileSync: unknown }).readFileSync = realRead;
+    syncBuiltinESMExports();
+  }
+  const ms = performance.now() - t0;
+  assert(reads === 0, `2000 missed lookups re-read the disk ${reads} times — the stand-in index and ledger must be reused while unchanged`);
+  assert(ms < 1000, `2000 missed lookups took ${ms.toFixed(0)} ms with 200 stand-in files`);
+
+  claimStandInIdentity(BIG, "latecomer", { id: "USTANDINLATE", seed: "SLATE" });
+  assert(recipientName(BIG, "local.USTANDINLATE") === "latecomer", "a stand-in minted after the index was built is found (the dir changed)");
+
+  const bad = join(sleepPath(BIG), "broken.standin.nkey");
+  writeFileSync(bad, "{not json");
+  const errs: string[] = [];
+  const realErr = console.error;
+  console.error = (...a: unknown[]) => void errs.push(a.join(" "));
+  try {
+    assert(recipientName(BIG, "local.USTANDIN3") === "agent3", "one malformed stand-in file does not stop other ids resolving");
+    assert(recipientName(BIG, "local.UNOBODY") === undefined, "…nor turn a miss into a throw");
+    claimStandInIdentity(BIG, "after-bad", { id: "USTANDINAFTER", seed: "SAFTER" }); // the dir changes → a rebuild
+    assert(recipientName(BIG, "local.USTANDINAFTER") === "after-bad", "a rebuilt index still skips the bad file and finds the rest");
+  } finally {
+    console.error = realErr;
+  }
+  assert(errs.length === 1 && errs[0]!.includes(bad), `the malformed stand-in file is reported once, by path (got ${JSON.stringify(errs)})`);
+}
+
 /* ── a stale-id forward of a DM already held is the same message ─────────────────────────────── */
 {
   const { forwardId, forwardNote } = await import("../src/forward-mark.ts");
