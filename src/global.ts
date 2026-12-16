@@ -59,6 +59,17 @@ async function tunnelKeeper(): Promise<void> {
   }
 }
 
+/** The broker link probes (src/broker-link.ts): every remote space running here, a few raw handshakes each, bounded by
+ *  the sweep's own cap. Never fails the tick. */
+async function linkProbeKeeper(): Promise<void> {
+  try {
+    const [{ linkProbeSweep }, { managerProcs, mailboxOfThisHome }] = await Promise.all([import("./broker-link.ts"), import("./lifecycle.ts")]);
+    for (const line of await linkProbeSweep((s) => mailboxOfThisHome(s) !== undefined || managerProcs(s).length > 0)) console.error(`paw keeper: ${line}`);
+  } catch (e) {
+    console.error(`paw keeper: broker link sweep failed: ${(e as Error).message}`);
+  }
+}
+
 /** Parse the only flag we accept: `--space <s>` (bin/paw.ts appends the default). */
 function parseSpace(argv: string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -80,12 +91,15 @@ async function globalUp(argv: string[]): Promise<void> {
   //    manager answering, nor on the hang watch's capped probe of a frozen one (B10: a fire queued behind them slid
   //    into a broker outage and missed its period). Cron keeps its own ensure() of the target space; a failed fire
   //    is logged NOT delivered. A fire is a DM, nothing else.
-  // Neither waits on the other and a failure of either is logged, never fails the tick.
+  //  - the broker link probes (src/broker-link.ts): raw handshakes to each remote broker running here, capped at
+  //    SWEEP_CAP_MS, beside the two so a dead broker adds nothing to the tick.
+  // None waits on another and a failure of any is logged, never fails the tick.
   const [silent] = await Promise.all([
     import("./hangwatch.ts")
       .then(async (m) => m.silentSpaces(await m.hangwatchSweep()))
       .catch((e: Error) => (console.error(`paw keeper: hang watch failed: ${e.message}`), new Map<string, string>())),
     cronSweep().catch((e: Error) => console.error(`paw keeper: cron sweep failed: ${e.message}`)),
+    linkProbeKeeper(),
   ]);
   // GitHub PR activity → DMs from "github" (src/github-relay.ts): one sweep per machine over every space, after
   // global and whether or not bringing global up worked.

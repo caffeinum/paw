@@ -7,6 +7,7 @@
  *   paw mesh set <space> [--as <name>] [--fly-app <app>]      your mesh name there / the Fly app running its broker
  *   paw mesh rm <space>
  *   paw mesh log <space> [-n <lines>]                        the space's broker tunnel log, key-redacted
+ *   paw mesh probe <space> [--n N] [--every S]               an on-demand soak of the broker link (src/broker-link.ts)
  *
  * `--as` is the operator's mesh name on the space (src/names.ts `humanPeer`) — default `you`. On a
  * SHARED broker every operator's mailbox would otherwise register as `you`; pick a distinct one.
@@ -44,10 +45,10 @@ import { join } from "node:path";
 
 export { checkSignerRoot };
 
-const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--tls-servername <name>] [--wg-config <file> --wg-target <host:port>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space> | mesh log <space> [-n <lines>]";
+const USAGE = "mesh [ls [--json]] | mesh add <space> --server tls://host:port --root <dir> [--as <name>] [--tls-servername <name>] [--wg-config <file> --wg-target <host:port>] [--force] | mesh set <space> [--as <name>] [--fly-app <app>] | mesh rm <space> | mesh log <space> [-n <lines>] | mesh probe <space> [--n N] [--every S]";
 
 export interface MeshArgs {
-  verb: "ls" | "add" | "set" | "rm" | "log";
+  verb: "ls" | "add" | "set" | "rm" | "log" | "probe";
   space?: string;
   server?: string;
   root?: string;
@@ -63,6 +64,10 @@ export interface MeshArgs {
   wgTarget?: string;
   /** `-n`: how many tunnel log lines `mesh log` shows. */
   lines?: number;
+  /** `--n`: how many probes `mesh probe` runs (default {@link PROBE_DEFAULT_N}). */
+  probes?: number;
+  /** `--every`: seconds between `mesh probe`'s probes (default {@link PROBE_DEFAULT_EVERY_S}). */
+  everyS?: number;
   force: boolean;
   json: boolean;
 }
@@ -114,18 +119,28 @@ export function parseMeshArgs(argv: string[]): MeshArgs {
       if (!Number.isInteger(n) || n < 1) throw new Error(`paw: -n needs a positive line count — ${USAGE}`);
       out.lines = n;
     }
+    else if (a === "--n") {
+      const n = Number(value());
+      if (!Number.isInteger(n) || n < 1) throw new Error(`paw: --n needs a positive probe count — ${USAGE}`);
+      out.probes = n;
+    } else if (a === "--every") {
+      const v = Number(value());
+      if (!Number.isFinite(v) || v < 0) throw new Error(`paw: --every needs seconds (≥ 0) — ${USAGE}`);
+      out.everyS = v;
+    }
     else if (a === "--json") out.json = true;
     else if (a.startsWith("-")) throw new Error(`paw: unknown flag "${a}" — ${USAGE}`);
     else pos.push(a);
   }
   const verb = pos.shift() ?? "ls";
-  if (verb !== "ls" && verb !== "add" && verb !== "set" && verb !== "rm" && verb !== "log") throw new Error(`paw: unknown \`mesh ${verb}\` — ${USAGE}`);
+  if (verb !== "ls" && verb !== "add" && verb !== "set" && verb !== "rm" && verb !== "log" && verb !== "probe") throw new Error(`paw: unknown \`mesh ${verb}\` — ${USAGE}`);
   out.verb = verb;
   if (pos.length > 1) throw new Error(`paw: unexpected "${pos[1]}" — ${USAGE}`);
   out.space = pos[0] ?? (verb === "ls" ? undefined : flagSpace);
   if (verb !== "add" && (out.server || out.root || out.force || out.tlsServername || out.wgConfig || out.wgTarget))
     throw new Error(`paw: --server/--root/--tls-servername/--wg-config/--wg-target/--force belong to \`paw mesh add\` — ${USAGE}`);
   if (out.lines !== undefined && verb !== "log") throw new Error(`paw: -n belongs to \`paw mesh log\` — ${USAGE}`);
+  if ((out.probes !== undefined || out.everyS !== undefined) && verb !== "probe") throw new Error(`paw: --n/--every belong to \`paw mesh probe\` — ${USAGE}`);
   if ((out.wgConfig === undefined) !== (out.wgTarget === undefined)) throw new Error(`paw: --wg-config and --wg-target go together — ${USAGE}`);
   if (out.human !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --as belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
   if (out.flyApp !== undefined && verb !== "add" && verb !== "set") throw new Error(`paw: --fly-app belongs to \`paw mesh add\` / \`paw mesh set\` — ${USAGE}`);
@@ -150,6 +165,7 @@ async function mesh(argv: string[]): Promise<void> {
     console.error(`${tunnelLogPath(space)} (key-redacted):`);
     return console.log(tunnelLogTail(space, args.lines ?? 40));
   }
+  if (args.verb === "probe") return meshProbe(space, args.probes ?? PROBE_DEFAULT_N, args.everyS ?? PROBE_DEFAULT_EVERY_S);
   if (args.verb === "rm") {
     const { managerProcs, mailboxProcs } = await import("../lifecycle.ts");
     const { tunnelProcs, gatewayProcs } = await import("../broker-tunnel.ts");
@@ -220,6 +236,37 @@ async function mesh(argv: string[]): Promise<void> {
   if (existing && (existing.server !== server || existing.tlsServername !== args.tlsServername || JSON.stringify(existing.tunnel) !== JSON.stringify(tunnel)))
     console.log(`  running daemons and agents keep dialing ${existing.server}${existing.tlsServername ? ` as ${existing.tlsServername}` : ""} until restarted — \`paw restart --full --space ${space}\``);
   console.log(`  next: paw dm --space ${space} <folder> "hi"   (paw runs a manager + mailbox here; it never starts that broker)`);
+}
+
+export const PROBE_DEFAULT_N = 10;
+export const PROBE_DEFAULT_EVERY_S = 1;
+
+/** `paw mesh probe`: N raw handshakes (src/link-probe-broker.ts) to the space's broker on the path its seats dial, one
+ *  line each, then the summary doctor's `broker.link` prints. Ctrl-C ends early with the summary so far. Records nothing. */
+async function meshProbe(space: string, n: number, everyS: number): Promise<void> {
+  const rec = readRemoteMesh(space);
+  if (!rec) throw new Error(`paw: space "${space}" has no remote record — the link probe is for a remote broker (\`paw mesh ls\`)`);
+  const { probeBroker, probeTargetOf } = await import("../link-probe-broker.ts");
+  const { summarizeResults, summaryText } = await import("../broker-link.ts");
+  const target = probeTargetOf(rec);
+  console.error(`probing ${rec.server}${target.servername ? ` as ${target.servername}` : ""} — ${n} handshake${n === 1 ? "" : "s"}, every ${everyS}s (TCP, INFO, TLS; no credentials)`);
+  const results: Awaited<ReturnType<typeof probeBroker>>[] = [];
+  let stop = false;
+  const onInt = () => (stop = true);
+  process.once("SIGINT", onInt);
+  try {
+    for (let i = 0; i < n && !stop; i++) {
+      if (i) await new Promise((r) => setTimeout(r, everyS * 1000));
+      if (stop) break;
+      const r = await probeBroker(target);
+      results.push(r);
+      const at = new Date().toTimeString().slice(0, 8);
+      console.log(`${at} ${String(r.ms).padStart(5)}ms ${r.ok ? "ok" : `${r.kind} (${r.detail})`}`);
+    }
+  } finally {
+    process.off("SIGINT", onInt);
+  }
+  console.log(`${space}: ${summaryText(summarizeResults(results))}`);
 }
 
 const meshCommand: Command = {

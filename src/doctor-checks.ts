@@ -47,6 +47,7 @@ import { LAUNCHER_TEMPLATE, bakedRepo, jobEntry, renderLauncher, treeProblem } f
 import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, releasePath, releasesDir, releasesInUse } from "./release.ts";
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
 import { gatewayStatePath, probeTunnel, recentRestarts, tunnelConfPath, tunnelLogPath, tunnelSpec } from "./broker-tunnel.ts";
+import { judgeLink, linkProbePath, readLinkStore } from "./broker-link.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
 import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath, unlessRefused } from "./session.ts";
@@ -1337,6 +1338,21 @@ async function checkTunnelClient(ctx: DoctorCtx, s: string, rec: RemoteMesh): Pr
   }];
 }
 
+/** What the keeper's broker link probes measured (src/broker-link.ts): last hour + 24h, failures by kind, slow, p90.
+ *  A file read only — offline too. No data says why, never a 0. */
+export function checkBrokerLink(ctx: DoctorCtx, s: string): Row[] {
+  const id = "broker.link";
+  const used = ownManagers(ctx, s).length > 0 || mailboxProcs(ctx, s).length > 0;
+  let store: ReturnType<typeof readLinkStore>;
+  try {
+    store = readLinkStore(s, ctx.pawHome);
+  } catch (e) {
+    return [{ id, space: s, status: "fail", fact: strip((e as Error).message), items: [linkProbePath(s, ctx.pawHome)] }];
+  }
+  const j = judgeLink(store, ctx.now, used);
+  return [{ id, space: s, status: j.status, fact: j.fact, ...(j.status !== "ok" ? { command: `paw mesh probe ${s} --n 20  (an on-demand soak of the same handshake)` } : {}) }];
+}
+
 export function checkSigner(ctx: DoctorCtx, s: string, rec: RemoteMesh): Row[] {
   const tilde = tildeOf(ctx.home);
   const auth = join(rec.root, ".cotal", "auth", "auth.json");
@@ -1890,6 +1906,7 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
           ["name", () => checkName(ctx, s, rec!)],
           ["broker.renewal", () => checkBrokerRenewal(ctx, s, rec!)],
           ["broker.creds", () => checkBrokerCreds(ctx, s, rec!)],
+          ["broker.link", () => checkBrokerLink(ctx, s)],
           ...(rec.tunnel ? ([["broker.tunnel", () => checkBrokerTunnel(ctx, s, rec!)]] as Array<[string, () => Promise<Row[]>]>) : []),
         ] as Array<[string, () => Row[] | Promise<Row[]>]>)
       : []),
