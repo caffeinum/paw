@@ -4,8 +4,8 @@
  *
  *   1 a kit agent opted in (`hibernate: 3h`) answers a DM; `paw sleep --sweep --dry-run` judges it by its
  *     own transcript ("idle Nm < 180m"), not "harness kit not supported"
- *   2 a command it backgrounded in its shell (`sleep 600 &`, a child of kit's persistent bash) keeps it
- *     awake: `paw sleep <n> --now` refuses, naming the process; killed → the sleep goes through
+ *   2 a command it started detached (`nohup sleep 611 &`): kit runs every bash call as its own process,
+ *     so the job is not kit's child — it neither blocks `paw sleep <n> --now` nor dies with kit's seat
  *   3 asleep: the `kit run` seat is gone, the sleep record is written, the stand-in holds the name
  *   4 a DM to the stand-in wakes it: `kit run … --resume <pin>` (same session, kitArgs kept), it answers,
  *     and the new turn lands in the SAME transcript as the turn before the sleep
@@ -120,23 +120,24 @@ try {
   const dry = paw("sleep", "--sweep", "--dry-run", "-v"); // -v: per-agent reasons (the plain report only names sleepers)
   ok("dry run judges the kit agent by its transcript (idle < 3h), not 'harness not supported'", dry.code === 0 && new RegExp(`${A}: .*idle \\d+m < 180m`).test(dry.out), dry.out.trim() + dry.err.trim());
 
-  // ── 2 a backgrounded command keeps it awake ──────────────────────────────────────────────────
-  const bg = JSON.stringify([{ name: "bash", args: JSON.stringify({ command: "sleep 611 >/dev/null 2>&1 &" }) }]);
-  ok("it backgrounds a command in its shell", !!(await dmAndWait(`FAKE: ${bg}`, "FAKE-REPLY")));
+  // ── 2 a detached command outlives the call ────────────────────────────────────────────────────
+  // kit runs every bash call as its own process (freehand): a `&` job is detached from kit, so it
+  // neither keeps the agent awake nor dies with kit's seat when the agent sleeps.
+  const bg = JSON.stringify([{ name: "bash", args: JSON.stringify({ command: "nohup sleep 611 >/dev/null 2>&1 &" }) }]);
+  ok("it starts a detached command", !!(await dmAndWait(`FAKE: ${bg}`, "FAKE-REPLY")));
   await until(() => (peer(A)?.status === "idle" ? true : undefined), 30_000, 200);
   bgPid = (await until(() => procs().find((p) => p.cmd === "sleep 611"), 10_000, 200))?.pid;
-  ok("…`sleep 611` runs under kit's shell", !!bgPid);
-  const refused = paw("sleep", A, "--now");
-  ok("paw sleep --now refuses, naming the process under kit", refused.code !== 0 && /process\(es\) running under kit: \d+ sleep 611/.test(refused.err), tail(refused.err));
-  if (bgPid) process.kill(bgPid, "SIGTERM");
-  bgPid = undefined;
-  await sleep(500);
+  ok("…`sleep 611` is running", !!bgPid);
 
   // ── 3 asleep ─────────────────────────────────────────────────────────────────────────────────
   const slept = paw("sleep", A, "--now");
-  ok("with nothing running, paw sleep --now puts it to sleep", slept.code === 0 && /asleep/.test(slept.out), tail(slept.out + slept.err));
+  ok("paw sleep --now puts it to sleep (the detached job does not block it)", slept.code === 0 && /asleep/.test(slept.out), tail(slept.out + slept.err));
   ok("the `kit run` seat is gone", !!(await until(() => (kitProc(A) ? undefined : true), 20_000, 300)));
   ok("the sleep record is written", isAsleep(space, A));
+  const alive = (pid?: number) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } };
+  ok("…and the detached job outlived kit's seat", alive(bgPid), String(bgPid));
+  if (bgPid) process.kill(bgPid, "SIGTERM");
+  bgPid = undefined;
   ok("the stand-in holds the name", !!(await until(() => standInHolder(space, A) ?? undefined, 30_000, 500)), String(standInHolder(space, A)));
   const before = readFileSync(transcript, "utf8");
 
