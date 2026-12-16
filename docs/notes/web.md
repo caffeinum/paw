@@ -440,6 +440,9 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 | `POST /api/read` | allowed | clears unread (forward-only cursor) |
 | `POST /api/upload` | allowed | the photo button (images only, size cap, generated name) |
 | `GET /api/file` | allowed | still only paths in your own conversation (or uploaded here) |
+| `GET /api/push/key` | allowed | the VAPID PUBLIC key (never the private one) |
+| `POST /api/push/subscribe` | allowed, **push-service endpoints only** | the phone's PushSubscription; an endpoint off Apple/Google/Mozilla/Microsoft's push hosts is 400 (the daemon POSTs to it) |
+| `POST /api/push/unsubscribe` | allowed | `{endpoint}` |
 | `POST /api/bash` | **403, own reason** | `!cmd` = arbitrary shell |
 | `POST /api/invite` | 403 | DMs agents on your behalf in bulk; channel admin |
 | `/api/companies`, `/api/company/*` | 403 | creates companies / spawns agents (lifecycle) |
@@ -450,10 +453,10 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 | `/api/office` | 403 | carries the office viewer key |
 | `/api/prs`, `/api/pr/*`, `/api/pr-info` | 403 | gh network calls on the shared token; not needed |
 | `/api/channel/*` (GET/POST), `/api/channel-unread` | 403 | channels are not in the phone UI |
-| `/ws` | allowed, **DMs + status only** | a tailnet socket gets no channel posts and no channel list in status frames (`forTailnet`), matching the http side |
+| `/ws` | allowed, **DMs + status only** | a tailnet socket gets no channel posts and no channel list in status frames (`forTailnet`), matching the http side; the client may send ≤1KB JSON text frames: `{type:"ping"}` (answered `{type:"pong"}`) and `{type:"presence", chat, visible}` (push suppression) |
 | `/api/village` | 403 | not needed |
 | anything new | 403 | allowlist |
-| static (`/m`, `/m.js`, `/manifest.webmanifest`, icons, …) | allowed | no secrets in the bundle; `/` redirects to `/m` |
+| static (`/m`, `/m.js`, `/sw.js`, `/manifest.webmanifest`, icons, …) | allowed | no secrets in the bundle; `/` redirects to `/m` |
 
 ### Client (`web/app/m.html`, `m.js`, `m-model.js`)
 
@@ -461,18 +464,90 @@ No build, vanilla modules like the rest; reuses `md.js`, `read-state.js` (per-me
 the cursor is one number for the whole inbox) and `pending.js` (optimistic rows retired by the echo).
 Optimistic send with a pending/failed state (tap to retry), live `/ws` frames, reconnect + `/api/inbox`
 re-read on every `/ws` open and on `visibilitychange`/`focus`/`pageshow` (the tail never replays a gap;
-iOS kills the socket in the background). A pending send is stamped with the newest identical send
+iOS kills the socket in the background). One re-read at a time (a resume fires all three events).
+
+Liveness: iOS freezes a backgrounded page and drops its TCP silently, and the socket can still read OPEN
+on resume. So a page hidden for >5s drops its socket and dials again on resume, and while visible it sends
+`{type:"ping"}` every 25s — no `{type:"pong"}` within 10s = a dead socket, reconnect. (A browser cannot
+send a WS ping frame, hence the text frame; `readClientFrames` hands ≤1KB unfragmented text frames to the
+server.) Every request has a timeout (15s, uploads 60s), so a send on a dead link turns into the failed
+state instead of `Sending…` forever.
+
+Usability: the screens are sized to the VISUAL viewport (`--vvh`/`--vvtop` from `visualViewport`) because
+iOS ignores `interactive-widget=resizes-content` — the keyboard would otherwise cover the composer or
+scroll the header away; the page is put back at 0 when the keyboard closes. Send keeps the keyboard up
+(pointerdown is cancelled on the button). Opening a chat lands on its newest message. `#msgs` is patched
+item by item (keyed by message), so a new message doesn't re-download every image above it; the list is
+re-rendered only when its HTML changes (a 10s status frame used to eat taps). Per-chat drafts: text in
+localStorage (`paw.m.draft.<name>`), staged photos in memory. "Loading…" until the first read (never a
+false "No agents yet."). Errors in words (`plainError`: "dev isn't on this space", "No connection", "Not
+allowed from this device"; the raw text in `title`); the chat header shows connecting…/offline; a banner
+under the list header while paw can't be reached. A failed bubble stays blue with a red "!" and a 44px
+"Tap to retry" row; "Delivered" under your last message while it is the newest; a typing bubble while the
+agent is working (`busy`); the tail only on the last bubble of a run, a wider gap where the speaker
+changes. Photo upload errors stay on the chip (no `alert()`). Left-edge swipe = back. App icon badge =
+the unread count (`setAppBadge`). A pending send is stamped with the newest identical send
 already shown (`priorEcho`), so resending "ok" isn't retired by the earlier "ok"; a failed send always
 returns to the screen. Photos are
 re-encoded on the phone to a ≤2048px JPEG, uploaded, then sent with the `📷 [Image #N] <path>` convention.
 Safe-area insets, `viewport-fit=cover`, dark mode via `prefers-color-scheme`, ≥44px tap targets.
 Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in `check:web-tailnet`.
 
+### Push
+
+An agent's DM to you rings the phone even with the app closed. Web Push, hand-rolled on node:crypto
+(`src/push.ts`: RFC 8291 aes128gcm + RFC 8292 VAPID, no dependency — `check:web-push` reproduces RFC 8291's
+worked example byte for byte).
+
+Setup (iOS 16.4+, the Home Screen app only — Safari tabs have no PushManager):
+1. Open the installed app. A row at the top of the list says **Turn on notifications** — tap it (iOS
+   asks only from a tap) and Allow. **Not now** hides the row for good on that phone (localStorage); the
+   way back is iOS Settings → Notifications after a fresh install of the Home Screen app.
+2. That's it: the app subscribes and posts the subscription to `/api/push/subscribe`. On every launch
+   with permission granted it checks its subscription against the server's key and re-subscribes if it
+   is missing or was made for another key (Safari does not fire `pushsubscriptionchange`).
+
+Server side:
+- Only the `paw web` started with `--tailnet-host` sends (a second `paw web` on the same space has no
+  pusher, so no double buzz). Without it the push routes answer 501.
+- `spaces/<s>/push/` (0700): `vapid.json` (the keypair, made on first use by temp file + hard link so two
+  daemons can't race) and `subscriptions.json` (≤10, deduped by endpoint, written atomically under a
+  lock). Both 0600; any other mode is REFUSED loudly, never repaired. The private key is never printed.
+  Rotate: delete `vapid.json` and restart paw web — every phone re-subscribes on its next launch.
+- VAPID `sub` = `https://<tailnet host>` (Apple refuses a missing one with BadJwtToken; no email).
+- What rings: the live tap only (never a history re-read), an inbound DM to you (`dir: "in"`) — never your
+  own sends, channel posts or agent↔agent traffic (the conversation store doesn't hold those), deduped by
+  message key (a tap can deliver twice). Payload `{agent, preview ≤120 chars (m-model preview: a photo is
+  "📷 Photo"), unread, url: "/m#/c/<agent>"}`; headers TTL 1 day, Urgency high, Topic = the agent (≤32
+  base64url chars — an offline phone gets each agent's newest, not a backlog).
+- Suppression: `/m` sends `{type:"presence", chat, visible}` on every route change, visibility change,
+  socket open and ping. A push for agent X is dropped only while some socket reported X on a visible page
+  within the last 40s (`PRESENCE_FRESH_MS`) — a zombie socket from a backgrounded phone must not mute it.
+- Responses: 404/410 → that subscription is removed (logged); 413 → once more with a 40-char preview;
+  429 → once more after Retry-After (≤5 min); anything else → a red log line with status + the service's
+  reason, never the endpoint (a bearer URL).
+
+Client (`web/app/sw.js`, scope `/`): every push shows a notification (iOS revokes subscriptions whose
+pushes show nothing), tag `paw-<agent>` (one per agent, replaced), and sets the app badge from `unread`.
+Tapping it focuses the open app and routes to the chat, or opens `/m#/c/<agent>`. The service worker also
+keeps the `/m` shell (network first, cached copy only when paw is unreachable), so a launch with no
+connection shows the app saying "offline" instead of Safari's error page; `/api/*` and `/ws` are never
+touched by it.
+
+Untested here: a real iPhone receiving a push from Apple's service. The encryption is pinned to the RFC
+vector, the JWT verifies, and `scripts/e2e-web-push.ts` runs the whole path against a local stand-in.
+
 ### Not in this PR (follow-ups)
 
-- Service worker / offline shell and Web Push (iOS supports push for home-screen PWAs; needs a VAPID key
-  and a push sender in the daemon).
 - `--tailnet-*` in the launchd web plist (`paw launchd`) — today the flags are passed by hand.
+- `apple-mobile-web-app-status-bar-style: black-translucent` (header under the status bar): left at
+  `default` — on iOS black-translucent draws WHITE status-bar text, unreadable over the light header;
+  needs a device check per scheme first.
 
-Test: `check:web-tailnet` (flags, the gate, every refused route vs loopback, /ws Origin + login, /m +
-manifest + icon, the model).
+Test: `check:web-tailnet` (flags, the gate, every refused route vs loopback incl. the push routes, /ws
+Origin + login, /m + manifest + icon + sw.js, the model incl. runPositions/plainError, m.js wiring),
+`check:web-push` (RFC 8291 vector, VAPID JWT, 0600 files + refused modes, endpoint allowlist, which DMs
+ring, presence suppression + expiry, 404/410 pruning, ping/pong, the routes), and the isolated
+`scripts/e2e-web-push.ts` (own nats-server, real `paw web --tailnet-host`, a fake agent seat DMs you →
+the stand-in push service gets one decryptable request):
+`PAW_HOME=$(mktemp -d) PAW_SPACE=pushe2e-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) node scripts/e2e-web-push.ts`.

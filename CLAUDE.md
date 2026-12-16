@@ -499,6 +499,10 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   login gets in, a proxied request can never pass as loopback, and an ALLOWLIST of routes applies — `/api/bash`
   stays off there, as does anything that runs commands, changes agents' lifecycle or reads files beyond your own
   attachments. `check:web-tailnet`. → [web.md#paw-web](docs/notes/web.md#paw-web), [web.md#phone-tailnet](docs/notes/web.md#phone-tailnet)
+- `src/push.ts` + `web/app/sw.js` — Web Push for `/m`, hand-rolled (RFC 8291 aes128gcm + VAPID on node:crypto): keys +
+  subscriptions 0600 in `spaces/<s>/push/` (wrong mode refused), only the `--tailnet-host` daemon sends, live tap only,
+  inbound DMs only, suppressed while a phone reports that chat visible (<40s), 404/410 prune; endpoints only on known push
+  hosts. `check:web-push`, `scripts/e2e-web-push.ts`. → [web.md#push](docs/notes/web.md#push)
 - `paw web` re-execs itself under node when the CLI is bun. → [web.md#node-re-exec](docs/notes/web.md#node-re-exec)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)

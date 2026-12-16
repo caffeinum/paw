@@ -113,6 +113,7 @@ import { bangNoFolder, elsewhereBang, runsElsewhere } from "./hosted.ts";
 import { isRemoteSpace, pawServer } from "./server.ts";
 import { officeEmbed, type OfficeEmbed } from "./office-link.ts";
 import { logConn } from "./conn-state.ts";
+import { PRESENCE_FRESH_MS, Pusher, type PushRoutes } from "./push.ts";
 
 /** 7788, NOT 7799 — `cotal web` owns 7799 and running both at once is the normal case, not a clash. */
 const DEFAULT_PORT = 7788;
@@ -377,14 +378,14 @@ export function gate(headers: Record<string, string | string[] | undefined>, por
  * What the phone may reach. An ALLOWLIST, so a route added later is off on the tailnet until someone
  * decides otherwise — the per-route reasoning is in docs/notes/web.md "Phone (tailnet)".
  */
-const TAILNET_API = new Set(["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file"]);
+const TAILNET_API = new Set(["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe"]);
 
 /** Why a tailnet request for `path` is refused, or undefined when the phone may use it. */
 export function tailnetRefusal(path: string): string | undefined {
   if (!path.startsWith("/api/")) return undefined;
   if (path === "/api/bash") return "paw: !cmd (/api/bash) is off over the tailnet — it runs shell commands; run it from paw web on the machine itself";
   if (TAILNET_API.has(path)) return undefined;
-  return `paw: ${path} is not available over the tailnet — the phone chat gets status, inbox, dm, read, upload and file only`;
+  return `paw: ${path} is not available over the tailnet — the phone chat gets status, inbox, dm, read, upload, file and push only`;
 }
 
 /* ── the conversation ─────────────────────────────────────────────────────────────────────────── */
@@ -1039,6 +1040,8 @@ function textFrame(payload: string): Buffer {
   return Buffer.concat([header, data]);
 }
 
+const CLIENT_TEXT_CAP = 1024;
+
 function controlFrame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([Buffer.from([0x80 | opcode, payload.length]), payload]);
 }
@@ -1046,15 +1049,17 @@ function controlFrame(opcode: number, payload: Buffer): Buffer {
 /**
  * Consume whole frames from a client, returning the unparsed remainder.
  *
- * The contract has no client→server messages, so data frames are discarded — but they still have to be
- * PARSED, because a frame left unconsumed leaves the stream misaligned and every later frame is
+ * The only client→server messages are small JSON text frames (≤{@link CLIENT_TEXT_CAP} bytes, the
+ * phone's ping and presence), handed to `onText`; other data frames are discarded — but they still have
+ * to be PARSED, because a frame left unconsumed leaves the stream misaligned and every later frame is
  * garbage. Ping is answered (a browser's keepalive) and close ends the socket.
  */
-function readClientFrames(input: Buffer, socket: Socket): Buffer {
+export function readClientFrames(input: Buffer, socket: Socket, onText?: (text: string) => void): Buffer {
   let buf = input;
   for (;;) {
     if (buf.length < 2) return buf;
-    const opcode = buf[0] & 0x0f;
+    const buf0 = buf[0];
+    const opcode = buf0 & 0x0f;
     const masked = (buf[1] & 0x80) !== 0;
     let len = buf[1] & 0x7f;
     let offset = 2;
@@ -1094,7 +1099,9 @@ function readClientFrames(input: Buffer, socket: Socket): Buffer {
       return Buffer.alloc(0);
     }
     if (opcode === 0x9) socket.write(controlFrame(0xa, payload));
-    // 0x0/0x1/0x2 (client data) and 0xa (pong) carry nothing this API consumes.
+    // A browser cannot send a WS ping, so the phone's liveness check and presence ride text frames.
+    // Unfragmented and small only; anything else (0x0/0x2, a pong) carries nothing this API consumes.
+    if (opcode === 0x1 && (buf0 & 0x80) !== 0 && payload.length <= CLIENT_TEXT_CAP) onText?.(payload.toString("utf8"));
   }
 }
 
@@ -1113,6 +1120,8 @@ export interface WebDeps {
   dm: (to: string, text: string, opts?: { byName?: boolean }) => Promise<{ name: string }>;
   /** The phone path (see {@link Tailnet}). Absent = loopback only, exactly as before. */
   tailnet?: Tailnet;
+  /** Web Push for the phone (src/push.ts). Absent = the push routes answer 501. */
+  push?: PushRoutes;
   /** Multicast to a channel. Doubles as channel CREATION — cotal has no separate create step.
    *  OPTIONAL so a fixture that predates it still satisfies WebDeps (same courtesy the channel deps
    *  were added with) — a server without it answers 501 rather than pretending to post. */
@@ -1166,6 +1175,8 @@ export interface WebServer {
   broadcast(payload: unknown): void;
   /** Open websocket clients right now. */
   clientCount(): number;
+  /** Has a socket reported, within PRESENCE_FRESH_MS, that it shows `agent`'s chat on a visible page? */
+  viewing(agent: string): boolean;
   close(): Promise<void>;
 }
 
@@ -1191,6 +1202,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
   /** Paths this daemon wrote for the operator (see /api/upload) — servable without waiting for the
    *  mesh echo that would otherwise be the only evidence. */
   const uploaded = new Set<string>();
+  /** What each socket last said it shows: `{type:"presence"}` from /m. Read by {@link WebServer.viewing}. */
+  const presence = new Map<Socket, { chat: string | null; visible: boolean; at: number }>();
   /** The newest status frame, replayed to a socket the moment it connects so a freshly-opened tab
    *  renders populated instead of blank-until-the-next-tick. */
   let lastStatus: unknown;
@@ -1241,6 +1254,33 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           const limit = limitParam === null ? INBOX_DEFAULT_LIMIT : Number(limitParam);
           if (!Number.isInteger(limit) || limit < 1) return sendJson(res, 400, { error: "paw: limit needs a positive integer" });
           return sendJson(res, 200, await deps.channel(name, limit));
+        }
+
+        // Web Push for the phone (src/push.ts, docs/notes/web.md "Push"). Only the public key leaves.
+        if (path.startsWith("/api/push/")) {
+          const pusher = deps.push;
+          if (!pusher) return sendJson(res, 501, { error: "paw: push is off — it runs on the paw web started with --tailnet-host" });
+          if (path === "/api/push/key" && req.method === "GET") return sendJson(res, 200, { publicKey: pusher.publicKey() });
+          if ((path === "/api/push/subscribe" || path === "/api/push/unsubscribe") && req.method === "POST") {
+            let body: unknown;
+            try {
+              body = JSON.parse(await readBody(req, 8192));
+            } catch {
+              return sendJson(res, 400, { error: "paw: body must be a JSON push subscription" });
+            }
+            try {
+              if (path === "/api/push/subscribe") {
+                pusher.subscribe(body, String(req.headers["user-agent"] ?? ""));
+                return sendJson(res, 200, { ok: true });
+              }
+              return sendJson(res, 200, { removed: pusher.unsubscribe(body) });
+            } catch (e) {
+              const msg = (e as Error).message;
+              // A bad subscription is the caller's; a store that can't be read (wrong mode) is ours.
+              return sendJson(res, /must be mode|is not a list/.test(msg) ? 500 : 400, { error: msg });
+            }
+          }
+          return sendJson(res, 404, { error: `paw: no such push route ${req.method} ${path}` });
         }
 
         if (path === "/api/inbox") {
@@ -1710,10 +1750,25 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
     socket.setNoDelay(true);
 
     let pending: Buffer = head?.length ? Buffer.from(head) : Buffer.alloc(0);
+    const onText = (text: string): void => {
+      let f: { type?: unknown; chat?: unknown; visible?: unknown };
+      try {
+        f = JSON.parse(text) as typeof f;
+      } catch {
+        return;
+      }
+      if (f?.type === "ping") socket.write(textFrame(JSON.stringify({ type: "pong" })));
+      if (f?.type === "ping" || f?.type === "presence") {
+        const prev = presence.get(socket);
+        if (f.type === "presence") presence.set(socket, { chat: typeof f.chat === "string" ? f.chat : null, visible: f.visible === true, at: Date.now() });
+        else if (prev) prev.at = Date.now(); // a ping re-affirms the last presence (the page is alive and answering)
+      }
+    };
     socket.on("data", (chunk: Buffer) => {
-      pending = readClientFrames(Buffer.concat([pending, chunk]), socket);
+      pending = readClientFrames(Buffer.concat([pending, chunk]), socket, onText);
     });
     const drop = (): void => {
+      presence.delete(socket);
       sockets.delete(socket);
       clientsChanged();
     };
@@ -1794,6 +1849,11 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
       clientsChanged();
     },
     clientCount: () => sockets.size,
+    viewing(agent: string): boolean {
+      const now = Date.now();
+      for (const [s, p] of presence) if (!s.destroyed && p.visible && p.chat === agent && now - p.at < PRESENCE_FRESH_MS) return true;
+      return false;
+    },
     async close(): Promise<void> {
       for (const s of sockets) s.destroy();
       sockets.clear();
@@ -1930,12 +1990,25 @@ async function web(argv: string[]): Promise<void> {
   };
 
   let served: WebServer | undefined;
+  const pusher = tailnet
+    ? new Pusher({
+        space,
+        subject: `https://${tailnet.host}`,
+        viewing: (agent) => {
+          if (!served) throw new Error("paw: push asked who is viewing before the server was up");
+          return served.viewing(agent);
+        },
+        unread: () => unreadCount(convo.entries(), webCursor(space)),
+        log: (line) => console.error(c.red(line)),
+      })
+    : undefined;
   try {
     await convo.reconcile(); // the backlog, before the first client can ask for it
     reconciledAt = Date.now();
     served = await startWebServer({
       port,
       tailnet,
+      push: pusher,
       space,
       convo,
       // The poller's snapshot, not a fresh collect: a page refresh must not cost a control round-trip
@@ -2068,6 +2141,9 @@ async function web(argv: string[]): Promise<void> {
     throw e;
   }
   const push = served;
+  // Only the daemon serving the phone sends: a second `paw web` on the same space has no tailnet
+  // flags, so it can't double-buzz the phone.
+  const ringer = pusher;
 
   // Live path: instant, ephemeral, non-contending — and wrapped, because core does not try/catch this
   // handler and one throw would kill the feed for the life of the process.
@@ -2078,6 +2154,7 @@ async function web(argv: string[]): Promise<void> {
       // carries `channel`, which is how the client routes it — and what keeps it out of `unreadCount`.
       const dmEntry = convo.accept(m);
       if (dmEntry) push.broadcast({ type: "message", entry: dmEntry });
+      if (dmEntry && ringer) void ringer.notify(dmEntry);
       const chEntry = channels.accept(m);
       if (chEntry) push.broadcast({ type: "message", entry: chEntry });
       village.note(m); // record DM edges + last-spoken lines for the Village view
