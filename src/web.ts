@@ -1007,6 +1007,12 @@ async function readBody(req: IncomingMessage, cap = 1024 * 1024): Promise<string
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** A JSON body that must be an object: `null`, an array or a bare value is as malformed as bad JSON (400, not a TypeError's 500). */
+function jsonObject(text: string): Record<string, unknown> {
+  const v: unknown = JSON.parse(text);
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new SyntaxError("paw: body is not a JSON object");
+  return v as Record<string, unknown>;
+}
 /** A body that didn't parse: 413 when it was over the cap (a long paste reads "too long", not "not JSON"), else 400 with `shape`. */
 function badBody(res: Responder, e: unknown, shape: string): void {
   if (e instanceof BodyTooLarge) return sendJson(res, 413, { error: `paw: that is too long — the limit is ${Math.floor(e.cap / 1024)} KB` });
@@ -1261,7 +1267,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if ((path === "/api/push/subscribe" || path === "/api/push/unsubscribe") && req.method === "POST") {
             let body: unknown;
             try {
-              body = JSON.parse(await readBody(req, 8192));
+              body = jsonObject(await readBody(req, 8192));
             } catch (e) {
               return badBody(res, e, "paw: body must be a JSON push subscription");
             }
@@ -1394,7 +1400,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
             if (req.method === "POST") {
               let body: { op?: unknown; id?: unknown; title?: unknown; description?: unknown; status?: unknown; reason?: unknown; parent?: unknown; text?: unknown; assignee?: unknown; labels?: unknown; addLabels?: unknown; removeLabels?: unknown };
               try {
-                body = JSON.parse(await readBody(req)) as typeof body;
+                body = jsonObject(await readBody(req)) as typeof body;
               } catch (e) {
                 return badBody(res, e, "paw: body must be JSON");
               }
@@ -1477,7 +1483,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
               if (req.method === "POST") {
                 let body: Record<string, unknown>;
                 try {
-                  body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+                  body = jsonObject(await readBody(req)) as Record<string, unknown>;
                 } catch (e) {
                   return badBody(res, e, "paw: body must be JSON");
                 }
@@ -1499,7 +1505,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
             if (req.method === "POST") {
               let body: Record<string, unknown>;
               try {
-                body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+                body = jsonObject(await readBody(req)) as Record<string, unknown>;
               } catch (e) {
                 return badBody(res, e, "paw: body must be JSON {op, …}");
               }
@@ -1546,7 +1552,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/channel-unread is POST {seen}" });
           if (!deps.channelActivity) return sendJson(res, 404, { error: "paw: channel activity is not wired on this daemon" });
           let body: { seen?: unknown };
-          try { body = JSON.parse(await readBody(req)) as { seen?: unknown }; } catch (e) { return badBody(res, e, "paw: body must be JSON {seen}"); }
+          try { body = jsonObject(await readBody(req)) as { seen?: unknown }; } catch (e) { return badBody(res, e, "paw: body must be JSON {seen}"); }
           const seen: Record<string, number> = {};
           if (body.seen && typeof body.seen === "object") for (const [k, v] of Object.entries(body.seen as Record<string, unknown>)) if (typeof v === "number" && Number.isFinite(v)) seen[k] = v;
           return sendJson(res, 200, { activity: deps.channelActivity(seen) });
@@ -1594,7 +1600,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/read is POST — marking mail read is not something a link can do" });
           let body: { ts?: unknown };
           try {
-            body = JSON.parse(await readBody(req)) as { ts?: unknown };
+            body = jsonObject(await readBody(req)) as { ts?: unknown };
           } catch (e) {
             return badBody(res, e, "paw: body must be JSON {ts}");
           }
@@ -1634,7 +1640,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
             return sendJson(res, 400, { error: "paw: a channel name is letters, digits, dash or underscore" });
           let body: { text?: unknown };
           try {
-            body = JSON.parse(await readBody(req)) as { text?: unknown };
+            body = jsonObject(await readBody(req)) as { text?: unknown };
           } catch (e) {
             return badBody(res, e, "paw: body must be JSON {text}");
           }
@@ -1653,7 +1659,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/bash is POST — running a command is not something a link can do" });
           let body: { agent?: unknown; command?: unknown };
           try {
-            body = JSON.parse(await readBody(req)) as { agent?: unknown; command?: unknown };
+            body = jsonObject(await readBody(req)) as { agent?: unknown; command?: unknown };
           } catch (e) {
             return badBody(res, e, "paw: body must be JSON {agent, command}");
           }
@@ -1682,7 +1688,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/invite is POST — an invite is not something a link can do" });
           let body: { channel?: unknown; names?: unknown };
           try {
-            body = JSON.parse(await readBody(req)) as { channel?: unknown; names?: unknown };
+            body = jsonObject(await readBody(req)) as { channel?: unknown; names?: unknown };
           } catch (e) {
             return badBody(res, e, "paw: body must be JSON {channel, names}");
           }
@@ -1701,7 +1707,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/dm is POST — a send is not something a link can do" });
           let body: { to?: unknown; text?: unknown };
           try {
-            body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown };
+            body = jsonObject(await readBody(req)) as { to?: unknown; text?: unknown };
           } catch (e) {
             return badBody(res, e, "paw: body must be JSON {to, text}");
           }
