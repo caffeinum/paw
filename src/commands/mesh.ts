@@ -37,6 +37,7 @@ import { checkFlyApp, checkHumanName, checkRemoteServer, checkSpaceName, listRem
 import { writeJson } from "../stdout.ts";
 import { checkSignerRoot } from "../signer-root.ts";
 import { readAgentType, readSandbox } from "../session.ts";
+import { kitBinPath, kitTlsFlagProblem } from "../kit.ts";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -66,20 +67,24 @@ export interface MeshArgs {
   json: boolean;
 }
 
-/** The space's live personas a tunnel strands: sandboxed seats (a VM can't reach the host's 127.0.0.1) and kit seats
- *  (no TLS server name, #187). Read from `<PAW_HOME>/spaces/<space>/personas/*.md`. */
-export function tunnelStrandedPersonas(space: string, home = process.env.PAW_HOME?.trim() || join(homedir(), ".paw")): Array<{ name: string; why: "sandboxed" | "kit" }> {
+/** The space's personas a TLS server name strands (a tunnel's `tls://127.0.0.1:<port>`, a pinned address — #187): kit
+ *  agents whose kit binary (the host one, or the linux one in the VM) predates `--tls-servername`. Sandboxed claude
+ *  seats are not stranded any more: the gateway + VM loopback relays carry them to the tunnel. Read from
+ *  `<PAW_HOME>/spaces/<space>/personas/*.md`. */
+export function tlsStrandedPersonas(space: string, home = process.env.PAW_HOME?.trim() || join(homedir(), ".paw"), env: NodeJS.ProcessEnv = process.env): Array<{ name: string; why: string }> {
   const dir = join(home, "spaces", space, "personas");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".md"))
     .sort()
-    .flatMap((f): Array<{ name: string; why: "sandboxed" | "kit" }> => {
+    .flatMap((f) => {
       const file = join(dir, f);
-      const name = f.slice(0, -3);
-      if (readSandbox(file)) return [{ name, why: "sandboxed" }];
-      if (readAgentType(file) === "kit") return [{ name, why: "kit" }];
-      return [];
+      if (readAgentType(file) !== "kit") return [];
+      const sandboxed = readSandbox(file) !== undefined;
+      const host = kitBinPath(env);
+      if (!sandboxed && !existsSync(host)) return [];
+      const why = kitTlsFlagProblem(sandboxed, host, env);
+      return why ? [{ name: f.slice(0, -3), why }] : [];
     });
 }
 
@@ -147,8 +152,8 @@ async function mesh(argv: string[]): Promise<void> {
   }
   if (args.verb === "rm") {
     const { managerProcs, mailboxProcs } = await import("../lifecycle.ts");
-    const { tunnelProcs } = await import("../broker-tunnel.ts");
-    if (managerProcs(space).length || mailboxProcs(space).length || tunnelProcs(space).length)
+    const { tunnelProcs, gatewayProcs } = await import("../broker-tunnel.ts");
+    if (managerProcs(space).length || mailboxProcs(space).length || tunnelProcs(space).length || gatewayProcs(space).length)
       throw new Error(`paw: space "${space}" still has paw daemons running — \`paw down --space ${space}\` first`);
     if (!removeRemoteMesh(space)) throw new Error(`paw: space "${space}" has no remote record`);
     return console.log(`✓ "${space}" is no longer a remote mesh (the signer under its root was left alone)`);
@@ -202,13 +207,13 @@ async function mesh(argv: string[]): Promise<void> {
   });
   console.log(`✓ space "${space}" → ${server}${args.tlsServername ? ` (TLS verified as ${args.tlsServername})` : ""} (signer under ${root}), you are "${human ?? HUMAN_PEER}" there`);
   console.log(`  record: ${path}`);
-  if (tunnel) {
-    const stranded = tunnelStrandedPersonas(space);
+  if (args.tlsServername) {
+    const stranded = tlsStrandedPersonas(space);
     if (stranded.length)
       console.error(
-        `⚠ paw: on a tunneled "${space}" these agents can't run any more — they stay down until the space is off the tunnel:\n` +
-          stranded.map((p) => `    ${p.name.padEnd(20)} ${p.why === "sandboxed" ? "sandboxed: the VM's 127.0.0.1 is not the host's tunnel end" : "kit: no TLS server name option (#187)"}`).join("\n") +
-          `\n  run them unsandboxed / as claude, or roll the space back (docs/notes/remote-mesh.md#wireguard-tunnel)`,
+        `⚠ paw: on "${space}" (verified as ${args.tlsServername}) these kit agents can't start until their kit is rebuilt:\n` +
+          stranded.map((p) => `    ${p.name.padEnd(20)} ${p.why}`).join("\n") +
+          `\n  rebuild them first, or roll the space back (docs/notes/remote-mesh.md#sandboxed-and-kit-seats)`,
       );
   }
   if (tunnel) console.log(`  broker tunnel: wireproxy ${server.replace("tls://", "")} → ${tunnel.target} over WireGuard (${tunnel.wgConfig}); paw starts and supervises it`);

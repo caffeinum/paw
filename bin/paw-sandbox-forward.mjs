@@ -106,9 +106,14 @@ function listenOn(host, port) {
 /**
  * Start forwarding. `transport` = { listListening(): Promise<{port,addrs}[]>, relay(host, port): ChildProcess }
  * (containerTransport by default). `note(msg)` logs to launcher.log; `stateFile` (optional) is rewritten with
- * `{ container, ports, skipped }` on every change and removed on stop. Returns { stop(), poll(), forwarded(), skipped(), addresses() }.
+ * `{ container, ports, skipped }` on every change and removed on stop. `exclude`: ports NEVER forwarded, whatever the
+ * host's port does — the broker tunnel's (a tunneled space's VM listens on it for its own seat, bin/paw-vm-loopback.mjs;
+ * forwarding it while wireproxy restarts would loop the host's tunnel end into the VM and keep wireproxy off its port).
+ * Returns { stop(), poll(), forwarded(), skipped(), addresses() }.
  */
-export function startForwarder({ transport, note, stateFile = /** @type {string | undefined} */ (undefined), container: id, pollMs = FORWARD_POLL_MS, bind = HOST_BIND }) {
+export function startForwarder({ transport, note, stateFile = /** @type {string | undefined} */ (undefined), container: id, pollMs = FORWARD_POLL_MS, bind = HOST_BIND, exclude = /** @type {number[]} */ ([]) }) {
+  const never = new Set(exclude);
+  const excludedSaid = new Set();
   const open = new Map(); // port → { servers, target }
   const skipped = new Map(); // port → reason (logged once)
   const children = new Set();
@@ -198,7 +203,12 @@ export function startForwarder({ transport, note, stateFile = /** @type {string 
         return;
       }
       if (stopped) return;
-      const byPort = new Map(listening.map((l) => [l.port, l]));
+      for (const l of listening)
+        if (never.has(l.port) && !excludedSaid.has(l.port)) {
+          excludedSaid.add(l.port);
+          note(`forward ${l.port}: never forwarded — the broker tunnel's port`);
+        }
+      const byPort = new Map(listening.filter((l) => !never.has(l.port)).map((l) => [l.port, l]));
       for (const p of [...skipped.keys()]) if (!byPort.has(p)) skipped.delete(p);
       const { add, remove } = diffPorts(open, byPort.keys());
       for (const p of remove) closePort(p);

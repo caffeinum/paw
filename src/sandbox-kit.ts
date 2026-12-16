@@ -43,6 +43,9 @@ import {
   sandboxBashEnv,
   sandboxHomeDir,
   SANDBOX_BASH_ENV,
+  sandboxSeatSh,
+  sandboxTunnelPort,
+  copySandboxLoopback,
 } from "./sandbox.ts";
 
 /** Where the linux kit's directory is mounted in the VM, and the binary the seat runs. */
@@ -250,6 +253,10 @@ export function sandboxKitLaunch(spec: LaunchSpec, o: SandboxKitLaunchOpts): Lau
   rmSync(seatDir, { recursive: true, force: true });
   mkdirSync(seatDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(seatDir, basename(SANDBOX_BASH_ENV)), sandboxBashEnv(), { mode: 0o644 });
+  // A tunneled space: kit dials the record's tls://127.0.0.1:<port> like a host seat; the VM's loopback relay carries
+  // it to the host's gateway relay (src/sandbox.ts sandboxSeatSh). Otherwise kit runs directly, as before.
+  const tunnelPort = sandboxTunnelPort(o.space);
+  if (tunnelPort !== undefined) copySandboxLoopback(seatDir);
   const vmEnv: Record<string, string> = { ...SANDBOX_VM_ENV, KIT_HOME: SANDBOX_KIT_HOME, CLAUDE_CONFIG_DIR: SANDBOX_CLAUDE_MOUNT };
   // A broker on a private CA (the manager trusts it via NODE_EXTRA_CA_CERTS / SSL_CERT_FILE): kit is Go, which
   // reads SSL_CERT_FILE (REPLACES the system bundle) and SSL_CERT_DIR (dirs, colon-separated). An extra CA goes in
@@ -293,6 +300,7 @@ export function sandboxKitLaunch(spec: LaunchSpec, o: SandboxKitLaunchOpts): Lau
     ...skills.flatMap((m) => ["-v", `${m.host}:${m.vm}:ro`]),
     ...KIT_PASS_ENV.filter((k) => seatEnv[k] !== undefined).flatMap((k) => ["-e", k]),
     readSandboxImage(o.configPath),
+    ...(tunnelPort !== undefined ? ["/bin/sh", "-c", sandboxSeatSh({ controlDir: false, tunnelPort })] : []),
     SANDBOX_KIT_BIN,
     ...args,
   ];
@@ -304,6 +312,7 @@ export function sandboxKitLaunch(spec: LaunchSpec, o: SandboxKitLaunchOpts): Lau
     "--agent", o.name,
     "--log", join(stateDir, "launcher.log"),
     "--forward", readSandboxForward(o.configPath) ? "on" : "off",
+    ...(tunnelPort !== undefined ? ["--no-forward", String(tunnelPort)] : []),
     "--mirror-src", creds,
     "--mirror-dst", join(credsMirror, basename(creds)),
     ...(login === "host" ? ["--kit-provider", o.provider, "--kit-auth-mirror", join(authDir, "auth.json"), "--kit-host-bin", o.hostKitBin] : []),

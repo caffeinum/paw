@@ -46,7 +46,7 @@ import { PS_ENV } from "./ps-env.ts";
 import { LAUNCHER_TEMPLATE, bakedRepo, jobEntry, renderLauncher, treeProblem } from "./launcher.ts";
 import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, releasePath, releasesDir, releasesInUse } from "./release.ts";
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
-import { probeTunnel, recentRestarts, tunnelConfPath, tunnelLogPath, tunnelSpec } from "./broker-tunnel.ts";
+import { gatewayStatePath, probeTunnel, recentRestarts, tunnelConfPath, tunnelLogPath, tunnelSpec } from "./broker-tunnel.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
 import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath, unlessRefused } from "./session.ts";
@@ -1268,8 +1268,40 @@ export async function checkBroker(ctx: DoctorCtx, s: string): Promise<Row[]> {
 }
 
 /** A tunneled space's WireGuard tunnel (src/broker-tunnel.ts): client binary, config mode/owner, the supervised
- *  processes of THIS home, restarts in the last hour, and (online) a verified broker greeting through it. */
+ *  processes of THIS home, restarts in the last hour, and (online) a verified broker greeting through it — then its
+ *  gateway relay for sandboxed seats ({@link checkTunnelGateway}). */
 export async function checkBrokerTunnel(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
+  return [...(await checkTunnelClient(ctx, s, rec)), ...checkTunnelGateway(ctx, s, rec)];
+}
+
+/** The gateway relay (bin/paw-tunnel-gateway.mjs) beside a running tunnel, on a machine with Apple's `container`:
+ *  running and listening on the vmnet gateway, or waiting for the bridge (no VM runs — fine), or failing. */
+export function checkTunnelGateway(ctx: DoctorCtx, s: string, rec: RemoteMesh): Row[] {
+  const id = "broker.tunnel.gateway";
+  try {
+    containerBin(ctx.env);
+  } catch {
+    return [];
+  }
+  const tunnelUp = ctx.procs().some((p) => p.cmd.startsWith("/bin/sh") && p.cmd.endsWith(`-c ${tunnelConfPath(s, ctx.pawHome)}`));
+  if (!tunnelUp) return [];
+  const procs = ctx.procs().filter((p) => p.cmd.endsWith(`--gateway-for ${tunnelConfPath(s, ctx.pawHome)}`));
+  const relay = procs.filter((p) => !p.cmd.startsWith("/bin/sh"));
+  if (!procs.some((p) => p.cmd.startsWith("/bin/sh")))
+    return [{ id, space: s, status: "fail", fact: "the tunnel runs without its gateway relay — sandboxed seats can't reach the broker", command: `paw status --space ${s}  (starts it; the keeper tick does too)` }];
+  if (!relay.length) return [{ id, space: s, status: "fail", fact: "the gateway relay is between restarts — it keeps exiting", command: `paw mesh log ${s}` }];
+  let st: { bound?: string | null; subnet?: string | null; why?: string | null } = {};
+  try {
+    st = JSON.parse(readFileSync(gatewayStatePath(s, ctx.pawHome), "utf8"));
+  } catch {
+    return [{ id, space: s, status: "ok", fact: `relay pid ${relay[0]!.pid} starting (no state yet)` }];
+  }
+  if (st.bound) return [{ id, space: s, status: "ok", fact: `${st.bound} → 127.0.0.1:${new URL(rec.server).port} for sandboxed seats (VM subnet ${st.subnet} only), relay pid ${relay[0]!.pid}` }];
+  const waiting = /^waiting for /.test(st.why ?? "");
+  return [{ id, space: s, status: waiting ? "ok" : "fail", fact: `relay pid ${relay[0]!.pid} not listening — ${st.why ?? "no reason recorded"}`, ...(waiting ? {} : { command: `paw mesh log ${s}` }) }];
+}
+
+async function checkTunnelClient(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
   const tilde = tildeOf(ctx.home);
   const id = "broker.tunnel";
   let spec: ReturnType<typeof tunnelSpec>;

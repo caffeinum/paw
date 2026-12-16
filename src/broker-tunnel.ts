@@ -16,12 +16,17 @@
  * so its output reaches tunnel.log (0600) only through {@link REDACT_FILTER}, and every tail paw shows passes
  * {@link redactKeys} too. One WireGuard peer, one client: a start is refused while any other wireproxy on this machine
  * (another PAW_HOME's, a test's, a hand-run one) uses the same WireGuard config ({@link wireproxiesUsing}).
- * → docs/notes/remote-mesh.md#wireguard-tunnel
+ *
+ * Beside it, on a machine with Apple's `container`: the GATEWAY RELAY (bin/paw-tunnel-gateway.mjs, {@link ensureGateway})
+ * under the same supervisor loop — `<vmnet gateway>:<port>` → `127.0.0.1:<port>`, so a sandboxed seat's VM (whose
+ * 127.0.0.1 is its own) reaches the tunnel; started, adopted, swept and stopped with wireproxy.
+ * → docs/notes/remote-mesh.md#wireguard-tunnel, #sandboxed-and-kit-seats
  */
 import { spawn, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { connect as netConnect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { checkTunnelServer, checkWgConfigFile, TUNNEL_HOST, type BrokerTunnel } from "./broker-tunnel-spec.ts";
@@ -30,6 +35,9 @@ import { supervisorScript } from "./supervisor.ts";
 import { withFileLockAsync } from "./lock.ts";
 
 export const TUNNEL_TAG = "paw-broker-tunnel";
+export const GATEWAY_TAG = "paw-tunnel-gateway";
+/** The host half of a sandboxed seat's way to the tunnel (docs/notes/remote-mesh.md#sandboxed-and-kit-seats). */
+export const GATEWAY_SCRIPT = fileURLToPath(new URL("../bin/paw-tunnel-gateway.mjs", import.meta.url));
 /** How long a started tunnel may take to carry a verified broker greeting (the first WireGuard handshake ~2s). */
 export const TUNNEL_READY_MS = 20_000;
 /** Consecutive keeper ticks with a running wireproxy but no broker greeting through it before the sweep restarts it. */
@@ -46,6 +54,9 @@ export function tunnelConfPath(space: string, home = pawHome()): string {
 }
 export function tunnelLogPath(space: string, home = pawHome()): string {
   return join(tunnelDir(space, home), "tunnel.log");
+}
+export function gatewayStatePath(space: string, home = pawHome()): string {
+  return join(tunnelDir(space, home), "gateway.json");
 }
 function healthPath(space: string): string {
   return join(tunnelDir(space), "health.json");
@@ -105,6 +116,21 @@ export function tunnelProcs(space: string): Array<{ pid: number; supervisor: boo
     const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
     const cmd = ps.status === 0 ? ps.stdout.trim() : "";
     return cmd ? [{ pid, supervisor: cmd.startsWith("/bin/sh") }] : [];
+  });
+}
+
+/** This home's gateway relay processes for `space` (its supervisor loop and the node relay) by signature:
+ *  `--gateway-for <our wireproxy conf>` last on the command line; `port` is the `--port` it was started with. */
+export function gatewayProcs(space: string): Array<{ pid: number; supervisor: boolean; port: number | undefined }> {
+  const r = spawnSync("pgrep", [...(process.platform === "darwin" ? ["-a", "-f"] : ["-f"]), ` --gateway-for ${escapeRegex(tunnelConfPath(space))}$`], { encoding: "utf8" });
+  if (r.error) throw new Error(`paw: couldn't list the tunnel gateway's processes (${r.error.message})`);
+  if (r.status !== 0 && r.status !== 1) throw new Error(`paw: pgrep exited ${r.status} listing the tunnel gateway's processes`);
+  const pids = r.stdout.split("\n").map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 1 && n !== process.pid);
+  return pids.flatMap((pid) => {
+    const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+    const cmd = ps.status === 0 ? ps.stdout.trim() : "";
+    const port = / --port (\d+) /.exec(cmd);
+    return cmd ? [{ pid, supervisor: cmd.startsWith("/bin/sh"), port: port ? Number(port[1]) : undefined }] : [];
   });
 }
 
@@ -227,10 +253,9 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-/** Stop the space's tunnel (loop first, so it can't restart the client, then the client). */
-export async function stopBrokerTunnel(space: string, why: string): Promise<boolean> {
-  const procs = tunnelProcs(space);
-  if (!procs.length) return false;
+/** Loops first (so they can't restart their clients), then the clients; SIGKILL whatever is left after 3s. */
+async function stopProcs(all: () => Array<{ pid: number; supervisor: boolean }>): Promise<Array<{ pid: number }>> {
+  const procs = all();
   const kill = (pid: number, sig: NodeJS.Signals) => {
     try {
       process.kill(pid, sig);
@@ -240,8 +265,20 @@ export async function stopBrokerTunnel(space: string, why: string): Promise<bool
   };
   for (const p of procs.filter((p) => p.supervisor)) kill(p.pid, "SIGTERM");
   for (const p of procs.filter((p) => !p.supervisor)) kill(p.pid, "SIGTERM");
-  for (let i = 0; i < 30 && tunnelProcs(space).length; i++) await sleep(100);
-  for (const p of tunnelProcs(space)) kill(p.pid, "SIGKILL");
+  for (let i = 0; i < 30 && all().length; i++) await sleep(100);
+  for (const p of all()) kill(p.pid, "SIGKILL");
+  return procs;
+}
+
+async function stopGateway(space: string, why: string): Promise<void> {
+  const procs = await stopProcs(() => gatewayProcs(space));
+  logLine(space, `stopped the gateway relay (pid ${procs.map((p) => p.pid).join(", ")}) — ${why}`);
+}
+
+/** Stop the space's tunnel and its gateway relay. */
+export async function stopBrokerTunnel(space: string, why: string): Promise<boolean> {
+  const procs = await stopProcs(() => [...tunnelProcs(space), ...gatewayProcs(space)]);
+  if (!procs.length) return false;
   logLine(space, `stopped (${why})`);
   console.error(`paw: stopped ${space}'s broker tunnel (pid ${procs.map((p) => p.pid).join(", ")}) — ${why}`);
   return true;
@@ -257,7 +294,12 @@ export async function ensureBrokerTunnel(space: string, readyMs = TUNNEL_READY_M
   if (!rec?.tunnel) return "none";
   mkdirSync(tunnelDir(space), { recursive: true, mode: 0o700 });
   // ensure() (under the space's lifecycle lock) and the keeper sweep (under none) may race: one starter at a time.
-  return withFileLockAsync(join(tunnelDir(space), "start.lock"), () => startOrAdopt(space, rec, readyMs), { maxWaitMs: readyMs + 15_000, staleMs: readyMs + 60_000 });
+  return withStartLock(space, () => startOrAdopt(space, rec, readyMs), readyMs);
+}
+
+/** The space's one-starter-at-a-time lock: the tunnel's start and its gateway relay's both run under it. */
+function withStartLock<T>(space: string, fn: () => Promise<T>, readyMs = TUNNEL_READY_MS): Promise<T> {
+  return withFileLockAsync(join(tunnelDir(space), "start.lock"), fn, { maxWaitMs: readyMs + 15_000, staleMs: readyMs + 60_000 });
 }
 
 async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Promise<"running" | "started"> {
@@ -265,7 +307,10 @@ async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Pr
   const path = tunnelConfPath(space);
   const written = existsSync(path) ? readFileSync(path, "utf8") : undefined;
   if (tunnelProcs(space).length) {
-    if (written === spec.conf) return "running";
+    if (written === spec.conf) {
+      await ensureGateway(space, spec.port);
+      return "running";
+    }
     await stopBrokerTunnel(space, "the space's record names another tunnel now");
   }
   const rivals = wireproxiesUsing(spec.tunnel.wgConfig, path);
@@ -296,12 +341,50 @@ async function startOrAdopt(space: string, rec: RemoteMesh, readyMs: number): Pr
   let last: TunnelProbe = { ok: false, why: "not probed" };
   for (const t0 = Date.now(); Date.now() - t0 < readyMs; await sleep(250)) {
     last = await probeTunnel(spec.port, spec.servername, Math.min(5000, readyMs));
-    if (last.ok) return "started";
+    if (last.ok) {
+      await ensureGateway(space, spec.port);
+      return "started";
+    }
   }
   throw new Error(
     `paw: space ${space}'s broker tunnel started but carried no verified broker greeting within ${readyMs / 1000}s (${last.why}); ` +
       `it keeps retrying under its supervisor — \`paw mesh log ${space}\` for more:\n${tunnelLogTail(space)}`,
   );
+}
+
+/**
+ * The gateway relay of a running tunnel (bin/paw-tunnel-gateway.mjs, under the same supervisor loop as wireproxy, its
+ * output in tunnel.log): `<vmnet gateway>:<port>` → the tunnel's `127.0.0.1:<port>`, so a sandboxed seat reaches the
+ * broker. Only on a machine with Apple's `container` CLI (no VM can run without it); running on `port` → adopted,
+ * on another port (the record changed while the gateway outlived its tunnel) → stopped and started fresh. Call it
+ * under the space's start.lock (startOrAdopt, the sweep). Returns what it did.
+ */
+export async function ensureGateway(space: string, port: number): Promise<"no-container" | "running" | "started"> {
+  const { containerBin } = await import("./sandbox.ts");
+  let bin: string;
+  try {
+    bin = containerBin();
+  } catch {
+    return "no-container";
+  }
+  const procs = gatewayProcs(space);
+  const sup = procs.filter((p) => p.supervisor);
+  if (sup.length === 1 && sup[0]!.port === port && procs.every((p) => p.port === port)) return "running";
+  if (procs.length) await stopGateway(space, sup.length ? `its relay runs on another port than the tunnel's ${port}` : "a relay without its supervisor");
+  const { nodeBin } = await import("./lifecycle.ts");
+  logLine(space, `starting the gateway relay (vmnet gateway:${port} → ${TUNNEL_HOST}:${port}) for sandboxed seats`);
+  const out = openLog(space);
+  try {
+    const child = spawn(
+      "/bin/sh",
+      ["-c", supervisorScript(GATEWAY_TAG, "gateway relay"), GATEWAY_TAG, nodeBin(), GATEWAY_SCRIPT, "--port", String(port), "--container", bin, "--state", gatewayStatePath(space), "--gateway-for", tunnelConfPath(space)],
+      { detached: true, stdio: ["ignore", out, out], env: { PATH: "/usr/bin:/bin", HOME: homedir() } },
+    );
+    child.unref();
+  } finally {
+    closeSync(out);
+  }
+  return "started";
 }
 
 /** Restarts the supervisor logged in the last hour (each `wireproxy exited` line). */
@@ -348,6 +431,7 @@ export async function tunnelSweep(daemonsUp: (space: string) => boolean): Promis
         continue;
       }
       const spec = tunnelSpec(rec);
+      if ((await withStartLock(space, () => ensureGateway(space, spec.port))) === "started") said.push(`${space}: tunnel gateway relay started again`);
       const probe = await probeTunnel(spec.port, spec.servername);
       const misses = probe.ok ? 0 : readMisses(space) + 1;
       writeFileSync(healthPath(space), `${JSON.stringify({ misses, at: new Date().toISOString(), ...(probe.ok ? {} : { why: probe.why }) })}\n`, { mode: 0o600 });

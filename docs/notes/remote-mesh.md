@@ -177,13 +177,10 @@ hostname. Without it doctor says so (⚠ + the command). → [cotal-dependency.m
 Dial a broker at an address its certificate does not name — a tailnet IP in front of a broker whose only
 certificate is its public hostname's — and still verify that certificate:
 
-**Before switching, know who goes dark.** A tunneled space can't run sandboxed seats (the tunnel's local end is the
-host's 127.0.0.1; a VM's 127.0.0.1 is its own loopback, and nothing forwards the host's loopback into it) nor kit seats
-(kit's NATS client has no TLS server name, #187). Both are refused at launch with that reason, and `paw mesh add
---wg-*` lists every such persona of the space on stderr. Those agents stay down until they run unsandboxed / as claude,
-or until the space rolls back. List them before the switch:
-
-    paw mesh add <space> … --wg-config … --wg-target … --force   # the ⚠ block names each stranded agent and why
+**Before switching, know who can't follow.** Sandboxed seats follow a tunnel (gateway + VM loopback relays) and kit
+seats verify the name themselves (`kit run --tls-servername`), so nobody is refused for the pin itself — but a kit binary
+built before that flag is: `paw mesh add --tls-servername …` lists every kit persona whose kit (host, or the linux one
+in the VM) lacks it, on stderr, with the rebuild. See [Sandboxed and kit seats](#sandboxed-and-kit-seats).
 
     root=$(jq -r .root ~/.paw/spaces/<space>/remote-mesh.json)
     paw mesh add <space> --server tls://<tailnet-ip>:4222 --tls-servername <cert-hostname> --root "$root" --force
@@ -209,9 +206,10 @@ NATS connection of every nats-core copy passes, paw's raw `natsTls` dials and co
 `tls.servername` on a connection to a pinned server (`pinTlsServername`). Keyed by host:port, so other spaces in the
 same process are untouched. Fail loud: an env entry that isn't `tls://host:port=name`, a pinned server dialed with
 `tls: null`, a connection asking for another servername, a server list mixing two names. The connect diagnosis
-(src/connect-diag.ts) verifies the same name. NOT covered: kit (Go, its own NATS client, no servername flag) — a kit
-seat on a pinned broker is refused at launch. `check:tls-servername` (real TLS broker, cert for a hostname only,
-dialed at 127.0.0.1; plus the no-pin control) and `check:kit`.
+(src/connect-diag.ts) verifies the same name. kit (Go, its own NATS client) gets the name as `--tls-servername` on its
+argv (kit ≥ the cotal-go `Config.TLSServerName` change) — a kit binary without the flag is refused at launch, naming the
+rebuild. `check:tls-servername` (real TLS broker, cert for a hostname only, dialed at 127.0.0.1; plus the no-pin
+control) and `check:kit`.
 
 ## WireGuard tunnel
 
@@ -273,7 +271,8 @@ while any other wireproxy of this user (another PAW_HOME's, a test's, a hand-run
 `WGConfig =`, the same WireGuard config — matched on that field only, nothing else of a config is read. Each machine
 (and each home that runs a tunnel) needs its own peer.
 
-**Not covered:** sandboxed seats and kit seats (refused, above); agents-host is not tunneled (follow-up).
+**Not covered:** agents-host is not tunneled (follow-up); `kit-view` (paw open on a kit agent) still dials without the
+server name. Sandboxed and kit seats: next section.
 
 Tests: `check:broker-tunnel` (record rules, flag pairing, mode check, generated config, redaction; then a fake
 wireproxy + a fake TLS broker: start, adopt, kill → restart, config change → restart, 3 dead ticks → restart, sweep
@@ -282,6 +281,77 @@ E2E_WG_TARGET=… E2E_TLS_SERVERNAME=…`): a real peer and broker, isolated hom
 proves the transport: verified TLS 10/10, a wrong name refused, doctor's rows, SIGKILL → restarted. It refuses to run while
 ANY wireproxy of this user runs (once a live space is tunneled on that peer, it would degrade it), and SIGINT/SIGTERM/
 SIGHUP, a closed stdout or a crash still stop its tunnel.
+
+## Sandboxed and kit seats
+
+A tunneled space runs every kind of seat (2026-12-16, the follow-up to #189, which refused both):
+
+**Sandboxed seats (claude and kit in a VM).** The tunnel's local end is the HOST's 127.0.0.1:<P>; a VM's 127.0.0.1 is its
+own, and nothing forwarded host loopback into a VM (bin/paw-sandbox-forward.mjs only goes the other way). The one host
+address every VM reaches is the vmnet gateway (`container network inspect default` → `status.ipv4Gateway`, 192.168.64.1
+by default). Two relays, nothing rewritten — the seat keeps dialing the record's `tls://127.0.0.1:<P>` (the material's
+`servers`, the `PAW_TLS_SERVERNAME` key, kit's `--server`) and verifies the broker's certificate end to end; the relays
+only move ciphertext:
+- **Gateway relay** (bin/paw-tunnel-gateway.mjs) — one per tunneled space, under the same supervisor loop as wireproxy
+  (`paw-tunnel-gateway`, signature `--gateway-for <the tunnel's wireproxy.conf>`, output in tunnel.log), started and
+  adopted with the tunnel (ensure, restartManager, the keeper sweep restarts a missing one — under the space's
+  start.lock, like ensure's start), stopped with it; adopted only on the tunnel's `--port` (one left on an old port is
+  stopped and started fresh). `paw mesh rm` refuses while it runs. Only on a machine with Apple's `container`. Listens
+  on `<gateway>:<P>`, never a wildcard (it checks its listener's own address and refuses to serve otherwise); pipes to
+  `127.0.0.1:<P>`; drops any
+  source outside the VM subnet (`status.ipv4Subnet`; the host forwards IP, so a LAN peer could route to the gateway
+  address), logged once per source. The bridge exists only while some VM runs and vmnet may move: it binds when the
+  gateway address is on an interface, closes when it leaves, re-reads the network while it is missing, never exits for
+  it. State in `broker-tunnel/gateway.json`; doctor `broker.tunnel.gateway` (listening / waiting for the bridge = ✓ /
+  not running or failing = ✕).
+- **VM loopback relay** (bin/paw-vm-loopback.mjs, copied into the launch's read-only `/paw/seat`) — the seat's shell
+  (src/sandbox.ts `sandboxSeatSh`, claude AND kit: a tunneled kit seat now runs through `/bin/sh -c` too) starts it
+  detached under the image's `/usr/local/bin/node` before it execs the seat, inside a POSIX-sh keeper loop
+  (`loopbackKeeperSh`) that respawns it whenever it exits (an agent's `pkill node`) with backoff 1s doubling to 30s
+  (reset after a 30s life), one line per respawn in `/tmp/paw-vm-loopback.log`; it listens on the VM's 127.0.0.1:<P>
+  and pipes to the VM's default gateway (from `/proc/net/route`). The shell waits ≤10s for it and REFUSES to start the
+  seat without it (its log on stderr) — never a seat that can't reach its broker. `paw sleep` reads the relay and its
+  keeper as plumbing (`vmPlumbing`), never the agent's detached work.
+- **The forwarder never takes <P>** (`--no-forward <P>` on the launcher): the VM's relay listens on it, and forwarding it
+  back to the host's 127.0.0.1:<P> while wireproxy restarts would loop the tunnel's end into the VM and keep wireproxy
+  off its own port — every host seat dark.
+Untunneled spaces are unchanged (same seat shell, kit still runs directly). Rejected: a second wireproxy BindAddress on
+the gateway (a missing bridge or a moved IP fails the bind and kills the tunnel for every seat; no source ACL; an IP
+change means a wireproxy restart); the tunnel inside each VM (a peer per VM, a private key in the VM); rewriting the
+seat's dial address to `<gateway>:<P>` (copies and rewrites the material — control token included — the pin key and
+kit's argv).
+
+**kit seats (host and VM).** kit's NATS client (cotal-go) verified the dialed host only. cotal-go `Config.TLSServerName`
+(needs a `tls://` server; `nats.Secure` with that ServerName, system roots + SSL_CERT_FILE/DIR unchanged) and kit
+`run --tls-servername` (also `bridge`) carry it; paw passes the record's `tlsServername` as `--tls-servername`
+(src/kit.ts — paw's to set, refused in `kitArgs:`). A kit that predates the flag is refused at launch, naming the
+rebuild: the host kit by its `run -h`, the linux kit (it can't run on the Mac) by the flag's name in the static binary.
+`paw mesh add --tls-servername` lists those personas (`tlsStrandedPersonas`).
+
+**Switching a live space** (team2027): the tunnel flip is a full restart, which relaunches every seat onto the new
+record — so everything it needs must already be in place:
+1. merge cotal-go `TLSServerName`, then kit `--tls-servername` (kit builds against `../cotal-go`);
+2. rebuild BOTH kits from that kit commit: the host one (`$PAW_HOME/bin/kit`, the `~/.local/bin/kit` target) and the
+   linux one (`$PAW_HOME/bin/linux-arm64/kit`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build`) — `paw mesh add
+   --tls-servername …` must then list nobody;
+3. `paw release` this paw (the manager builds the launches and runs the launcher);
+4. the `paw mesh add … --wg-config … --wg-target … --force` flip, then `paw restart --full --space <space>`; doctor:
+   `broker.tunnel` answers, `broker.tunnel.gateway` listening on the vmnet gateway.
+
+Tests: `check:tunnel-seats` (the relays: network parse, subnet ACL, bind/close/rebind with the bridge, the VM relay's
+gateway, the forwarder's exclusion, sleep's plumbing), `check:sandbox` / `check:sandbox-kit` (the seat shell, the relay in
+the seat dir, `--no-forward`, the shell refusing a seat whose relay never listened — run for real on the host),
+`check:kit` (`--tls-servername`, the flag probes), `check:broker-tunnel` (B12/B13: the gateway relay supervised beside
+the tunnel, restarted by the sweep, stopped with it). `scripts/e2e-tunnel-seats.ts`: part A, a real VM and manager on a
+full-auth throwaway broker whose cert names only `broker.test` (+ its gateway IP), through a stand-in wireproxy: a
+sandboxed kit seat answers DMs over the relays (its VM connection goes to `<gateway>:<P>`, never the broker), TLS inside
+the VM verified as broker.test and refused as another name, forwards.json never lists <P>, a killed tunnel client is
+restarted and the seat answers again; part B (`E2E_WG_CONFIG=… E2E_WG_TARGET=… E2E_TLS_SERVERNAME=…`), the real
+WireGuard tunnel to the real broker: the host kit and the linux kit in a VM get the broker's AUTHORIZATION refusal (no
+creds) — TLS verified as its hostname — and an x509 refusal as another name; node in the VM gets INFO + an authorized
+TLS handshake through its 127.0.0.1:<P>. Not exercised end to end: a source outside the VM subnet (unit-tested), a
+bridge torn down and recreated (unit-tested; live VMs kept it up), a sandboxed CLAUDE seat over the relays (same seat
+shell; its mesh dial is unchanged since #187).
 
 ## Attach
 
