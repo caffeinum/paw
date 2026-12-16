@@ -36,7 +36,7 @@ import { forceRemoveContainers } from "../bin/paw-sandbox-kill.mjs";
 import { apiserverPlistPath, diagnoseInstallRoot, installRootOf, networkPluginDir, readApiserverInstallRoot, systemStartCommand } from "../bin/paw-container-root.mjs";
 import { claudeDirs } from "./claude-dirs.ts";
 import { assertCotalPlugin, COTAL_MARKETPLACE, COTAL_MARKETPLACE_URL, COTAL_PLUGIN_ID, type PluginState, pluginCacheDir, pluginCacheProblems, preparePluginCache } from "./cotal-plugin.ts";
-import { BROKER_GUARD_ENV, DIALS_ENV, REQUESTS_ENV } from "./broker-guard.ts";
+import { BROKER_GUARD_ENV, DIALS_ENV, REQUESTS_ENV, TLS_NAMES_ENV } from "./broker-guard.ts";
 import { collectSandboxSkills, readSandboxSkills, SANDBOX_SKILLS_MOUNT, type SandboxSkillSet, type SkillSelection } from "./sandbox-skills.ts";
 
 /** Where the agent's claude config dir is mounted inside the VM (the image's CLAUDE_CONFIG_DIR). */
@@ -599,7 +599,7 @@ export function sandboxLaunch(spec: LaunchSpec, o: SandboxLaunchOpts): LaunchSpe
   const passed = [
     ...Object.keys(seatEnv).filter((k) => k.startsWith("COTAL_") && !HOST_ONLY_COTAL.has(k)),
     ...PASS_ENV.filter((k) => k === "CLAUDE_CODE_OAUTH_TOKEN" || seatEnv[k] !== undefined),
-    ...[BROKER_GUARD_ENV, REQUESTS_ENV, DIALS_ENV].filter((k) => seatEnv[k] !== undefined),
+    ...[BROKER_GUARD_ENV, REQUESTS_ENV, DIALS_ENV, TLS_NAMES_ENV].filter((k) => seatEnv[k] !== undefined),
   ];
 
   const name = containerName(o.space, o.name, o.suffix);

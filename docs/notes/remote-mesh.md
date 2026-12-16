@@ -172,6 +172,37 @@ The record's optional `flyApp` names the Fly app running the space's broker, so 
 OWN daemon creds there (`broker.creds`: `cotal doctor auth --json` over `fly ssh`). Never derived from the server's
 hostname. Without it doctor says so (⚠ + the command). → [cotal-dependency.md#broker-cred-renewal](cotal-dependency.md#broker-cred-renewal)
 
+## TLS server name
+
+Dial a broker at an address its certificate does not name — a tailnet IP in front of a broker whose only
+certificate is its public hostname's — and still verify that certificate:
+
+    root=$(jq -r .root ~/.paw/spaces/<space>/remote-mesh.json)
+    paw mesh add <space> --server tls://<tailnet-ip>:4222 --tls-servername <cert-hostname> --root "$root" --force
+    paw restart --full --space <space>      # running daemons and seats keep the old dial until restarted
+
+    # back to the public hostname
+    paw mesh add <space> --server tls://<cert-hostname>:4222 --root "$root" --force
+    paw restart --full --space <space>
+
+**Why paw has to:** cotal 0.192 (through 0.206, the newest) builds every TLS block itself — `tls: {}` from
+`authOpts`/`standaloneConnectOpts`, `tls: { host: <ip> }` from `dialerFor`'s `withDialedTlsHost` when the server is
+an IP — and has no option for a server name, so Node checks the certificate against the IP (as `localhost` when no
+host is set) and refuses a hostname-only certificate. nats.js takes `tls.servername` and Node verifies against it.
+
+**How:** the record's optional `tlsServername` (`paw mesh add --tls-servername`; a DNS name, never an IP; a re-add
+without it drops it — it belongs to the server). Every paw process (bin/paw.ts, bin/cotald.ts → manager, mailbox,
+`supervise`, `paw web`, the keeper, acp's `--import`) builds `PAW_TLS_SERVERNAME=tls://host:port=name[,…]` from the
+records in src/broker-guard-nats.ts before anything dials; brokerGuardEnv carries it into every seat's env (claude,
+sandboxed claude, codex, opencode, hermes). The broker guard's `ProtocolHandler.connect` wrapper — the one point every
+NATS connection of every nats-core copy passes, paw's raw `natsTls` dials and cotal's internal ones alike — sets
+`tls.servername` on a connection to a pinned server (`pinTlsServername`). Keyed by host:port, so other spaces in the
+same process are untouched. Fail loud: an env entry that isn't `tls://host:port=name`, a pinned server dialed with
+`tls: null`, a connection asking for another servername, a server list mixing two names. The connect diagnosis
+(src/connect-diag.ts) verifies the same name. NOT covered: kit (Go, its own NATS client, no servername flag) — a kit
+seat on a pinned broker is refused at launch. `check:tls-servername` (real TLS broker, cert for a hostname only,
+dialed at 127.0.0.1; plus the no-pin control) and `check:kit`.
+
 ## Attach
 
 `paw attach <agent> --space <remote>` (= `paw attach <agent>#<remote>`) works for pty agents, including

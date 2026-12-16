@@ -173,6 +173,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   PAW_SERVER) on a space with no record, another broker than the record's, and two `--server` flags are refused at
   bin/paw.ts's gate (`serverFlagFor`, every verb but `mesh`/`cotal`) before anything boots or dials; the verb gets the
   vetted value. Kept out of src/server.ts (manager graph). `cotal web`'s admin-only reads are upstream. → [remote-mesh.md#participant-credentials-142](docs/notes/remote-mesh.md#participant-credentials-142)
+- record `tlsServername` (`paw mesh add … --server tls://<ip>:4222 --tls-servername <cert-host> --force`, then
+  `paw restart --full`): dial a broker by an address its cert lacks (tailnet IP) and verify the cert's hostname. cotal
+  has no servername option, so the broker guard sets `tls.servername` on every connection to that server
+  (`PAW_TLS_SERVERNAME`, built from the records in broker-guard-nats, carried into seats by brokerGuardEnv); kit refused.
+  `check:tls-servername`. → [remote-mesh.md#tls-server-name](docs/notes/remote-mesh.md#tls-server-name)
 
 - `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
   holder other than the broker's `doctor:` pass = the squat only on a self-renewing `flyApp` broker, else a fact, no `lease.0` = daemon down) and `broker.creds` (the box's

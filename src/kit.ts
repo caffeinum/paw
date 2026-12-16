@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadAgentFile, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 import { beadsDir } from "./beads-dir.ts";
+import { tlsServernameFor, TLS_NAMES_ENV } from "./broker-guard.ts";
 import { ADDRESSING_BRIEF, CRON_BRIEF, SANDBOX_KIT_BRIEF, GITHUB_BRIEF, CHANNELS_BRIEF, OPERATOR_REQUESTS_BRIEF, TASKS_BRIEF, UNATTENDED_BRIEF, WAKE_BRIEF, whereBrief, type BriefWhere } from "./brief.ts";
 import { briefWhere } from "./names.ts";
 import { voiceLineFor } from "./personality.ts";
@@ -204,6 +205,8 @@ export function kitLaunch(opts: LaunchOpts, persona: KitPersona, deps: { bin: st
   if (opts.userAuth) refuse("kit speaks open-mode cotal and static JWT creds only (no user-mode auth)");
   if (!opts.id || !opts.lifecycleUid) refuse("no manager-assigned identity (COTAL_ID / lifecycle uid) — kit runs as a managed seat");
   if (!opts.servers) refuse("no mesh server");
+  const tlsName = tlsServernameFor(opts.servers!, deps.env ?? process.env);
+  if (tlsName) refuse(`its broker ${opts.servers} is verified as "${tlsName}" (${TLS_NAMES_ENV}), and kit's own NATS client has no TLS server name option — it would check the certificate against the dialed address and be refused; dial that space by the certificate's hostname (\`paw mesh add --force\` without --tls-servername) or run this agent as claude`);
   if (opts.prompt) refuse("kit takes no initial prompt — DM it once it is up");
   if (opts.resume || opts.continueSession || opts.reopenSession) refuse("the session is paw's `resume:` pin; cotal session handles are not supported");
   if (opts.mcpServers && Object.keys(opts.mcpServers).length) refuse("kit has no MCP client — shared MCP servers can't reach it (shareTools: none)");
