@@ -73,7 +73,7 @@ export function inlinePastes(text) {
 /** paw's attachment lines → image paths; the prose keeps its `[Image #N]` placeholder. Same rule as
  *  the desktop (app.js imports this one): only image types Read can show are lifted — from the typed
  *  text only, never from inside a paste. Pastes are inlined as code blocks. */
-export function peelAttachments(text) {
+export function peelAttachments(text, { dropImagePlaceholders = false } = {}) {
   const { typed, pastes } = splitPastes(text);
   const images = [];
   const kept = typed
@@ -87,7 +87,9 @@ export function peelAttachments(text) {
       return true;
     })
     .join("\n");
-  return { body: placePastes(kept, pastes, codeBlock), images };
+  // The phone shows the photos under the text, so their `[Image #N]` markers go — in the typed text only.
+  const prose = dropImagePlaceholders ? kept.replace(/\[Image #\d+\]/g, "") : kept;
+  return { body: placePastes(prose, pastes, codeBlock), images };
 }
 
 /** The wire text for a send with photos — src/images.ts composeMessage's convention. */
