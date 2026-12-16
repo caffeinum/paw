@@ -183,7 +183,7 @@ async function inboxHas(re: RegExp, ms: number): Promise<string | undefined> {
   return undefined;
 }
 // kit's fake provider runs the named tool call, then replies FAKE-REPLY … with the DM's last line.
-const shell = (cmd: string) => `FAKE: ${JSON.stringify([{ name: "shell_command", args: JSON.stringify({ command: cmd }) }])}`;
+const shell = (cmd: string) => `FAKE: ${JSON.stringify([{ name: "bash", args: JSON.stringify({ command: cmd }) }])}`;
 const fromVM = (probe: string) => `${shell("uname -sm")}\n${probe}`;
 const answeredFromVM = (hit: string | undefined) => !!hit && /Linux aarch64/.test(hit);
 const SUPERVISE_REFUSAL = /supervise is a restart policy this host cannot enforce/;

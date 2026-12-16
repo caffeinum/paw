@@ -134,12 +134,13 @@ try {
     const boot = ram(`${a.name} idle at boot`, p.pid!);
 
     const fake = a.provider.startsWith("fake");
-    const family = a.provider.split(":")[1];
     const task = fake
-      ? `FAKE: ${JSON.stringify((family === "codex" || family === "openai")
-        ? [{ name: "shell_command", args: JSON.stringify({ command: "cat notes.txt && sleep 4" }) }, { name: "apply_patch", args: "*** Begin Patch\n*** Update File: notes.txt\n@@\n-fruit: apple\n+fruit: banana\n*** End Patch" }]
-        : [{ name: "view_file", args: JSON.stringify({ path: "notes.txt" }) }, { name: "str_replace_editor", args: JSON.stringify({ path: "notes.txt", old_str: "fruit: apple", new_str: "fruit: banana" }) }, { name: "bash", args: JSON.stringify({ command: "wc -l notes.txt && sleep 4" }) }])}`
-      : "New task, unrelated to the earlier conversation. In your working directory there is notes.txt. 1) Read it. 2) Edit it with your file-editing tool so that `apple` becomes `banana`. 3) Run `wc -l notes.txt && sleep 4` in the shell. Then cotal_dm prober with exactly: DONE <the wc output>.";
+      ? `FAKE: ${JSON.stringify([
+        { name: "bash", args: JSON.stringify({ command: "cat notes.txt" }) },
+        { name: "bash", args: JSON.stringify({ command: "sed -i.bak 's/fruit: apple/fruit: banana/' notes.txt && rm notes.txt.bak" }) },
+        { name: "bash", args: JSON.stringify({ command: "wc -l notes.txt && sleep 4" }) },
+      ])}`
+      : "New task, unrelated to the earlier conversation. In your working directory there is notes.txt. 1) Read it. 2) Edit it with bash so that `apple` becomes `banana`. 3) Run `wc -l notes.txt && sleep 4` in the shell. Then cotal_dm prober with exactly: DONE <the wc output>.";
     const want = fake ? "FAKE-REPLY" : "DONE";
     const seen = new Set<string>();
     const tTurn = Date.now();

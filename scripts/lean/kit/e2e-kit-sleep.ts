@@ -120,7 +120,7 @@ try {
   ok("dry run judges the kit agent by its transcript (idle < 3h), not 'harness not supported'", dry.code === 0 && new RegExp(`${A}: awake — idle \\d+m < 180m`).test(dry.out), dry.out.trim() + dry.err.trim());
 
   // ── 2 a backgrounded command keeps it awake ──────────────────────────────────────────────────
-  const bg = JSON.stringify([{ name: "shell_command", args: JSON.stringify({ command: "sleep 611 >/dev/null 2>&1 &" }) }]);
+  const bg = JSON.stringify([{ name: "bash", args: JSON.stringify({ command: "sleep 611 >/dev/null 2>&1 &" }) }]);
   ok("it backgrounds a command in its shell", !!(await dmAndWait(`FAKE: ${bg}`, "FAKE-REPLY")));
   await until(() => (peer(A)?.status === "idle" ? true : undefined), 30_000, 200);
   bgPid = (await until(() => procs().find((p) => p.cmd === "sleep 611"), 10_000, 200))?.pid;

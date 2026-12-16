@@ -128,7 +128,7 @@ try {
   show("attached, before any turn");
 
   // ── 2: type a turn that runs a slow bash ──────────────────────────────────────────────────
-  const script = `FAKE: [{"name":"shell_command","args":"{\\"command\\":\\"for i in 1 2 3 4 5 6; do echo tick $i; sleep 1; done\\"}"}]`;
+  const script = `FAKE: [{"name":"bash","args":"{\\"command\\":\\"for i in 1 2 3 4 5 6; do echo tick $i; sleep 1; done\\"}"}]`;
   p.write(script);
   await until(() => (screen().includes("FAKE: [") ? true : undefined), 5_000, 20);
   p.write("\r");

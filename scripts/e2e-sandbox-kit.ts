@@ -113,7 +113,7 @@ async function inboxHas(re: RegExp, ms: number): Promise<string | undefined> {
   }
   return undefined;
 }
-const shell = (cmd: string) => `FAKE: ${JSON.stringify([{ name: "shell_command", args: JSON.stringify({ command: cmd }) }])}`;
+const shell = (cmd: string) => `FAKE: ${JSON.stringify([{ name: "bash", args: JSON.stringify({ command: cmd }) }])}`;
 
 try {
   must("cotal up", cotal(["up", "--detach", "--no-manager", "--space", R, "--server", server, "--host", GW, "--tls-cert", cert, "--tls-key", key, "--store-dir", join(work, "store")]));
