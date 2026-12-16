@@ -102,7 +102,7 @@ async function partA(dir: string): Promise<void> {
   const { supervisorScript } = await import("../src/supervisor.ts");
   const { HUB_SUPERVISOR } = await import("../src/lifecycle.ts");
 
-  ok("A1 target: a .internal name, an IP, [v6]:port pass", ["app.internal:4222", "10.0.0.1:4222", "[fdaa::3]:4222"].every((t) => spec.checkTunnelTarget(t, "t") === t));
+  ok("A1 target: a .internal name, an IP, [v6]:port pass", ["app.internal:4222", "10.0.0.1:4222", "[fd00::3]:4222"].every((t) => spec.checkTunnelTarget(t, "t") === t));
   ok("A2 target: no port, a URL, port 0/70000 refused", ["app.internal", "tls://app:4222", "a:0", "a:70000", "a b:1"].every((t) => { try { spec.checkTunnelTarget(t, "t"); return false; } catch { return true; } }));
   ok("A3 server must be the tunnel's local end", !!(await throws(() => spec.checkTunnelServer("tls://10.1.1.1:4222", "broker.test", "w"), /tls:\/\/127\.0\.0\.1:<port>/)));
   ok("A4 a tunnel needs a TLS server name", !!(await throws(() => spec.checkTunnelServer("tls://127.0.0.1:14222", undefined, "w"), /--tls-servername/)));
