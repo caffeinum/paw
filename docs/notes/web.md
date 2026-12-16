@@ -396,3 +396,79 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   (2026-11-09).
 - Not done: `collectStatus` still runs `gitInfoMany` for every folder on each web tick (git subprocesses,
   not counted in the web process's own CPU).
+
+## Phone (tailnet)
+
+`/m` is a phone chat (iMessage-shaped: agent list → one conversation) served by the same `paw web`,
+reached from an iPhone through `tailscale serve`, which terminates HTTPS on the machine's MagicDNS name
+and proxies to the loopback bind. Opt-in; without the flags nothing about loopback changes.
+
+### Setup
+
+1. Start paw web with the tailnet host and the ONE Tailscale login allowed through it (both are your
+   own values — paw never hard-codes them, and the login is never printed):
+   `paw web --tailnet-host <mini>.<tailnet>.ts.net --tailnet-login <your-tailscale-login>` (plus your
+   usual `--port`/`--space`). Both flags or neither; a bare hostname only (no scheme, no port).
+2. Expose it on the tailnet: `tailscale serve --bg --https=443 http://127.0.0.1:<port>`.
+   Do NOT use Funnel — Funnel traffic carries no `Tailscale-User-Login`, so paw refuses it anyway.
+3. On the phone (signed in to the same tailnet as that login) open `https://<mini>.<tailnet>.ts.net/m`.
+4. Share → Add to Home Screen. It opens standalone (`manifest.webmanifest`, start_url `/m`).
+
+### Who gets in (`gate`, src/web.ts)
+
+- **Host = the tailnet host** → must carry `Tailscale-User-Login` EQUAL to `--tailnet-login` (missing =
+  403, another login = 403), and an Origin, if any, of exactly `https://<host>`. serve sets that header
+  from the WireGuard identity of a user-owned device and drops a client-sent copy; a tagged device or
+  Funnel gets none → refused. Same rule on the `/ws` upgrade.
+- **Host = loopback** → as before, EXCEPT a request carrying proxy headers (`X-Forwarded-*`,
+  `Forwarded`, `Tailscale-User-*`, `Tailscale-Headers-Info`) is refused, option or not. serve keeps the
+  client's Host, so without this a tailnet peer sending `Host: 127.0.0.1:<port>` through serve would be
+  treated as loopback and get `!cmd`. No legitimate local client sends those headers.
+- Anything else → 403 as before. Bind stays 127.0.0.1.
+- Residual (unchanged): a LOCAL process can forge the login header — but it already reaches loopback
+  with everything.
+
+### Routes on the tailnet host — an ALLOWLIST (`tailnetRefusal`)
+
+A route added later is OFF on the tailnet until someone adds it here. Loopback behaviour is unchanged.
+
+| route | tailnet | why |
+|---|---|---|
+| `GET /api/status` | allowed | the agent list + status dots |
+| `GET /api/inbox` | allowed | the conversation |
+| `POST /api/dm` | allowed, **by name only** | the send; `byName` so a folder path/handle can't spawn a new agent; DMing a sleeping registered agent wakes it, as any DM does |
+| `POST /api/read` | allowed | clears unread (forward-only cursor) |
+| `POST /api/upload` | allowed | the photo button (images only, size cap, generated name) |
+| `GET /api/file` | allowed | still only paths in your own conversation (or uploaded here) |
+| `POST /api/bash` | **403, own reason** | `!cmd` = arbitrary shell |
+| `POST /api/invite` | 403 | DMs agents on your behalf in bulk; channel admin |
+| `/api/companies`, `/api/company/*` | 403 | creates companies / spawns agents (lifecycle) |
+| `/api/tasks` | 403 | writes the machine's beads db |
+| `/api/trace/*` | 403 | reads agents' transcripts (tool output = file contents) |
+| `/api/dialog/*` | 403 | agent↔agent DMs, not your conversation |
+| `/api/search` | 403 | transcript search reads files |
+| `/api/office` | 403 | carries the office viewer key |
+| `/api/prs`, `/api/pr/*`, `/api/pr-info` | 403 | gh network calls on the shared token; not needed |
+| `/api/channel/*` (GET/POST), `/api/channel-unread` | 403 | channels are not in the phone UI |
+| `/api/village` | 403 | not needed |
+| anything new | 403 | allowlist |
+| static (`/m`, `/m.js`, `/manifest.webmanifest`, icons, …) | allowed | no secrets in the bundle; `/` redirects to `/m` |
+
+### Client (`web/app/m.html`, `m.js`, `m-model.js`)
+
+No build, vanilla modules like the rest; reuses `md.js`, `read-state.js` (per-message read overlay —
+the cursor is one number for the whole inbox) and `pending.js` (optimistic rows retired by the echo).
+Optimistic send with a pending/failed state (tap to retry), live `/ws` frames, reconnect + `/api/inbox`
+re-read on `visibilitychange`/`focus`/`pageshow` (iOS kills the socket in the background). Photos are
+re-encoded on the phone to a ≤2048px JPEG, uploaded, then sent with the `📷 [Image #N] <path>` convention.
+Safe-area insets, `viewport-fit=cover`, dark mode via `prefers-color-scheme`, ≥44px tap targets.
+Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in `check:web-tailnet`.
+
+### Not in this PR (follow-ups)
+
+- Service worker / offline shell and Web Push (iOS supports push for home-screen PWAs; needs a VAPID key
+  and a push sender in the daemon).
+- `--tailnet-*` in the launchd web plist (`paw launchd`) — today the flags are passed by hand.
+
+Test: `check:web-tailnet` (flags, the gate, every refused route vs loopback, /ws Origin + login, /m +
+manifest + icon, the model).

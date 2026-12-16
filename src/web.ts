@@ -37,6 +37,10 @@
  * cross-origin fetch AND to every WebSocket handshake, and CORS does not cover a WebSocket at all, so
  * the refusal is server-side on both. They do not stop a local process. A token is the fix if that
  * ever matters.
+ *
+ * THE ONE EXCEPTION is opt-in: `--tailnet-host` + `--tailnet-login` let `tailscale serve` reach the phone
+ * chat at `/m` — one Tailscale login, an allowlist of routes, `/api/bash` off ({@link gate},
+ * {@link tailnetRefusal}; docs/notes/web.md "Phone (tailnet)").
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -211,7 +215,23 @@ export interface Args {
   space?: string;
   server?: string;
   open: boolean;
+  tailnet?: Tailnet;
 }
+
+/**
+ * The phone path (docs/notes/web.md "Phone (tailnet)"): `tailscale serve` terminates HTTPS on the
+ * machine's MagicDNS name and proxies to the loopback bind, keeping the browser's Host. Naming that
+ * host AND the one Tailscale login allowed through it is the whole opt-in — never hard-coded, because
+ * both are this operator's private facts.
+ */
+export interface Tailnet {
+  /** `<machine>.<tailnet>.ts.net`, lowercased, no scheme, no port (serve answers on 443). */
+  host: string;
+  /** The `Tailscale-User-Login` serve stamps on every request from a user-owned device. */
+  login: string;
+}
+
+const TAILNET_HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 /** `cotal web --creds <participant.creds>` habits (#142), refused with what paw web IS instead of the
  *  generic unknown-argument line. Names no path: a creds file is a bearer secret's location. */
@@ -227,19 +247,34 @@ const PARTICIPANT_FLAGS = ["--creds", "--lifecycle-uid"];
  *  daemon it silently lands on is one they will debug for an hour. */
 export function parseArgs(argv: string[]): Args {
   const out: Args = { port: DEFAULT_PORT, open: true };
+  let host: string | undefined;
+  let login: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (PARTICIPANT_FLAGS.some((f) => a === f || a.startsWith(`${f}=`))) throw new Error(PARTICIPANT_CREDS_REFUSAL);
     if (a === "--space") out.space = argv[++i];
     else if (a === "--server") out.server = argv[++i];
     else if (a === "--no-open") out.open = false;
+    else if (a === "--tailnet-host") host = argv[++i];
+    else if (a === "--tailnet-login") login = argv[++i];
     else if (a === "--port" || a === "-p") {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error("paw: --port needs a port number (1-65535)");
       out.port = n;
-    } else throw new Error(`paw: unknown argument "${a}" — web takes [--port N] [--space s] [--server url] [--no-open]`);
+    } else throw new Error(`paw: unknown argument "${a}" — web takes [--port N] [--space s] [--server url] [--no-open] [--tailnet-host h --tailnet-login l]`);
   }
+  if (host !== undefined || login !== undefined) out.tailnet = parseTailnet(host, login);
   return out;
+}
+
+/** Both halves or neither: a host without a login would let every tailnet device in, and a login
+ *  without a host names nothing to answer on. */
+export function parseTailnet(host: string | undefined, login: string | undefined): Tailnet {
+  if (!host || !login) throw new Error("paw: --tailnet-host and --tailnet-login go together — the phone path needs the MagicDNS name AND the one Tailscale login allowed through it");
+  const h = host.toLowerCase();
+  if (!TAILNET_HOST_RE.test(h)) throw new Error(`paw: --tailnet-host "${host}" is not a hostname — pass the bare MagicDNS name (<machine>.<tailnet>.ts.net), no scheme or port`);
+  if (/\s|,/.test(login)) throw new Error("paw: --tailnet-login is one Tailscale login (as serve sends it in Tailscale-User-Login), no spaces or commas");
+  return { host: h, login };
 }
 
 /* ── origin and host ──────────────────────────────────────────────────────────────────────────── */
@@ -258,8 +293,9 @@ export function parseArgs(argv: string[]): Args {
  * non-browser caller (curl, a script), which has no ambient credential to abuse. The literal string
  * "null" is NOT absent — it is what a sandboxed iframe or a `data:` URL sends, and it is refused.
  */
-export function allowedOrigin(origin: string | undefined, port: number): boolean {
+export function allowedOrigin(origin: string | undefined, port: number, tailnet?: Tailnet): boolean {
   if (origin === undefined) return true;
+  if (tailnet && origin === `https://${tailnet.host}`) return true;
   return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}` || origin === `http://[::1]:${port}`;
 }
 
@@ -268,10 +304,72 @@ export function allowedOrigin(origin: string | undefined, port: number): boolean
  * name that resolves to 127.0.0.1: the request reaches this server carrying its own Host, and the page
  * is then same-origin with whatever answers. Compared case-insensitively, as DNS is.
  */
-export function allowedHost(host: string | undefined, port: number): boolean {
+export function allowedHost(host: string | undefined, port: number, tailnet?: Tailnet): boolean {
   if (!host) return false;
   const h = host.toLowerCase();
+  if (tailnet && h === tailnet.host) return true;
   return h === `127.0.0.1:${port}` || h === `localhost:${port}` || h === `[::1]:${port}`;
+}
+
+/**
+ * Headers only a reverse proxy adds. tailscale serve keeps the browser's Host and stamps
+ * X-Forwarded-* plus Tailscale-User-*; a tailnet peer that sends `Host: 127.0.0.1:<port>` through serve
+ * would otherwise pass the loopback Host check and get everything loopback gets, `!cmd` included.
+ * So a request carrying any of these is NOT a loopback request, whatever its Host says.
+ */
+export const PROXY_HEADERS = [
+  "tailscale-user-login",
+  "tailscale-user-name",
+  "tailscale-user-profile-pic",
+  "tailscale-headers-info",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "forwarded",
+] as const;
+
+export type Gate = { ok: true; via: "loopback" | "tailnet" } | { ok: false; error: string };
+
+/**
+ * Who is asking: a loopback client, the one tailnet user, or nobody this server answers.
+ *
+ * The tailnet half trusts `Tailscale-User-Login` because tailscale serve sets it from the WireGuard
+ * identity and drops any copy the client sent; a tagged device gets none, Funnel traffic gets none —
+ * both are refused, since a missing login is a refusal, never "anyone". A LOCAL process can forge the
+ * header, but a local process already reaches loopback with everything (see the module doc).
+ */
+export function gate(headers: Record<string, string | string[] | undefined>, port: number, tailnet?: Tailnet): Gate {
+  const host = typeof headers.host === "string" ? headers.host.toLowerCase() : undefined;
+  const origin = typeof headers.origin === "string" ? headers.origin : headers.origin === undefined ? undefined : "";
+  if (tailnet && host === tailnet.host) {
+    const login = headers["tailscale-user-login"];
+    if (login === undefined) return { ok: false, error: "paw: tailnet request without a Tailscale-User-Login — only `tailscale serve` from a user-owned device is answered" };
+    if (login !== tailnet.login) return { ok: false, error: "paw: this Tailscale user is not the one allowed on this paw web (--tailnet-login)" };
+    if (!allowedOrigin(origin, port, tailnet)) return { ok: false, error: "paw: cross-origin request refused" };
+    return { ok: true, via: "tailnet" };
+  }
+  if (!allowedHost(host, port)) {
+    return { ok: false, error: tailnet ? "paw: this server answers on loopback and its --tailnet-host only" : "paw: this server answers on loopback only" };
+  }
+  if (PROXY_HEADERS.some((h) => headers[h] !== undefined)) {
+    return { ok: false, error: "paw: a proxied request must arrive on the tailnet host — loopback is for local clients only" };
+  }
+  if (!allowedOrigin(origin, port)) return { ok: false, error: "paw: cross-origin request refused" };
+  return { ok: true, via: "loopback" };
+}
+
+/**
+ * What the phone may reach. An ALLOWLIST, so a route added later is off on the tailnet until someone
+ * decides otherwise — the per-route reasoning is in docs/notes/web.md "Phone (tailnet)".
+ */
+const TAILNET_API = new Set(["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file"]);
+
+/** Why a tailnet request for `path` is refused, or undefined when the phone may use it. */
+export function tailnetRefusal(path: string): string | undefined {
+  if (!path.startsWith("/api/")) return undefined;
+  if (path === "/api/bash") return "paw: !cmd (/api/bash) is off over the tailnet — it runs shell commands; run it from paw web on the machine itself";
+  if (TAILNET_API.has(path)) return undefined;
+  return `paw: ${path} is not available over the tailnet — the phone chat gets status, inbox, dm, read, upload and file only`;
 }
 
 /* ── the conversation ─────────────────────────────────────────────────────────────────────────── */
@@ -716,6 +814,7 @@ const MIME: Record<string, string> = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".map": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
 };
 
 /** Minimal response surface, so the pure-ish handlers can be driven without a socket. */
@@ -816,6 +915,7 @@ export function serveStatic(root: string | undefined, urlPath: string, res: Resp
   let rel: string;
   try {
     rel = urlPath === "/" ? "index.html" : decodeURIComponent(urlPath.replace(/^\/+/, ""));
+    if (rel === "m" || rel === "m/") rel = "m.html"; // the phone chat (docs/notes/web.md "Phone (tailnet)")
   } catch {
     sendJson(res, 400, { error: "paw: undecodable path" });
     return;
@@ -993,7 +1093,11 @@ export interface WebDeps {
   convo: { entries(): Entry[] };
   status: () => Promise<{ rows: unknown[]; errors: string[] }>;
   trace: (name: string, tail: number, bytes?: number) => unknown[];
-  dm: (to: string, text: string) => Promise<{ name: string }>;
+  /** `byName`: the target is a registered agent NAME only, never a folder/handle (a path would spawn
+   *  a new agent there) — what the tailnet route asks for. */
+  dm: (to: string, text: string, opts?: { byName?: boolean }) => Promise<{ name: string }>;
+  /** The phone path (see {@link Tailnet}). Absent = loopback only, exactly as before. */
+  tailnet?: Tailnet;
   /** Multicast to a channel. Doubles as channel CREATION — cotal has no separate create step.
    *  OPTIONAL so a fixture that predates it still satisfies WebDeps (same courtesy the channel deps
    *  were added with) — a server without it answers 501 rather than pretending to post. */
@@ -1077,11 +1181,21 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
   const http: Server = createServer((req, res: ServerResponse) => {
     void (async () => {
       try {
-        if (!allowedHost(req.headers.host, port)) return sendJson(res, 403, { error: "paw: this server answers on loopback only" });
-        if (!allowedOrigin(req.headers.origin, port)) return sendJson(res, 403, { error: "paw: cross-origin request refused" });
+        const who = gate(req.headers, port, deps.tailnet);
+        if (!who.ok) return sendJson(res, 403, { error: who.error });
 
         const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
         const path = url.pathname;
+        const viaTailnet = who.via === "tailnet";
+        if (viaTailnet) {
+          const refusal = tailnetRefusal(path);
+          if (refusal) return sendJson(res, 403, { error: refusal });
+          // The phone's home is the chat; the desktop shell leans on routes the tailnet refuses.
+          if (path === "/") {
+            res.writeHead(302, { location: "/m", "cache-control": "no-store" });
+            return void res.end();
+          }
+        }
 
         if (path === "/api/status") {
           const { rows, errors } = await status();
@@ -1540,7 +1654,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           const text = typeof body.text === "string" ? body.text : "";
           if (!to || !text.trim()) return sendJson(res, 400, { error: "paw: {to, text} are both required" });
           try {
-            const result = await dm(to, text);
+            const result = await dm(to, text, viaTailnet ? { byName: true } : undefined);
             // `name` is the RESOLVED agent — a folder path and a worktree handle both land here, and
             // only the send path knows which agent they became. Echoed back unresolved it would be a
             // guess, so it is reported only when the sender actually returned one.
@@ -1566,7 +1680,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
     if (url.pathname !== "/ws") return refuse("404 Not Found");
     // The same two checks as the http side, because CORS does not cover a WebSocket handshake — the
     // browser completes it and hands the page a live feed of everything unless the server refuses.
-    if (!allowedHost(req.headers.host, port) || !allowedOrigin(req.headers.origin, port)) return refuse("403 Forbidden");
+    if (!gate(req.headers, port, deps.tailnet).ok) return refuse("403 Forbidden");
     const key = req.headers["sec-websocket-key"];
     if (typeof key !== "string") return refuse("400 Bad Request");
 
@@ -1683,7 +1797,7 @@ async function web(argv: string[]): Promise<void> {
   // WebSocket at all (node:http never emits `upgrade`), so hand the whole command to node and
   // become a passthrough. Parse-then-reexec would do the work twice; ensure() twice would be worse.
   if (reexecUnderNode(["web", ...argv])) return;
-  const { port, space: spaceArg, server: serverArg, open } = parseArgs(argv);
+  const { port, space: spaceArg, server: serverArg, open, tailnet } = parseArgs(argv);
   const space = spaceArg ?? resolveSpace();
   // Self-ensuring (like `paw start`/`paw global`) rather than sitting in bin's NEEDS_* gating: this is
   // a long-lived server and it needs BOTH — the mesh for the observer, the manager for the roster.
@@ -1798,6 +1912,7 @@ async function web(argv: string[]): Promise<void> {
     reconciledAt = Date.now();
     served = await startWebServer({
       port,
+      tailnet,
       space,
       convo,
       // The poller's snapshot, not a fresh collect: a page refresh must not cost a control round-trip
@@ -1813,7 +1928,7 @@ async function web(argv: string[]): Promise<void> {
         if (loops && !loops.reconcile.active() && Date.now() - reconciledAt >= RECONCILE_MS) await loops.reconcile.runNow();
       },
       trace: (name, tail, bytes) => traceBlocks(space, name, tail, bytes),
-      dm: (to, text) => sendAsYou({ space, server, target: sameSpaceAddress(to, space, "paw web"), text }),
+      dm: (to, text, opts) => sendAsYou({ space, server, target: opts?.byName ? to : sameSpaceAddress(to, space, "paw web"), text, byName: opts?.byName }),
       // The observer endpoint publishes; posting needs no consumer, so this does not touch the durable.
       post: async (channel, text) => { await ep.multicast(text, { channel }); },
       channels: () => channelNames,
@@ -1992,6 +2107,8 @@ async function web(argv: string[]): Promise<void> {
 
   const url = `http://127.0.0.1:${port}`;
   console.log(`${c.bold("paw web")} ${c.dim("·")} ${c.cyan(url)} ${c.dim(`· space "${space}" · Ctrl-C to stop`)}`);
+  // The host only — the allowed login is the operator's private fact and stays out of logs.
+  if (tailnet) console.log(c.dim(`phone: https://${tailnet.host}/m via \`tailscale serve\` (one Tailscale login allowed; !cmd and agent-lifecycle routes off there)`));
   if (!findClientRoot()) console.log(c.dim("no client bundle at web/app/ yet — the API is live, the UI 503s until it's built"));
   if (open) {
     try {
@@ -2016,8 +2133,8 @@ const webCommand: Command = {
   kind: "command",
   name: "web",
   group: "Mesh",
-  summary: "serve the mesh in a browser — agent roster, live DMs, a composer and agent traces (localhost only)",
-  usage: "web [--port N] [--space s] [--server url] [--no-open]   (default port 7788; 7799 is `cotal web`)",
+  summary: "serve the mesh in a browser — agent roster, live DMs, a composer and agent traces (localhost; opt-in phone chat over tailscale serve)",
+  usage: "web [--port N] [--space s] [--server url] [--no-open] [--tailnet-host <machine>.<tailnet>.ts.net --tailnet-login <login>]   (default port 7788; 7799 is `cotal web`)",
   run: (a) => web([...a.raw]),
 };
 
