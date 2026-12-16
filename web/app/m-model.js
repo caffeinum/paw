@@ -118,10 +118,39 @@ export function groupStarts(list) {
   return starts;
 }
 
+/**
+ * Where each message sits in its run of same-direction bubbles (iMessage draws the tail only on the
+ * last one, and a wider gap where the speaker changes). A timestamp group start also starts a run.
+ * Returns `{ first, last, turn }` per index; `turn` = the run starts on a change of speaker.
+ * @param {Array<{ dir?: string, ts: number }>} list
+ * @returns {Array<{ first: boolean, last: boolean, turn: boolean }>}
+ */
+export function runPositions(list) {
+  const starts = groupStarts(list);
+  const breaks = (i) => i === 0 || starts.has(i) || list[i].dir !== list[i - 1].dir;
+  return list.map((m, i) => ({
+    first: breaks(i),
+    last: i === list.length - 1 || breaks(i + 1),
+    turn: i > 0 && !starts.has(i) && list[i].dir !== list[i - 1].dir,
+  }));
+}
+
+/** A server or network error in words a phone user can act on; the raw text stays for a tooltip. */
+export function plainError(raw) {
+  const m = String(raw ?? "").replace(/^paw:\s*/, "");
+  if (/not registered/.test(m)) {
+    const who = /agent "([^"]+)"/.exec(m);
+    return who ? `${who[1]} isn't on this space` : "That agent isn't on this space";
+  }
+  if (/Failed to fetch|Load failed|NetworkError|timed out|TimeoutError|signal timed out|aborted/i.test(m)) return "No connection";
+  if (/HTTP 403|not available over the tailnet|not the one allowed|Tailscale-User-Login/i.test(m)) return "Not allowed from this device";
+  return m;
+}
+
 /** "14:05", "Yesterday 14:05", "Mon 14:05", or "3 Mar 14:05" — relative to `now`. */
 export function stampLabel(ts, now = Date.now()) {
   const d = new Date(ts);
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (dayOf(ts) === dayOf(now)) return time;
   if (dayOf(ts) === dayOf(now - 86_400_000)) return `Yesterday ${time}`;
   if (now - ts < 6 * 86_400_000) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
@@ -131,7 +160,7 @@ export function stampLabel(ts, now = Date.now()) {
 /** Short list-row time: clock today, weekday this week, else a date. */
 export function listTime(ts, now = Date.now()) {
   const d = new Date(ts);
-  if (dayOf(ts) === dayOf(now)) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (dayOf(ts) === dayOf(now)) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (dayOf(ts) === dayOf(now - 86_400_000)) return "Yesterday";
   if (now - ts < 6 * 86_400_000) return d.toLocaleDateString([], { weekday: "short" });
   return d.toLocaleDateString([], { day: "numeric", month: "short" });

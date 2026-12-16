@@ -84,8 +84,8 @@ assert(forTailnet({ type: "message", entry: { from: "you", channel: "g", text: "
 }
 
 assert(tailnetRefusal("/api/bash")?.includes("!cmd") === true, "/api/bash has its own refusal naming !cmd");
-for (const p of ["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/m", "/", "/m.js"]) assert(tailnetRefusal(p) === undefined, `${p} is reachable from the phone`);
-for (const p of ["/api/invite", "/api/tasks", "/api/companies", "/api/company/x", "/api/trace/a", "/api/office", "/api/search", "/api/dialog/a", "/api/prs", "/api/pr/a", "/api/pr-info", "/api/channel/x", "/api/village", "/api/channel-unread", "/api/new-route"]) {
+for (const p of ["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe", "/m", "/", "/m.js", "/sw.js"]) assert(tailnetRefusal(p) === undefined, `${p} is reachable from the phone`);
+for (const p of ["/api/invite", "/api/tasks", "/api/companies", "/api/company/x", "/api/trace/a", "/api/office", "/api/search", "/api/dialog/a", "/api/prs", "/api/pr/a", "/api/pr-info", "/api/channel/x", "/api/village", "/api/channel-unread", "/api/new-route", "/api/push/other", "/api/pushx"]) {
   assert(tailnetRefusal(p) !== undefined, `${p} is refused on the tailnet (allowlist — new routes start off)`);
 }
 
@@ -300,6 +300,7 @@ assert((await http(port, "GET", "/api/status", { ...T, Origin: `http://127.0.0.1
   const man = JSON.parse(m.body) as { start_url?: string; display?: string; name?: string };
   assert(m.status === 200 && String(m.headers["content-type"]).startsWith("application/manifest+json"), "manifest served as application/manifest+json");
   assert(man.start_url === "/m" && man.display === "standalone" && man.name === "paw", "manifest: start_url /m, standalone, name paw");
+  assert((man as { id?: string }).id === "/m", "manifest: id /m (a reinstall keeps its identity)");
   const icon = await http(port, "GET", "/apple-touch-icon.png", T);
   assert(icon.status === 200 && icon.headers["content-type"] === "image/png", "apple-touch-icon.png served");
   assert((await http(port, "GET", "/m.js", T)).status === 200 && (await http(port, "GET", "/m-model.js", T)).status === 200, "the phone modules are served");
@@ -336,6 +337,16 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(M.mergeEntry([], { from: "a", channel: "g", text: "x", ts: 1 } as never).length === 0, "mergeEntry: channel frames stay out of the phone chat");
   assert(M.preview("<b>raw</b> a > b") === "<b>raw</b> a > b", "preview: angle brackets inside text survive");
   assert(M.preview("> quoted\n>> deeper") === "quoted deeper", "preview: blockquote markers at line start are dropped");
+  const run = M.runPositions([
+    { dir: "out", ts: day }, { dir: "in", ts: day + 1000 }, { dir: "in", ts: day + 2000 }, { dir: "in", ts: day + 20 * 60_000 }, { dir: "out", ts: day + 20 * 60_000 + 1 },
+  ]);
+  assert(run.map((r) => (r.last ? "L" : "-")).join("") === "L-LLL", `runPositions: the tail goes on the last of each same-direction run, and a new stamp group ends a run (${run.map((r) => (r.last ? "L" : "-")).join("")})`);
+  assert(run.map((r) => (r.turn ? "T" : "-")).join("") === "-T--T", "runPositions: a wider gap where the speaker changes, not after a stamp");
+  assert(M.plainError('paw: agent "dev" is not registered (byName)') === "dev isn't on this space", "plainError: an unknown agent in words");
+  assert(M.plainError("Load failed") === "No connection" && M.plainError("/api/dm: timed out") === "No connection", "plainError: network failures and timeouts read 'No connection'");
+  assert(M.plainError("paw: /api/x is not available over the tailnet — …") === "Not allowed from this device", "plainError: a tailnet refusal");
+  assert(M.plainError("paw: something else") === "something else", "plainError: anything else keeps its text, minus the paw: prefix");
+  assert(!/^0\d/.test(M.stampLabel(new Date(2026, 0, 5, 8, 27).getTime(), new Date(2026, 0, 5, 9, 0).getTime())), "stampLabel: no zero-padded hour (8:27, not 08:27)");
 }
 {
   const { isEchoed, priorEcho, survivingPending } = await import("../web/app/pending.js");
@@ -354,6 +365,15 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(/refetch\(\)/.test(onopen), "m.js: every /ws open re-reads the inbox (the tail does not replay a gap)");
   assert(!/decodeURIComponent\(m\[1\]\)/.test(src) && /function safeDecode/.test(src), "m.js: a malformed #/c/ hash cannot throw at startup");
   assert(/if \(!state\.pending\.includes\(p\)\) state\.pending\.push\(p\)/.test(src), "m.js: a failed send comes back even if its row was retired");
+  assert(/type: "ping"/.test(src) && /f\.type === "pong"/.test(src) && /setTimeout\(reconnect, PONG_MS\)/.test(src), "m.js: a ping every 25s, reconnect when no pong (a zombie socket after iOS resume)");
+  assert(/away > RESUME_RECONNECT_MS\) return reconnect\(\)/.test(src), "m.js: a long background drops the old socket on resume");
+  assert(/type: "presence"/.test(src), "m.js: reports the open chat for push suppression");
+  assert(/AbortSignal\.timeout/.test(src), "m.js: requests time out instead of hanging on 'Sending…'");
+  assert(!/\balert\(/.test(src), "m.js: no blocking alert()");
+  assert(/requestPermission/.test(src.slice(src.indexOf("async function enablePush"), src.indexOf("function syncBadge"))) && !/requestPermission/.test(src.slice(0, src.indexOf("async function enablePush"))), "m.js: the permission prompt runs only from the tap handler");
+  const sw = readFileSync(new URL("../web/app/sw.js", import.meta.url), "utf8");
+  assert(/showNotification/.test(sw) && /notificationclick/.test(sw) && /setAppBadge/.test(sw), "sw.js: shows every push, opens the chat on tap, sets the badge");
+  assert(!/\/api\//.test(sw.slice(sw.indexOf("SHELL_PATHS"), sw.indexOf("self.addEventListener"))), "sw.js: never caches an API route");
 }
 
 if (failures) {

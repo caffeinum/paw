@@ -1,12 +1,13 @@
 {
+  "id": "/m",
   "name": "paw",
   "short_name": "paw",
   "description": "Chat with your paw agents",
   "start_url": "/m",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#3F0E40",
+  "background_color": "#ffffff",
+  "theme_color": "#f7f7f8",
   "icons": [
     { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
