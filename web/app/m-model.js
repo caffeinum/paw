@@ -29,11 +29,54 @@ export function isDm(m) {
   return !!m && !("channel" in m) && typeof peerOf(m) === "string" && peerOf(m) !== "";
 }
 
+/** The fence src/paste.ts composePastes writes around each pasted payload (src/compose-view.ts FENCE). */
+const PASTE_FENCE = /--- (\[Pasted text #\d+\]) \((\d+) lines?\) ---\n([\s\S]*?)\n--- end \1 ---/g;
+const PLACEHOLDER = /\[Pasted text #\d+\]/g;
+
+/** The typed text (fences cut out) and each payload by its placeholder. */
+function splitPastes(text) {
+  const pastes = new Map();
+  const typed = String(text ?? "").replace(PASTE_FENCE, (_all, placeholder, _lines, payload) => {
+    pastes.set(placeholder, payload);
+    return "";
+  });
+  return { typed, pastes };
+}
+
+/** Each payload at its placeholder in the TYPED text only (one pass, so a placeholder inside a payload is
+ *  left alone); a payload with no placeholder goes at the end. */
+function placePastes(typed, pastes, render) {
+  const used = new Set();
+  const out = typed.replace(PLACEHOLDER, (ph) => {
+    if (!pastes.has(ph) || used.has(ph)) return ph;
+    used.add(ph);
+    return render(pastes.get(ph));
+  });
+  const rest = [...pastes].filter(([ph]) => !used.has(ph)).map(([, payload]) => render(payload));
+  return rest.length ? `${out.trimEnd()}\n${rest.join("\n")}` : out;
+}
+
+/** A code block a payload can't close early: its fence is longer than any backtick run inside. */
+function codeBlock(payload) {
+  let longest = 2;
+  for (const run of payload.match(/`+/g) ?? []) if (run.length > longest) longest = run.length;
+  const ticks = "`".repeat(longest + 1);
+  return `\n${ticks}\n${payload}\n${ticks}\n`;
+}
+
+/** A `paw chat` paste reads as its content: each payload as a code block where its `[Pasted text #N]` sits. */
+export function inlinePastes(text) {
+  const { typed, pastes } = splitPastes(text);
+  return placePastes(typed, pastes, codeBlock);
+}
+
 /** paw's attachment lines → image paths; the prose keeps its `[Image #N]` placeholder. Same rule as
- *  the desktop (app.js peelAttachments): only image types Read can show are lifted. */
+ *  the desktop (app.js imports this one): only image types Read can show are lifted — from the typed
+ *  text only, never from inside a paste. Pastes are inlined as code blocks. */
 export function peelAttachments(text) {
+  const { typed, pastes } = splitPastes(text);
   const images = [];
-  const body = String(text ?? "")
+  const kept = typed
     .split("\n")
     .filter((line) => {
       const m = line.match(IMAGE_LINE);
@@ -44,7 +87,7 @@ export function peelAttachments(text) {
       return true;
     })
     .join("\n");
-  return { body, images };
+  return { body: placePastes(kept, pastes, codeBlock), images };
 }
 
 /** The wire text for a send with photos — src/images.ts composeMessage's convention. */
@@ -56,11 +99,12 @@ export function composeWithImages(typed, paths) {
 
 /** One line for the list row: attachments become "📷 Photo", markdown punctuation is dropped. */
 export function preview(text, max = 90) {
-  const { body, images } = peelAttachments(text);
+  const { typed, pastes } = splitPastes(text);
+  const { body, images } = peelAttachments(placePastes(typed, pastes, (payload) => ` ${payload} `));
   let s = body
-    .replace(/\[Image #\d+\]/g, "")
+    .replace(/\[Image #\d+\]|\[Pasted text #\d+\]/g, "")
     .replace(/```[\s\S]*?```/g, " [code] ")
-    .replace(/^\s*>+/gm, "")
+    .replace(/^[ \t]*>+/gm, "")
     .replace(/[*_`#]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
