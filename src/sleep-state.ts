@@ -105,7 +105,8 @@ export function claimStandInIdentity(space: string, name: string, fresh: { id: s
   if (cur) return cur;
   const file = standInKeyPath(space, name);
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(fresh), { mode: 0o600 });
+  rmSync(tmp, { force: true }); // a crash between write and link left one behind: never write through it
+  writeFileSync(tmp, JSON.stringify(fresh), { mode: 0o600, flag: "wx" });
   try {
     linkSync(tmp, file);
   } catch (e) {
