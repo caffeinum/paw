@@ -114,6 +114,7 @@ import { bangNoFolder, elsewhereBang, runsElsewhere } from "./hosted.ts";
 import { isRemoteSpace, pawServer } from "./server.ts";
 import { officeEmbed, type OfficeEmbed } from "./office-link.ts";
 import { logConn } from "./conn-state.ts";
+import { followDialRecord } from "./web-record-watch.ts";
 import { PRESENCE_FRESH_MS, Pusher, type PushRoutes } from "./push.ts";
 import { maskLogin, parseTailnet, resolveTailnet, webPhone, webPhonePath, type Tailnet } from "./web-phone.ts";
 
@@ -1893,6 +1894,7 @@ async function web(argv: string[]): Promise<void> {
   // Before the mesh is touched: a bad web-phone.json must fail the start, not serve loopback-only.
   const phone = resolveTailnet(flagTailnet, space);
   const tailnet = phone.tailnet;
+  followDialRecord(space); // a re-pointed record restarts the launchd job / is said loud in a terminal (src/web-record-watch.ts)
   // Self-ensuring (like `paw start`/`paw global`) rather than sitting in bin's NEEDS_* gating: this is
   // a long-lived server and it needs BOTH — the mesh for the observer, the manager for the roster.
   const { server: ensured } = await ensure({ needMesh: true, needManager: true, space });

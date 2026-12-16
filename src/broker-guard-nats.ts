@@ -10,9 +10,11 @@
  */
 import * as nats from "@nats-io/transport-node/lib/nats-base-client.js";
 import { formatTlsNames, installBrokerGuard, TLS_NAMES_ENV, type NatsClasses } from "./broker-guard.ts";
-import { listRemoteMeshes } from "./remote-mesh.ts";
+import { listRemoteMeshes, type RemoteMesh } from "./remote-mesh.ts";
 
 const records = listRemoteMeshes();
+/** The records the pins below came from — `paw web`'s baseline for following its record (src/web-record-watch.ts). */
+export const recordsAtStart: readonly RemoteMesh[] = records;
 if (records.length) {
   const names = formatTlsNames(records);
   if (names) process.env[TLS_NAMES_ENV] = names;

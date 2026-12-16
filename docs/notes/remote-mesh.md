@@ -188,6 +188,8 @@ or until the space rolls back. List them before the switch:
     root=$(jq -r .root ~/.paw/spaces/<space>/remote-mesh.json)
     paw mesh add <space> --server tls://<tailnet-ip>:4222 --tls-servername <cert-hostname> --root "$root" --force
     paw restart --full --space <space>      # running daemons and seats keep the old dial until restarted
+                                            # (`paw web`: its launchd job restarts itself within ~5s of the
+                                            # record change; a terminal one prints ✕ — rerun it. web.md#follows-the-record)
 
     # back to the public hostname
     paw mesh add <space> --server tls://<cert-hostname>:4222 --root "$root" --force
@@ -222,6 +224,8 @@ healthy. Userspace only: no tun device, no root, no Tailscale.
       --wg-config <wg-quick conf, 0600> --wg-target <app>.internal:4222 --root "$root" --force
     paw restart --full --space <space>     # starts the tunnel, then every daemon and seat dials 127.0.0.1:<port>
     paw doctor --space <space>             # broker.tunnel: answers, TLS verified as <cert-hostname>
+    # paw web (launchd) restarts itself within ~5s of the record change — its ensure() starts/swaps the tunnel then,
+    # before your restart (as any paw command's would); a foreground one says ✕ — rerun it (web.md#follows-the-record)
 
     # back to the public address (the full restart also stops the tunnel)
     paw mesh add <space> --server tls://<cert-hostname>:4222 --root "$root" --force
