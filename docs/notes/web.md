@@ -313,6 +313,31 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
   including what must NOT retire a row: another agent's identical post, an inbound DM with the same text,
   and a FAILED send (the operator's only handle to retry it).
 
+## follows the record
+
+`paw web` reads its space's dial facts ONCE — the record's server in `web()`, the TLS server-name pins in
+src/broker-guard-nats.ts at import — so after `paw mesh add <space> … --force` (to a tailnet IP with
+`--tls-servername`, onto a WireGuard tunnel, or a rollback) and `paw restart --full --space <space>`, every
+`paw web` of that space kept dialing the old server until its launchd job was kickstarted, and nothing said so.
+
+src/web-record-watch.ts (`followDialRecord`, started in `web()` before ensure()/any dial): every 5s one `stat` of
+`spaces/<s>/remote-mesh.json` (inode + mtime + size; re-parsed only when that moves) and a compare of the DIAL facts
+with the ones the process started on — `server`, `tlsServername`, `tunnel` {wgConfig, target}, and local ⇔ remote (a
+record added or removed). `human`, `flyApp`, `ts` never trigger. A record that no longer parses counts too (its error is
+the line). On a change:
+- **under the launchd web job** (`XPC_SERVICE_NAME` = `dev.cotal.paw-web` or `dev.cotal.paw-web.<space>`; launchd sets it
+  for every job, children inherit it, so old plists need no re-install): ONE line `paw web: <s>'s remote record changed
+  how it dials (<old> → <new>) — exiting so launchd restarts it on the new record`, exit 75; KeepAlive brings it back on
+  the new record. Restarting a web daemon touches no agent.
+- **in a terminal:** nothing would bring it back, and exiting would take the page the operator is looking at down, so it
+  keeps serving and prints a loud `✕ … this process still dials the OLD broker; restart paw web` once per distinct
+  change (`✓ … back to what this process dials` after a rollback to the start).
+
+Why a poll and not `paw restart --full` reaching for web daemons: the record is the one thing every switch/rollback
+writes, so the daemon follows it whichever command changed it, with no process matching; one stat per 5s is free.
+`check:web-record` (hermetic: dial facts vs other fields, the label test, in-process and real child processes —
+the job exits 75, the terminal one stays and says so — malformed and removed records, and the hook sits before ensure()).
+
 ## participant credentials (#142)
 
 - `paw web` is cotal's `admin` observer, minted from the space signer (`observerEndpoint` →
