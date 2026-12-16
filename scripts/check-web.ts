@@ -379,6 +379,15 @@ assert(dmRes.status === 200, "POST /api/dm answers 200");
 assert(((await dmRes.json()) as { name?: string }).name === "dev-web", "the response carries the RESOLVED agent name, so a folder path shows what it landed on");
 assert(sent.length === 1 && sent[0].to === "dev-web" && sent[0].text === "ship it", "the DM reaches the send path verbatim");
 assert((await fetch(`${base}/api/dm`, { headers: ORIGIN })).status === 405, "GET /api/dm is refused — a send is not something a link can do");
+const hugeDm = await fetch(`${base}/api/dm`, {
+  method: "POST",
+  headers: { ...ORIGIN, "content-type": "application/json" },
+  body: JSON.stringify({ to: "dev-web", text: "x".repeat(2 * 1024 * 1024) }),
+});
+assert(hugeDm.status === 413 && /too long — the limit is 1024 KB/.test(((await hugeDm.json()) as { error: string }).error), "an over-cap DM answers 413 'too long', not 'body must be JSON'");
+assert(sent.length === 1, "the over-cap DM was not sent");
+const badDm = await fetch(`${base}/api/dm`, { method: "POST", headers: { ...ORIGIN, "content-type": "application/json" }, body: "{nope" });
+assert(badDm.status === 400 && ((await badDm.json()) as { error: string }).error === "paw: body must be JSON {to, text}", "malformed JSON still answers 400 with the body's shape");
 
 for (const [label, body] of [
   ["no recipient", { text: "ship it" }],

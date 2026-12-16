@@ -1004,16 +1004,34 @@ export function expandAgentWorktrees(
   return out;
 }
 
+class BodyTooLarge extends Error {
+  readonly cap: number;
+  constructor(cap: number) {
+    super(`paw: request body is over ${cap} bytes`);
+    this.cap = cap;
+  }
+}
+
+/** Past the cap the rest is read and dropped, so the client gets its 413 instead of a reset socket; past this much more, the socket is cut. */
+const DISCARD_LIMIT = 64 * 1024 * 1024;
+
 async function readBody(req: IncomingMessage, cap = 1024 * 1024): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buf = Buffer.from(chunk);
     size += buf.length;
-    if (size > cap) throw new Error("paw: request body too large");
-    chunks.push(buf);
+    if (size > cap + DISCARD_LIMIT) req.destroy();
+    if (size <= cap) chunks.push(buf);
   }
+  if (size > cap) throw new BodyTooLarge(cap);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** A body that didn't parse: 413 when it was over the cap (a long paste reads "too long", not "not JSON"), else 400 with `shape`. */
+function badBody(res: Responder, e: unknown, shape: string): void {
+  if (e instanceof BodyTooLarge) return sendJson(res, 413, { error: `paw: that is too long — the limit is ${Math.floor(e.cap / 1024)} KB` });
+  sendJson(res, 400, { error: shape });
 }
 
 /* ── websocket ────────────────────────────────────────────────────────────────────────────────── */
@@ -1265,8 +1283,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
             let body: unknown;
             try {
               body = JSON.parse(await readBody(req, 8192));
-            } catch {
-              return sendJson(res, 400, { error: "paw: body must be a JSON push subscription" });
+            } catch (e) {
+              return badBody(res, e, "paw: body must be a JSON push subscription");
             }
             try {
               if (path === "/api/push/subscribe") {
@@ -1398,8 +1416,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
               let body: { op?: unknown; id?: unknown; title?: unknown; description?: unknown; status?: unknown; reason?: unknown; parent?: unknown; text?: unknown; assignee?: unknown; labels?: unknown; addLabels?: unknown; removeLabels?: unknown };
               try {
                 body = JSON.parse(await readBody(req)) as typeof body;
-              } catch {
-                return sendJson(res, 400, { error: "paw: body must be JSON" });
+              } catch (e) {
+                return badBody(res, e, "paw: body must be JSON");
               }
               const op = typeof body.op === "string" ? body.op : "create"; // bare {title} stays a create (the /task command)
               const id = typeof body.id === "string" ? body.id.trim() : "";
@@ -1481,8 +1499,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
                 let body: Record<string, unknown>;
                 try {
                   body = JSON.parse(await readBody(req)) as Record<string, unknown>;
-                } catch {
-                  return sendJson(res, 400, { error: "paw: body must be JSON" });
+                } catch (e) {
+                  return badBody(res, e, "paw: body must be JSON");
                 }
                 if (!Array.isArray(body.members) || body.members.some((m) => typeof m !== "string")) return sendJson(res, 400, { error: "paw: {members} must be an array of agent names" });
                 const members = (body.members as string[]).map((m) => m.trim()).filter(Boolean);
@@ -1503,8 +1521,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
               let body: Record<string, unknown>;
               try {
                 body = JSON.parse(await readBody(req)) as Record<string, unknown>;
-              } catch {
-                return sendJson(res, 400, { error: "paw: body must be JSON {op, …}" });
+              } catch (e) {
+                return badBody(res, e, "paw: body must be JSON {op, …}");
               }
               return sendJson(res, 200, await co.op(slug, body));
             }
@@ -1549,7 +1567,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/channel-unread is POST {seen}" });
           if (!deps.channelActivity) return sendJson(res, 404, { error: "paw: channel activity is not wired on this daemon" });
           let body: { seen?: unknown };
-          try { body = JSON.parse(await readBody(req)) as { seen?: unknown }; } catch { return sendJson(res, 400, { error: "paw: body must be JSON {seen}" }); }
+          try { body = JSON.parse(await readBody(req)) as { seen?: unknown }; } catch (e) { return badBody(res, e, "paw: body must be JSON {seen}"); }
           const seen: Record<string, number> = {};
           if (body.seen && typeof body.seen === "object") for (const [k, v] of Object.entries(body.seen as Record<string, unknown>)) if (typeof v === "number" && Number.isFinite(v)) seen[k] = v;
           return sendJson(res, 200, { activity: deps.channelActivity(seen) });
@@ -1598,8 +1616,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           let body: { ts?: unknown };
           try {
             body = JSON.parse(await readBody(req)) as { ts?: unknown };
-          } catch {
-            return sendJson(res, 400, { error: "paw: body must be JSON {ts}" });
+          } catch (e) {
+            return badBody(res, e, "paw: body must be JSON {ts}");
           }
           const ts = body.ts;
           // Rejected rather than coerced: `advanceCursor` silently no-ops on NaN, so a bad `ts` would
@@ -1638,8 +1656,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           let body: { text?: unknown };
           try {
             body = JSON.parse(await readBody(req)) as { text?: unknown };
-          } catch {
-            return sendJson(res, 400, { error: "paw: body must be JSON {text}" });
+          } catch (e) {
+            return badBody(res, e, "paw: body must be JSON {text}");
           }
           const text = typeof body.text === "string" ? body.text.trim() : "";
           if (!text) return sendJson(res, 400, { error: "paw: nothing to post" });
@@ -1657,8 +1675,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           let body: { agent?: unknown; command?: unknown };
           try {
             body = JSON.parse(await readBody(req)) as { agent?: unknown; command?: unknown };
-          } catch {
-            return sendJson(res, 400, { error: "paw: body must be JSON {agent, command}" });
+          } catch (e) {
+            return badBody(res, e, "paw: body must be JSON {agent, command}");
           }
           const agent = typeof body.agent === "string" ? body.agent.trim() : "";
           const command = typeof body.command === "string" ? body.command.trim() : "";
@@ -1686,8 +1704,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           let body: { channel?: unknown; names?: unknown };
           try {
             body = JSON.parse(await readBody(req)) as { channel?: unknown; names?: unknown };
-          } catch {
-            return sendJson(res, 400, { error: "paw: body must be JSON {channel, names}" });
+          } catch (e) {
+            return badBody(res, e, "paw: body must be JSON {channel, names}");
           }
           const channel = typeof body.channel === "string" ? body.channel.trim().replace(/^#/, "") : "";
           const names = Array.isArray(body.names) ? body.names.filter((n): n is string => typeof n === "string" && n.trim() !== "") : [];
@@ -1705,8 +1723,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           let body: { to?: unknown; text?: unknown };
           try {
             body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown };
-          } catch {
-            return sendJson(res, 400, { error: "paw: body must be JSON {to, text}" });
+          } catch (e) {
+            return badBody(res, e, "paw: body must be JSON {to, text}");
           }
           const to = typeof body.to === "string" ? body.to.trim() : "";
           const text = typeof body.text === "string" ? body.text : "";
