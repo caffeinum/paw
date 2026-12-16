@@ -15,6 +15,7 @@
  *   KIT_BIN=~/.paw/bin/kit PAW_HOME=$(mktemp -d) PAW_SPACE=kit-test-$$ PAW_RELEASE=dev PAW_BEADS_DIR=$(mktemp -d) \
  *     node scripts/lean/kit/e2e-kit-sleep.ts
  */
+import "../../../src/broker-guard-nats.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -116,8 +117,8 @@ try {
   ok("a DM gets a reply", !!(await dmAndWait("MARK-ONE", "MARK-ONE")));
   ok("its transcript is in kit's store", existsSync(transcript), transcript);
   await until(() => (peer(A)?.status === "idle" ? true : undefined), 30_000, 200);
-  const dry = paw("sleep", "--sweep", "--dry-run");
-  ok("dry run judges the kit agent by its transcript (idle < 3h), not 'harness not supported'", dry.code === 0 && new RegExp(`${A}: awake — idle \\d+m < 180m`).test(dry.out), dry.out.trim() + dry.err.trim());
+  const dry = paw("sleep", "--sweep", "--dry-run", "-v"); // -v: per-agent reasons (the plain report only names sleepers)
+  ok("dry run judges the kit agent by its transcript (idle < 3h), not 'harness not supported'", dry.code === 0 && new RegExp(`${A}: .*idle \\d+m < 180m`).test(dry.out), dry.out.trim() + dry.err.trim());
 
   // ── 2 a backgrounded command keeps it awake ──────────────────────────────────────────────────
   const bg = JSON.stringify([{ name: "bash", args: JSON.stringify({ command: "sleep 611 >/dev/null 2>&1 &" }) }]);

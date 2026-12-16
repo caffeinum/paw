@@ -12,6 +12,7 @@
  *   PAW_HOME=$(mktemp -d) PAW_SPACE=kit-tui-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) PAW_BEADS_DIR=$(mktemp -d) \
  *     node scripts/lean/kit/e2e-kit-tui.ts
  */
+import "../../../src/broker-guard-nats.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
