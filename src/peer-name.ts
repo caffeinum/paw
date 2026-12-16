@@ -9,12 +9,26 @@
  * them as incarnations). Once the stand-in is lowered nothing else names that id, and every inbox showed
  * the DM as a conversation with a raw `local.<nkey>` (2026-12-16).
  */
-import { cachedLedger } from "./peer-ledger.ts";
-import { standInNameOf } from "./sleep-state.ts";
+import { cachedLedger, type Ledger } from "./peer-ledger.ts";
+import { standInActor, standInNameOf } from "./sleep-state.ts";
+
+/** Open-mesh stand-in actor → name over every ledger name, built once per ledger read ({@link cachedLedger}
+ *  hands back the same object until the file changes). */
+const openActors = new WeakMap<Ledger, Map<string, string>>();
+
+function openStandInActors(space: string, ledger: Ledger): Map<string, string> {
+  let m = openActors.get(ledger);
+  if (!m) {
+    m = new Map();
+    for (const { name } of Object.values(ledger)) m.set(standInActor(space, name), name);
+    openActors.set(ledger, m);
+  }
+  return m;
+}
 
 export function recipientName(space: string, id: string): string | undefined {
   const ledger = cachedLedger(space);
   const known = ledger[id]?.name;
   if (known) return known;
-  return standInNameOf(space, id, new Set(Object.values(ledger).map((e) => e.name)));
+  return standInNameOf(space, id, () => openStandInActors(space, ledger));
 }

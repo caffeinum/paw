@@ -166,10 +166,12 @@ export function conversationEntries(rows: DmRow[], me: string, space: string, op
   for (const [id, e] of Object.entries(ledger)) nameById.set(id, e.name);
   for (const m of all) if (m.from.id && m.from.name) nameById.set(m.from.id, m.from.name);
   // …and a sleep stand-in the DM landed on (src/peer-name.ts) — the ledger never records those.
+  const unnamed = new Set<string>();
   const nameOf = (id: string): string | undefined => {
-    if (!nameById.has(id)) {
+    if (!nameById.has(id) && !unnamed.has(id)) {
       const standIn = recipientName(space, id);
       if (standIn) nameById.set(id, standIn);
+      else unnamed.add(id);
     }
     return nameById.get(id);
   };

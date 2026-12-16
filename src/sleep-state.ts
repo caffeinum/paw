@@ -21,7 +21,7 @@
  * own both the NAME (stand-in presence, stable per-agent actor) and the BACKLOG (re-publish on wake).
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readRemoteMesh } from "./remote-mesh.ts";
@@ -55,9 +55,13 @@ export interface SleepRecord {
 /** Failed wakes in a row before the agent is put back to sleep and the failure surfaced. */
 export const MAX_WAKE_FAILURES = 3;
 
+/** `$PAW_HOME/spaces/<space>/sleep`, without creating it — for readers that must not leave a dir behind. */
+export function sleepPath(space: string): string {
+  return join(process.env.PAW_HOME?.trim() || join(homedir(), ".paw"), "spaces", space, "sleep");
+}
+
 export function sleepDir(space: string): string {
-  const root = process.env.PAW_HOME?.trim() || join(homedir(), ".paw");
-  const dir = join(root, "spaces", space, "sleep");
+  const dir = sleepPath(space);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -78,23 +82,72 @@ export function standInActor(space: string, name: string): string {
  * stable actor is a persisted nkey of its own — `sleep/<name>.standin.nkey` (0600, a bearer secret,
  * never printed). Not the agent's identity: the agent's seat nkey is its manager's to mint.
  */
-const standInKeyPath = (space: string, name: string) => join(sleepDir(space), `${name}.standin.nkey`);
+const STANDIN_SUFFIX = ".standin.nkey";
+const standInKeyPath = (space: string, name: string) => join(sleepDir(space), `${name}${STANDIN_SUFFIX}`);
 
-/** The persisted stand-in identity, or undefined when none was ever minted. A malformed file throws. */
-export function readStandInIdentity(space: string, name: string): { id: string; seed: string } | undefined {
-  const file = standInKeyPath(space, name);
-  if (!existsSync(file)) return undefined;
+function parseStandInIdentity(file: string): { id: string; seed: string } {
   const v = JSON.parse(readFileSync(file, "utf8")) as { id?: unknown; seed?: unknown };
   if (typeof v.id !== "string" || typeof v.seed !== "string") throw new Error(`paw: ${file} is not a {id, seed} identity — delete it to mint a new stand-in`);
   return { id: v.id, seed: v.seed };
 }
 
-/** Persist `fresh` as the stand-in identity unless one exists; returns the one on disk. */
+/** The persisted stand-in identity, or undefined when none was ever minted. A malformed file throws. */
+export function readStandInIdentity(space: string, name: string): { id: string; seed: string } | undefined {
+  const file = standInKeyPath(space, name);
+  return existsSync(file) ? parseStandInIdentity(file) : undefined;
+}
+
+/** Persist `fresh` as the stand-in identity unless one exists; returns the one on disk. The file appears
+ *  whole (written aside, then hard-linked into place — link refuses to replace one a racer claimed first):
+ *  {@link standInIndex} may scan the dir at any moment and must never see a half-written identity. */
 export function claimStandInIdentity(space: string, name: string, fresh: { id: string; seed: string }): { id: string; seed: string } {
   const cur = readStandInIdentity(space, name);
   if (cur) return cur;
-  writeFileSync(standInKeyPath(space, name), JSON.stringify(fresh), { mode: 0o600, flag: "wx" });
+  const file = standInKeyPath(space, name);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(fresh), { mode: 0o600 });
+  try {
+    linkSync(tmp, file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    return parseStandInIdentity(file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
   return fresh;
+}
+
+const standInIndexes = new Map<string, { mtimeMs: number; byActor: Map<string, string> }>();
+const reportedBadStandIns = new Set<string>();
+
+/**
+ * Persisted stand-in actor → agent name for `space`, read once and reused until the sleep dir's entries
+ * change (its mtime): a name lookup that misses must not re-scan every `*.standin.nkey` (3.9 ms a miss
+ * with 200 of them, on the web daemon's loop). A file that will not parse is named on stderr once and
+ * left out — it stays broken for its own agent (readStandInIdentity throws there), but must not stop every
+ * other id from resolving.
+ */
+export function standInIndex(space: string): ReadonlyMap<string, string> {
+  const dir = sleepPath(space);
+  if (!existsSync(dir)) return new Map();
+  const mtimeMs = statSync(dir).mtimeMs;
+  const hit = standInIndexes.get(space);
+  if (hit && hit.mtimeMs === mtimeMs) return hit.byActor;
+  const byActor = new Map<string, string>();
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(STANDIN_SUFFIX)) continue;
+    const file = join(dir, f);
+    try {
+      byActor.set(parseStandInIdentity(file).id, f.slice(0, -STANDIN_SUFFIX.length));
+    } catch (e) {
+      if (!reportedBadStandIns.has(file)) {
+        reportedBadStandIns.add(file);
+        console.error(`paw: skipping unreadable stand-in identity ${file} (${(e as Error).message}) — delete it to mint a new stand-in`);
+      }
+    }
+  }
+  standInIndexes.set(space, { mtimeMs, byActor });
+  return byActor;
 }
 
 /** The stand-in's actor on `space`: the persisted nkey on a remote space (undefined until minted), the
@@ -105,27 +158,16 @@ export function standInActorFor(space: string, name: string): string | undefined
 
 /**
  * The agent whose stand-in the mesh id `id` is, or undefined. Answered from paw's own record of the
- * stand-in — the persisted nkey `sleep/<name>.standin.nkey` on a remote space, the stable hash of a
- * `candidates` name on an open mesh (nothing per-name is left on disk once the agent woke) — never from
- * the roster, where a lowered stand-in is gone. A DM "you" sends to a sleeping agent's
- * name lands on its stand-in id and is re-delivered to the woken agent, so this is who it was for.
+ * stand-in — a persisted nkey `sleep/<name>.standin.nkey` (remote space), else the stable `pawsleep_` hash
+ * of a `candidates` name (open mesh: nothing per-name is left on disk once the agent woke) — never from
+ * the roster, where a lowered stand-in is gone. A DM "you" sends to a sleeping agent's name lands on its
+ * stand-in id and is re-delivered to the woken agent, so this is who it was for. `candidates` is only
+ * asked for on a `pawsleep_` id.
  */
-export function standInNameOf(space: string, id: string, candidates: Iterable<string>): string | undefined {
+export function standInNameOf(space: string, id: string, candidates: () => ReadonlyMap<string, string>): string | undefined {
   const actor = id.slice(id.indexOf(".") + 1);
-  const dir = join(process.env.PAW_HOME?.trim() || join(homedir(), ".paw"), "spaces", space, "sleep");
-  if (readRemoteMesh(space)) {
-    if (!existsSync(dir)) return undefined;
-    const suffix = ".standin.nkey";
-    for (const f of readdirSync(dir)) {
-      if (!f.endsWith(suffix)) continue;
-      const name = f.slice(0, -suffix.length);
-      if (readStandInIdentity(space, name)?.id === actor) return name;
-    }
-    return undefined;
-  }
-  if (!actor.startsWith("pawsleep_")) return undefined;
-  for (const name of candidates) if (standInActor(space, name) === actor) return name;
-  return undefined;
+  if (actor.startsWith("pawsleep_")) return candidates().get(actor);
+  return standInIndex(space).get(actor);
 }
 
 function parse(file: string): SleepRecord {
@@ -351,8 +393,7 @@ export async function awaitStandInYield(space: string, name: string, timeoutMs: 
 
 /** Append one line to the space's sleep log — every sleep and wake is recorded with its reason. */
 export function sleepLog(space: string, line: string): void {
-  const root = process.env.PAW_HOME?.trim() || join(homedir(), ".paw");
-  const file = join(root, "spaces", space, "sleep.log");
+  const file = join(sleepPath(space), "..", "sleep.log");
   writeFileSync(file, `${new Date().toISOString()} ${line}\n`, { flag: "a" });
   console.error(`paw sleep: ${line}`);
 }
