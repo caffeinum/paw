@@ -46,6 +46,7 @@ import { PS_ENV } from "./ps-env.ts";
 import { LAUNCHER_TEMPLATE, bakedRepo, jobEntry, renderLauncher, treeProblem } from "./launcher.ts";
 import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, releasePath, releasesDir, releasesInUse } from "./release.ts";
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
+import { probeTunnel, recentRestarts, tunnelConfPath, tunnelLogPath, tunnelSpec } from "./broker-tunnel.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
 import { personaTranscriptRoots, readResumeId, readSandbox, transcriptPath, unlessRefused } from "./session.ts";
@@ -1266,6 +1267,44 @@ export async function checkBroker(ctx: DoctorCtx, s: string): Promise<Row[]> {
   return [{ id: "broker", space: s, status: "ok", fact: "down — starts on the next paw command" }];
 }
 
+/** A tunneled space's WireGuard tunnel (src/broker-tunnel.ts): client binary, config mode/owner, the supervised
+ *  processes of THIS home, restarts in the last hour, and (online) a verified broker greeting through it. */
+export async function checkBrokerTunnel(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
+  const tilde = tildeOf(ctx.home);
+  const id = "broker.tunnel";
+  let spec: ReturnType<typeof tunnelSpec>;
+  try {
+    spec = tunnelSpec(rec);
+  } catch (e) {
+    return [{ id, space: s, status: "fail", fact: strip((e as Error).message), items: whole((e as Error).message) }];
+  }
+  const sig = `-c ${tunnelConfPath(s, ctx.pawHome)}`;
+  const procs = ctx.procs().filter((p) => p.cmd.endsWith(sig));
+  const supervisor = procs.filter((p) => p.cmd.startsWith("/bin/sh"));
+  const client = procs.filter((p) => !p.cmd.startsWith("/bin/sh"));
+  const log = tilde(tunnelLogPath(s, ctx.pawHome));
+  const up = ownManagers(ctx, s).length > 0 || mailboxProcs(ctx, s).length > 0;
+  const where = `127.0.0.1:${spec.port} → ${rec.tunnel!.target}`;
+  if (!supervisor.length) {
+    if (!up) return [{ id, space: s, status: "ok", fact: `${where}: down with the space — starts with it` }];
+    return [{ id, space: s, status: "fail", fact: `${where}: NOT running while the space's daemons are up — its agents have no broker`, command: `paw status --space ${s}  (starts it; the keeper tick does too)` }];
+  }
+  if (!client.length) return [{ id, space: s, status: "fail", fact: `${where}: supervisor pid ${supervisor[0]!.pid} is between restarts — wireproxy keeps exiting`, command: `tail -20 ${log}` }];
+  const restarts = recentRestarts(s, ctx.now, ctx.pawHome);
+  const pids = `wireproxy pid ${client.map((p) => p.pid).join(",")}, supervised`;
+  const churn = restarts ? `, ${restarts} restart${restarts === 1 ? "" : "s"} in the last hour` : "";
+  if (ctx.offline) return [{ id, space: s, status: restarts >= 3 ? "warn" : "ok", fact: `${where}: ${pids}${churn}`, ...(restarts >= 3 ? { command: `tail -20 ${log}` } : {}) }];
+  const probe = await probeTunnel(spec.port, spec.servername, ctx.capMs);
+  if (!probe.ok) return [{ id, space: s, status: "fail", fact: `${where}: ${pids}${churn} — ${probe.why}`, command: `tail -20 ${log}` }];
+  return [{
+    id,
+    space: s,
+    status: restarts >= 3 ? "warn" : "ok",
+    fact: `${where}: answers, TLS verified as ${spec.servername} (INFO ${probe.infoMs}ms · TLS ${probe.tlsMs}ms), ${pids}${churn}`,
+    ...(restarts >= 3 ? { command: `tail -20 ${log}` } : {}),
+  }];
+}
+
 export function checkSigner(ctx: DoctorCtx, s: string, rec: RemoteMesh): Row[] {
   const tilde = tildeOf(ctx.home);
   const auth = join(rec.root, ".cotal", "auth", "auth.json");
@@ -1819,6 +1858,7 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
           ["name", () => checkName(ctx, s, rec!)],
           ["broker.renewal", () => checkBrokerRenewal(ctx, s, rec!)],
           ["broker.creds", () => checkBrokerCreds(ctx, s, rec!)],
+          ...(rec.tunnel ? ([["broker.tunnel", () => checkBrokerTunnel(ctx, s, rec!)]] as Array<[string, () => Promise<Row[]>]>) : []),
         ] as Array<[string, () => Row[] | Promise<Row[]>]>)
       : []),
     ["manager", () => checkManager(ctx, s)],

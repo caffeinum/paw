@@ -178,6 +178,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   has no servername option, so the broker guard sets `tls.servername` on every connection to that server
   (`PAW_TLS_SERVERNAME`, built from the records in broker-guard-nats, carried into seats by brokerGuardEnv); kit refused.
   `check:tls-servername`. → [remote-mesh.md#tls-server-name](docs/notes/remote-mesh.md#tls-server-name)
+- record `tunnel` (`paw mesh add … --server tls://127.0.0.1:<port> --tls-servername <cert-host> --wg-config <conf> --wg-target
+  <app>.internal:4222 --force`, then `paw restart --full`) — src/broker-tunnel{,-spec}.ts: the broker over a userspace
+  WireGuard client (wireproxy) under paw's ONE supervisor loop (src/supervisor.ts, shared with the hub), started by
+  ensure()/restartManager and the keeper tick, 3 dead ticks → client restarted, stopped by `paw down`; the conf (private
+  key) 0600 checked, passed by path, never read or printed. doctor `broker.tunnel`. `check:broker-tunnel`,
+  `scripts/e2e-broker-tunnel.ts`. → [remote-mesh.md#wireguard-tunnel](docs/notes/remote-mesh.md#wireguard-tunnel)
 
 - `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
   holder other than the broker's `doctor:` pass = the squat only on a self-renewing `flyApp` broker, else a fact, no `lease.0` = daemon down) and `broker.creds` (the box's

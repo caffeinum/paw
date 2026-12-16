@@ -50,6 +50,15 @@ function globalFolder(): string {
  *  tick. So the tick exits as soon as its work is done, and a tick still running at the deadline exits loudly. */
 const TICK_DEADLINE_MS = 15 * 60_000;
 
+async function tunnelKeeper(): Promise<void> {
+  try {
+    const [{ tunnelSweep }, { managerProcs, mailboxOfThisHome }] = await Promise.all([import("./broker-tunnel.ts"), import("./lifecycle.ts")]);
+    for (const line of await tunnelSweep((s) => mailboxOfThisHome(s) !== undefined || managerProcs(s).length > 0)) console.error(`paw keeper: ${line}`);
+  } catch (e) {
+    console.error(`paw keeper: broker tunnel sweep failed: ${(e as Error).message}`);
+  }
+}
+
 /** Parse the only flag we accept: `--space <s>` (bin/paw.ts appends the default). */
 function parseSpace(argv: string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -61,6 +70,8 @@ function parseSpace(argv: string[]): string | undefined {
 
 async function globalUp(argv: string[]): Promise<void> {
   const space = parseSpace(argv) ?? resolveSpace();
+  // Broker tunnels first (src/broker-tunnel.ts): every duty below may dial a tunneled space's broker through one.
+  await tunnelKeeper();
   // The hang watch (src/hangwatch.ts) and `paw cron` go FIRST, side by side; everything after them may itself
   // wait on a hung manager — this space's own ensure() included.
   //  - the hang watch: every manager of this home, probed with a hard cap; a sustained silence is reported once,
