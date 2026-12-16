@@ -401,14 +401,23 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
 
 `/m` is a phone chat (iMessage-shaped: agent list → one conversation) served by the same `paw web`,
 reached from an iPhone through `tailscale serve`, which terminates HTTPS on the machine's MagicDNS name
-and proxies to the loopback bind. Opt-in; without the flags nothing about loopback changes.
+and proxies to the loopback bind. Opt-in; without the setting (or the flags) nothing about loopback changes.
 
 ### Setup
 
-1. Start paw web with the tailnet host and the ONE Tailscale login allowed through it (both are your
-   own values — paw never hard-codes them, and the login is never printed):
-   `paw web --tailnet-host <mini>.<tailnet>.ts.net --tailnet-login <your-tailscale-login>` (plus your
-   usual `--port`/`--space`). Both flags or neither; a bare hostname only (no scheme, no port).
+1. Turn the phone path on for the space: `paw web phone on [--space s]`. With no flags it reads both
+   values from `tailscale status --json` — this machine's MagicDNS name (`Self.DNSName`) and the login of
+   the user who owns it — and fails loud if tailscale is missing, not running, logged out, or the machine
+   is a tagged device (then pass `--login`). `--host <mini>.<tailnet>.ts.net` / `--login <login>` set
+   either value by hand. It writes `spaces/<s>/web-phone.json` (`{host, login}`, 0600) and prints the serve
+   command for step 2 (`--port N` if your paw web is not on 7788). `paw web phone` shows the setting,
+   `paw web phone off` removes it; the login is shown masked (`o***@e***`), never in full.
+   Restart `paw web` (or its launchd job) to pick a change up.
+   - `paw web` reads the file at start — so the launchd job (`paw launchd install`, `webJob`) needs no extra
+     args and a re-install keeps the phone path. A file with another mode than 600 or a malformed one stops
+     `paw web` with the reason, never a silent loopback-only start.
+   - `--tailnet-host` + `--tailnet-login` on `paw web` still work and WIN over the file (a startup line says
+     so). Both flags or neither; a bare hostname only (no scheme, no port).
 2. Expose it on the tailnet: `tailscale serve --bg --https=443 http://127.0.0.1:<port>`.
    Do NOT use Funnel — Funnel traffic carries no `Tailscale-User-Login`, so paw refuses it anyway.
 3. On the phone (signed in to the same tailnet as that login) open `https://<mini>.<tailnet>.ts.net/m`.
@@ -416,7 +425,7 @@ and proxies to the loopback bind. Opt-in; without the flags nothing about loopba
 
 ### Who gets in (`gate`, src/web.ts)
 
-- **Host = the tailnet host** → must carry `Tailscale-User-Login` EQUAL to `--tailnet-login` (missing =
+- **Host = the tailnet host** → must carry `Tailscale-User-Login` EQUAL to the configured login (missing =
   403, another login = 403), and an Origin, if any, of exactly `https://<host>`. serve sets that header
   from the WireGuard identity of a user-owned device and drops a client-sent copy; a tagged device or
   Funnel gets none → refused. Same rule on the `/ws` upgrade.

@@ -38,9 +38,10 @@
  * the refusal is server-side on both. They do not stop a local process. A token is the fix if that
  * ever matters.
  *
- * THE ONE EXCEPTION is opt-in: `--tailnet-host` + `--tailnet-login` let `tailscale serve` reach the phone
- * chat at `/m` — one Tailscale login, an allowlist of routes, `/api/bash` off ({@link gate},
- * {@link tailnetRefusal}; docs/notes/web.md "Phone (tailnet)").
+ * THE ONE EXCEPTION is opt-in: `paw web phone on` (src/web-phone.ts, per space) or `--tailnet-host` +
+ * `--tailnet-login` (they win) let `tailscale serve` reach the phone chat at `/m` — one Tailscale login,
+ * an allowlist of routes, `/api/bash` off ({@link gate}, {@link tailnetRefusal}; docs/notes/web.md
+ * "Phone (tailnet)").
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -114,6 +115,9 @@ import { isRemoteSpace, pawServer } from "./server.ts";
 import { officeEmbed, type OfficeEmbed } from "./office-link.ts";
 import { logConn } from "./conn-state.ts";
 import { PRESENCE_FRESH_MS, Pusher, type PushRoutes } from "./push.ts";
+import { maskLogin, parseTailnet, resolveTailnet, webPhone, webPhonePath, type Tailnet } from "./web-phone.ts";
+
+export { parseTailnet, type Tailnet };
 
 /** 7788, NOT 7799 — `cotal web` owns 7799 and running both at once is the normal case, not a clash. */
 const DEFAULT_PORT = 7788;
@@ -219,21 +223,6 @@ export interface Args {
   tailnet?: Tailnet;
 }
 
-/**
- * The phone path (docs/notes/web.md "Phone (tailnet)"): `tailscale serve` terminates HTTPS on the
- * machine's MagicDNS name and proxies to the loopback bind, keeping the browser's Host. Naming that
- * host AND the one Tailscale login allowed through it is the whole opt-in — never hard-coded, because
- * both are this operator's private facts.
- */
-export interface Tailnet {
-  /** `<machine>.<tailnet>.ts.net`, lowercased, no scheme, no port (serve answers on 443). */
-  host: string;
-  /** The `Tailscale-User-Login` serve stamps on every request from a user-owned device. */
-  login: string;
-}
-
-const TAILNET_HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-
 /** `cotal web --creds <participant.creds>` habits (#142), refused with what paw web IS instead of the
  *  generic unknown-argument line. Names no path: a creds file is a bearer secret's location. */
 export const PARTICIPANT_CREDS_REFUSAL =
@@ -266,16 +255,6 @@ export function parseArgs(argv: string[]): Args {
   }
   if (host !== undefined || login !== undefined) out.tailnet = parseTailnet(host, login);
   return out;
-}
-
-/** Both halves or neither: a host without a login would let every tailnet device in, and a login
- *  without a host names nothing to answer on. */
-export function parseTailnet(host: string | undefined, login: string | undefined): Tailnet {
-  if (!host || !login) throw new Error("paw: --tailnet-host and --tailnet-login go together — the phone path needs the MagicDNS name AND the one Tailscale login allowed through it");
-  const h = host.toLowerCase();
-  if (!TAILNET_HOST_RE.test(h)) throw new Error(`paw: --tailnet-host "${host}" is not a hostname — pass the bare MagicDNS name (<machine>.<tailnet>.ts.net), no scheme or port`);
-  if (/\s|,/.test(login)) throw new Error("paw: --tailnet-login is one Tailscale login (as serve sends it in Tailscale-User-Login), no spaces or commas");
-  return { host: h, login };
 }
 
 /* ── origin and host ──────────────────────────────────────────────────────────────────────────── */
@@ -1277,7 +1256,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
         // Web Push for the phone (src/push.ts, docs/notes/web.md "Push"). Only the public key leaves.
         if (path.startsWith("/api/push/")) {
           const pusher = deps.push;
-          if (!pusher) return sendJson(res, 501, { error: "paw: push is off — it runs on the paw web started with --tailnet-host" });
+          if (!pusher) return sendJson(res, 501, { error: "paw: push is off — it runs on the paw web with the phone path on (`paw web phone on` or --tailnet-host)" });
           if (path === "/api/push/key" && req.method === "GET") return sendJson(res, 200, { publicKey: pusher.publicKey() });
           if ((path === "/api/push/subscribe" || path === "/api/push/unsubscribe") && req.method === "POST") {
             let body: unknown;
@@ -1897,9 +1876,16 @@ async function web(argv: string[]): Promise<void> {
   // BEFORE anything else, and before the mesh is touched: under bun this process cannot serve a
   // WebSocket at all (node:http never emits `upgrade`), so hand the whole command to node and
   // become a passthrough. Parse-then-reexec would do the work twice; ensure() twice would be worse.
+  if (argv[0] === "phone") {
+    webPhone(argv.slice(1), { space: resolveSpace, port: DEFAULT_PORT });
+    return;
+  }
   if (reexecUnderNode(["web", ...argv])) return;
-  const { port, space: spaceArg, server: serverArg, open, tailnet } = parseArgs(argv);
+  const { port, space: spaceArg, server: serverArg, open, tailnet: flagTailnet } = parseArgs(argv);
   const space = spaceArg ?? resolveSpace();
+  // Before the mesh is touched: a bad web-phone.json must fail the start, not serve loopback-only.
+  const phone = resolveTailnet(flagTailnet, space);
+  const tailnet = phone.tailnet;
   // Self-ensuring (like `paw start`/`paw global`) rather than sitting in bin's NEEDS_* gating: this is
   // a long-lived server and it needs BOTH — the mesh for the observer, the manager for the roster.
   const { server: ensured } = await ensure({ needMesh: true, needManager: true, space });
@@ -2227,6 +2213,8 @@ async function web(argv: string[]): Promise<void> {
   console.log(`${c.bold("paw web")} ${c.dim("·")} ${c.cyan(url)} ${c.dim(`· space "${space}" · Ctrl-C to stop`)}`);
   // The host only — the allowed login is the operator's private fact and stays out of logs.
   if (tailnet) console.log(c.dim(`phone: https://${tailnet.host}/m via \`tailscale serve\` (one Tailscale login allowed; !cmd and agent-lifecycle routes off there)`));
+  if (phone.overridden) console.log(c.yellow(`phone: from --tailnet-* flags — they override ${webPhonePath(space)}`));
+  else if (tailnet && phone.source === "file") console.log(c.dim(`phone: from ${webPhonePath(space)} (login ${maskLogin(tailnet.login)}; \`paw web phone off\` to stop)`));
   if (!findClientRoot()) console.log(c.dim("no client bundle at web/app/ yet — the API is live, the UI 503s until it's built"));
   if (open) {
     try {
@@ -2252,7 +2240,8 @@ const webCommand: Command = {
   name: "web",
   group: "Mesh",
   summary: "serve the mesh in a browser — agent roster, live DMs, a composer and agent traces (localhost; opt-in phone chat over tailscale serve)",
-  usage: "web [--port N] [--space s] [--server url] [--no-open] [--tailnet-host <machine>.<tailnet>.ts.net --tailnet-login <login>]   (default port 7788; 7799 is `cotal web`)",
+  usage:
+    "web [--port N] [--space s] [--server url] [--no-open] [--tailnet-host <machine>.<tailnet>.ts.net --tailnet-login <login>] | web phone [on [--host h] [--login l] [--port N] | off] [--space s]   (default port 7788; 7799 is `cotal web`; `web phone` saves the phone path per space, flags override it)",
   run: (a) => web([...a.raw]),
 };
 

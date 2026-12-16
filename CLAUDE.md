@@ -503,7 +503,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   checks; own `web.cursor`; drafts per target; `!cmd`; PRs; search; channels; village; office (the
   space's agent-office viewer in an iframe, `/api/office`); quotes; archive.
   `!cmd` is arbitrary code execution — never expose paw web beyond loopback, with ONE exception: the opt-in
-  phone path (`--tailnet-host` + `--tailnet-login`, `tailscale serve` → `/m`), where only the one Tailscale
+  phone path (`paw web phone on|off` → `spaces/<s>/web-phone.json` 0600, read at start so the launchd job needs no args; `--tailnet-host` + `--tailnet-login` override it; `tailscale serve` → `/m`; src/web-phone.ts), where only the one Tailscale
   login gets in, a proxied request can never pass as loopback, and an ALLOWLIST of routes applies — `/api/bash`
   stays off there, as does anything that runs commands, changes agents' lifecycle or reads files beyond your own
   attachments. `check:web-tailnet`. → [web.md#paw-web](docs/notes/web.md#paw-web), [web.md#phone-tailnet](docs/notes/web.md#phone-tailnet)
