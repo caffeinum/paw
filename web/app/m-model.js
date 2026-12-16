@@ -60,7 +60,8 @@ export function preview(text, max = 90) {
   let s = body
     .replace(/\[Image #\d+\]/g, "")
     .replace(/```[\s\S]*?```/g, " [code] ")
-    .replace(/[*_`>#]+/g, "")
+    .replace(/^\s*>+/gm, "")
+    .replace(/[*_`#]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!s && images.length) s = images.length === 1 ? "📷 Photo" : `📷 ${images.length} photos`;

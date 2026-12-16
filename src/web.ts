@@ -328,6 +328,20 @@ export const PROXY_HEADERS = [
   "forwarded",
 ] as const;
 
+/**
+ * A /ws frame as the tailnet socket may see it: channel posts dropped (undefined), and a status frame
+ * without the channel list and members — the same channel data the http side refuses there.
+ */
+export function forTailnet(payload: unknown): unknown {
+  const p = payload as { type?: string; entry?: object; channels?: unknown; channelMembers?: unknown } | undefined;
+  if (p?.type === "message" && p.entry && "channel" in p.entry) return undefined;
+  if (p?.type === "status" && ("channels" in p || "channelMembers" in p)) {
+    const { channels: _c, channelMembers: _m, ...rest } = p;
+    return rest;
+  }
+  return payload;
+}
+
 export type Gate = { ok: true; via: "loopback" | "tailnet" } | { ok: false; error: string };
 
 /**
@@ -345,7 +359,8 @@ export function gate(headers: Record<string, string | string[] | undefined>, por
     const login = headers["tailscale-user-login"];
     if (login === undefined) return { ok: false, error: "paw: tailnet request without a Tailscale-User-Login — only `tailscale serve` from a user-owned device is answered" };
     if (login !== tailnet.login) return { ok: false, error: "paw: this Tailscale user is not the one allowed on this paw web (--tailnet-login)" };
-    if (!allowedOrigin(origin, port, tailnet)) return { ok: false, error: "paw: cross-origin request refused" };
+    // Only the tailnet's own https origin: a loopback origin arriving on the tailnet Host is not this page.
+    if (origin !== undefined && origin !== `https://${tailnet.host}`) return { ok: false, error: "paw: cross-origin request refused" };
     return { ok: true, via: "tailnet" };
   }
   if (!allowedHost(host, port)) {
@@ -1165,6 +1180,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
   const { port, space, convo, status, trace, dm, post, bash } = deps;
   const clientRoot = deps.clientRoot ?? findClientRoot();
   const sockets = new Set<Socket>();
+  /** The sockets that came in over the tailnet: they get no channel data, as the http side refuses it. */
+  const tailnetSockets = new WeakSet<Socket>();
   let reported = 0;
   const clientsChanged = (): void => {
     if (sockets.size === reported) return;
@@ -1202,6 +1219,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           // rows and errors travel TOGETHER: an error means some agent's inbox lag is unknown, and a
           // client given the rows alone would render "—" as though it were a measured zero.
           // `channels` is present only when a source is configured — see WebDeps.channels.
+          if (viaTailnet) return sendJson(res, 200, { space, rows, errors });
           return sendJson(res, 200, { space, rows, errors, ...(deps.channels ? { channels: deps.channels() } : {}), ...(deps.channelMembers ? { channelMembers: deps.channelMembers() } : {}) });
         }
 
@@ -1680,7 +1698,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
     if (url.pathname !== "/ws") return refuse("404 Not Found");
     // The same two checks as the http side, because CORS does not cover a WebSocket handshake — the
     // browser completes it and hands the page a live feed of everything unless the server refuses.
-    if (!gate(req.headers, port, deps.tailnet).ok) return refuse("403 Forbidden");
+    const who = gate(req.headers, port, deps.tailnet);
+    if (!who.ok) return refuse("403 Forbidden");
     const key = req.headers["sec-websocket-key"];
     if (typeof key !== "string") return refuse("400 Bad Request");
 
@@ -1706,9 +1725,10 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
       drop();
       socket.end();
     });
+    if (who.via === "tailnet") tailnetSockets.add(socket);
     sockets.add(socket);
     clientsChanged();
-    if (lastStatus !== undefined) socket.write(textFrame(JSON.stringify(lastStatus)));
+    if (lastStatus !== undefined) socket.write(textFrame(JSON.stringify(who.via === "tailnet" ? forTailnet(lastStatus) : lastStatus)));
   });
 
   await new Promise<void>((ready, fail) => {
@@ -1755,6 +1775,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
         lastStatus = payload;
       }
       const frame = textFrame(JSON.stringify(payload));
+      const tailnetPayload = forTailnet(payload);
+      const tailnetFrame = tailnetPayload === undefined ? undefined : tailnetPayload === payload ? frame : textFrame(JSON.stringify(tailnetPayload));
       for (const s of sockets) {
         if (s.destroyed) {
           sockets.delete(s);
@@ -1766,7 +1788,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           s.destroy();
           continue;
         }
-        s.write(frame);
+        if (!tailnetSockets.has(s)) s.write(frame);
+        else if (tailnetFrame) s.write(tailnetFrame);
       }
       clientsChanged();
     },

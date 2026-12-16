@@ -8,6 +8,9 @@ export interface PendingRow {
   ts?: number;
   dir?: string;
   state?: string;
+  /** Only echoes with a ts newer than this count (see isEchoed). */
+  after?: number;
 }
 export function isEchoed(pending: PendingRow, messages: PendingRow[], channelMessages: PendingRow[]): boolean;
 export function survivingPending(pending: PendingRow[], messages: PendingRow[], channelMessages: PendingRow[]): PendingRow[];
+export function priorEcho(to: string, text: string, messages: PendingRow[]): number | undefined;

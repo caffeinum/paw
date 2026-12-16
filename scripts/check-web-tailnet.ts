@@ -9,6 +9,7 @@
  *  4. On the tailnet host every route outside the phone allowlist is 403, /api/bash with its own
  *     reason; the same routes still work on loopback.
  *  5. /m, the manifest and the icon are served; the phone model (m-model.js) computes what it shows.
+ *  6. No channel data reaches the tailnet: not over http, not over /ws (posts or the status lists).
  *
  * Run: pnpm check:web-tailnet
  */
@@ -17,7 +18,7 @@ import { request } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allowedHost, allowedOrigin, findClientRoot, gate, parseArgs, startWebServer, tailnetRefusal, type WebDeps } from "../src/web.ts";
+import { allowedHost, allowedOrigin, findClientRoot, forTailnet, gate, parseArgs, startWebServer, tailnetRefusal, type WebDeps } from "../src/web.ts";
 
 process.env.PAW_HOME = mkdtempSync(join(tmpdir(), "paw-web-tailnet-home-"));
 
@@ -73,6 +74,14 @@ assert(!gate({ host: HOST, "tailscale-user-login": [LOGIN, LOGIN] as unknown as 
 assert(!gate({ host: `127.0.0.1:${P}`, "tailscale-user-login": LOGIN }, P, TAILNET).ok, "gate: a proxied request posing as loopback (Host 127.0.0.1) is refused");
 assert(!gate({ host: `127.0.0.1:${P}`, "x-forwarded-for": "100.64.0.9" }, P).ok, "gate: X-Forwarded-For on a loopback Host is refused even without the option");
 assert(gate({ host: `127.0.0.1:${P}` }, P, TAILNET).ok, "gate: a plain loopback request is unchanged");
+assert(!gate({ host: HOST, "tailscale-user-login": LOGIN, origin: `http://127.0.0.1:${P}` }, P, TAILNET).ok, "gate: the tailnet Host takes only its own https origin, not a loopback one");
+assert(forTailnet({ type: "message", entry: { from: "you", channel: "g", text: "x", ts: 1 } }) === undefined, "forTailnet: a channel post is dropped");
+{
+  const dm = { type: "message", entry: { from: "a", text: "x", ts: 1, dir: "in" } };
+  assert(forTailnet(dm) === dm, "forTailnet: a DM frame passes unchanged");
+  const st = forTailnet({ type: "status", rows: [], cursor: 3, channels: ["g"], channelMembers: { g: ["a"] } }) as Record<string, unknown>;
+  assert(!("channels" in st) && !("channelMembers" in st) && st.cursor === 3, "forTailnet: a status frame loses the channel list and members, keeps the rest");
+}
 
 assert(tailnetRefusal("/api/bash")?.includes("!cmd") === true, "/api/bash has its own refusal naming !cmd");
 for (const p of ["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/m", "/", "/m.js"]) assert(tailnetRefusal(p) === undefined, `${p} is reachable from the phone`);
@@ -119,6 +128,47 @@ function wsStatus(port: number, headers: Record<string, string>): Promise<string
   });
 }
 
+/** Open /ws, collect the server's text frames (unmasked, ≤64KiB) for `ms`, return them parsed. */
+function wsFrames(port: number, headers: Record<string, string>, ms: number, after?: () => void): Promise<unknown[]> {
+  return new Promise((resolve, reject) => {
+    let buf = Buffer.alloc(0);
+    let upgraded = false;
+    const out: unknown[] = [];
+    const s = connect(port, "127.0.0.1", () => {
+      const lines = ["GET /ws HTTP/1.1", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)];
+      s.write(lines.join("\r\n") + "\r\n\r\n");
+    });
+    s.on("data", (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      if (!upgraded) {
+        const end = buf.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        if (!buf.subarray(0, end).toString().includes("101")) return reject(new Error("ws not upgraded"));
+        upgraded = true;
+        buf = buf.subarray(end + 4);
+        setTimeout(() => after?.(), 50);
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          off = 4;
+        }
+        if (buf.length < off + len) return;
+        if ((buf[0] & 0x0f) === 1) out.push(JSON.parse(buf.subarray(off, off + len).toString("utf8")));
+        buf = buf.subarray(off + len);
+      }
+    });
+    s.on("error", reject);
+    setTimeout(() => {
+      s.destroy();
+      resolve(out);
+    }, ms);
+  });
+}
+
 const sent: Array<{ to: string; text: string; byName?: boolean }> = [];
 let bashRan = 0;
 const deps: Omit<WebDeps, "port"> = {
@@ -135,6 +185,8 @@ const deps: Omit<WebDeps, "port"> = {
     bashRan++;
     return { command, cwd: "/", output: "ok", code: 0, timedOut: false };
   },
+  channels: () => ["general"],
+  channelMembers: () => ({ general: ["dev"] }),
   clientRoot: findClientRoot(),
 };
 
@@ -220,6 +272,22 @@ for (const [method, path, body] of [
 }
 
 {
+  const st = JSON.parse((await http(port, "GET", "/api/status", T)).body) as Record<string, unknown>;
+  assert(!("channels" in st) && !("channelMembers" in st), "tailnet: /api/status carries no channel list or members");
+  const ls = JSON.parse((await http(port, "GET", "/api/status", L)).body) as Record<string, unknown>;
+  assert("channels" in ls && "channelMembers" in ls, "loopback: /api/status still carries the channels");
+  const push = (): void => {
+    srv.broadcast({ type: "status", rows: [] });
+    srv.broadcast({ type: "message", entry: { from: "you", channel: "general", text: "chan", ts: 50 } });
+    srv.broadcast({ type: "message", entry: { from: "dev", text: "dm", ts: 51, dir: "in" } });
+  };
+  const [tf, lf] = await Promise.all([wsFrames(port, T, 400, push), wsFrames(port, L, 400)]);
+  const kinds = (fs: unknown[]): string => fs.map((f) => { const x = f as { type: string; entry?: { channel?: string }; channels?: unknown }; return x.type === "status" ? ("channels" in x ? "status+ch" : "status") : x.entry?.channel ? "chan" : "dm"; }).join(",");
+  assert(kinds(tf) === "status,dm", `tailnet /ws: no channel post, status without channels (got ${kinds(tf)})`);
+  assert(kinds(lf) === "status+ch,chan,dm", `loopback /ws: everything as before (got ${kinds(lf)})`);
+}
+assert((await http(port, "GET", "/api/status", { ...T, Origin: `http://127.0.0.1:${port}` })).status === 403, "tailnet: a loopback Origin on the tailnet Host → 403");
+{
   const root = await http(port, "GET", "/", T);
   assert(root.status === 302 && root.headers.location === "/m", "tailnet: / redirects to /m");
   const loopRoot = await http(port, "GET", "/", L);
@@ -266,6 +334,26 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert([...g].join() === "0,2,3", "groupStarts: a new stamp after a 10-minute gap or a new day");
   assert(M.mergeEntry([{ from: "a", text: "x", ts: 1, dir: "in" }], { from: "a", text: "x", ts: 1, dir: "in" }).length === 1, "mergeEntry: a live echo of a fetched message is not doubled");
   assert(M.mergeEntry([], { from: "a", channel: "g", text: "x", ts: 1 } as never).length === 0, "mergeEntry: channel frames stay out of the phone chat");
+  assert(M.preview("<b>raw</b> a > b") === "<b>raw</b> a > b", "preview: angle brackets inside text survive");
+  assert(M.preview("> quoted\n>> deeper") === "quoted deeper", "preview: blockquote markers at line start are dropped");
+}
+{
+  const { isEchoed, priorEcho, survivingPending } = await import("../web/app/pending.js");
+  const old = { dir: "out", to: "a", text: "ok", ts: 10 };
+  const after = priorEcho("a", "ok", [old, { dir: "out", to: "b", text: "ok", ts: 20 }]);
+  assert(after === 10, "priorEcho: the newest identical send to the same agent");
+  const p = { to: "a", text: "ok", state: "sending", after };
+  assert(!isEchoed(p, [old], []) && survivingPending([p], [old], []).length === 1, "pending: resending 'ok' is not retired by the EARLIER 'ok'");
+  assert(isEchoed(p, [old, { ...old, ts: 11 }], []), "pending: the new echo retires it");
+  assert(isEchoed({ to: "a", text: "ok", state: "sending" }, [old], []), "pending: without `after` the desktop rule is unchanged");
+}
+{
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../web/app/m.js", import.meta.url), "utf8");
+  const onopen = src.slice(src.indexOf("ws.onopen"), src.indexOf("ws.onmessage"));
+  assert(/refetch\(\)/.test(onopen), "m.js: every /ws open re-reads the inbox (the tail does not replay a gap)");
+  assert(!/decodeURIComponent\(m\[1\]\)/.test(src) && /function safeDecode/.test(src), "m.js: a malformed #/c/ hash cannot throw at startup");
+  assert(/if \(!state\.pending\.includes\(p\)\) state\.pending\.push\(p\)/.test(src), "m.js: a failed send comes back even if its row was retired");
 }
 
 if (failures) {

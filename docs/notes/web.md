@@ -434,7 +434,7 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 
 | route | tailnet | why |
 |---|---|---|
-| `GET /api/status` | allowed | the agent list + status dots |
+| `GET /api/status` | allowed, **without `channels`/`channelMembers`** | the agent list + status dots |
 | `GET /api/inbox` | allowed | the conversation |
 | `POST /api/dm` | allowed, **by name only** | the send; `byName` so a folder path/handle can't spawn a new agent; DMing a sleeping registered agent wakes it, as any DM does |
 | `POST /api/read` | allowed | clears unread (forward-only cursor) |
@@ -450,6 +450,7 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 | `/api/office` | 403 | carries the office viewer key |
 | `/api/prs`, `/api/pr/*`, `/api/pr-info` | 403 | gh network calls on the shared token; not needed |
 | `/api/channel/*` (GET/POST), `/api/channel-unread` | 403 | channels are not in the phone UI |
+| `/ws` | allowed, **DMs + status only** | a tailnet socket gets no channel posts and no channel list in status frames (`forTailnet`), matching the http side |
 | `/api/village` | 403 | not needed |
 | anything new | 403 | allowlist |
 | static (`/m`, `/m.js`, `/manifest.webmanifest`, icons, …) | allowed | no secrets in the bundle; `/` redirects to `/m` |
@@ -459,7 +460,10 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 No build, vanilla modules like the rest; reuses `md.js`, `read-state.js` (per-message read overlay —
 the cursor is one number for the whole inbox) and `pending.js` (optimistic rows retired by the echo).
 Optimistic send with a pending/failed state (tap to retry), live `/ws` frames, reconnect + `/api/inbox`
-re-read on `visibilitychange`/`focus`/`pageshow` (iOS kills the socket in the background). Photos are
+re-read on every `/ws` open and on `visibilitychange`/`focus`/`pageshow` (the tail never replays a gap;
+iOS kills the socket in the background). A pending send is stamped with the newest identical send
+already shown (`priorEcho`), so resending "ok" isn't retired by the earlier "ok"; a failed send always
+returns to the screen. Photos are
 re-encoded on the phone to a ≤2048px JPEG, uploaded, then sent with the `📷 [Image #N] <path>` convention.
 Safe-area insets, `viewport-fit=cover`, dark mode via `prefers-color-scheme`, ≥44px tap targets.
 Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in `check:web-tailnet`.

@@ -5,7 +5,7 @@
  */
 import { md } from "./md.js";
 import { loadRead, saveRead, messageKey, safeCursor } from "./read-state.js";
-import { survivingPending } from "./pending.js";
+import { priorEcho, survivingPending } from "./pending.js";
 import { chatWith, composeWithImages, groupStarts, listTime, mergeEntry, peelAttachments, stampLabel, statusOf, threads } from "./m-model.js";
 
 const $ = (id) => document.getElementById(id);
@@ -66,6 +66,9 @@ function connect() {
     state.wsUp = true;
     state.retryMs = 1000;
     renderConn();
+    // The /ws tail is ephemeral: anything published while the socket was down (wifi→cell, a daemon
+    // restart with the app in front) is never replayed. Re-read on EVERY open, as app.js does.
+    void refetch();
   };
   ws.onmessage = (ev) => {
     let f;
@@ -196,9 +199,18 @@ function render() {
 
 /* ── navigation ───────────────────────────────────────────────────────────────────────────────── */
 
+/** A malformed hash (#/c/%E0) is the list screen, not a blank page. */
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return undefined;
+  }
+}
+
 function route() {
   const m = location.hash.match(/^#\/c\/(.+)$/);
-  const next = m ? decodeURIComponent(m[1]) : undefined;
+  const next = m ? safeDecode(m[1]) : undefined;
   if (next !== state.open) {
     state.open = next;
     state.stuckToBottom = true;
@@ -225,6 +237,8 @@ async function deliver(p) {
   } catch (e) {
     p.state = "failed";
     p.error = e.message;
+    // A failure must stay visible: if the row was retired meanwhile, it comes back.
+    if (!state.pending.includes(p)) state.pending.push(p);
   }
   render();
 }
@@ -241,7 +255,7 @@ async function send() {
   const ready = state.staged.filter((s) => s.path);
   const text = composeWithImages(input.value, ready.map((s) => s.path));
   if (!text.trim() || !state.open) return;
-  const p = { id: nextId++, to: state.open, text, state: "sending" };
+  const p = { id: nextId++, to: state.open, text, state: "sending", after: priorEcho(state.open, text, state.messages) };
   state.pending.push(p);
   input.value = "";
   state.staged = [];
