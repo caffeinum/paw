@@ -3,15 +3,16 @@
  * real pty, on a REAL, ISOLATED mesh, and what is typed into it reaches the agent as the operator.
  *
  *   1 `paw start` a kit agent (fake:codex), `paw attach` it inside node-pty → the screen (rendered by
- *     @xterm/headless) shows the header, the message + tool sections, the status line and `> `
+ *     @xterm/headless) shows the header, the status line and `> `
  *   2 type a `FAKE:` script that runs a slow bash → the screen shows the tool running, its LIVE
- *     output and "running Bash… Ns" (kit's status file), then the agent's reply `↩ you` + idle
+ *     output and "running Bash… Ns" (kit's status file), then the agent's reply to `you` + idle
  *   3 Alt+Enter makes a two-line prompt; Esc leaves the view and the agent stays on the mesh
  *
  *   XTERM_DIR=<dir with node_modules/@xterm/headless> KIT_BIN=<kit built from the checkout> \
  *   PAW_HOME=$(mktemp -d) PAW_SPACE=kit-tui-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) PAW_BEADS_DIR=$(mktemp -d) \
  *     node scripts/lean/kit/e2e-kit-tui.ts
  */
+import "../../../src/broker-guard-nats.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -124,18 +125,18 @@ try {
   ok("paw attach opens kit's view (header + prompt)", !!first, `${Date.now() - t0} ms incl. paw's own startup`);
   const s1 = screen();
   ok("header: harness · provider, folder, session, process", s1.includes("kit · fake") && s1.includes(`session ${pin}`) && /pid \d+/.test(s1), s1.split("\n").slice(0, 2).join(" / "));
-  ok("message + tool sections and a status line", s1.includes("── last message") && s1.includes("── tool") && /(idle|connecting)/.test(s1));
+  ok("a status line before any turn", /● (idle|connecting)/.test(s1));
   show("attached, before any turn");
 
   // ── 2: type a turn that runs a slow bash ──────────────────────────────────────────────────
-  const script = `FAKE: [{"name":"shell_command","args":"{\\"command\\":\\"for i in 1 2 3 4 5 6; do echo tick $i; sleep 1; done\\"}"}]`;
+  const script = `FAKE: [{"name":"bash","args":"{\\"command\\":\\"for i in 1 2 3 4 5 6; do echo tick $i; sleep 1; done\\"}"}]`;
   p.write(script);
   await until(() => (screen().includes("FAKE: [") ? true : undefined), 5_000, 20);
   p.write("\r");
   const running = await until(() => (/running Bash… \d+s/.test(screen()) && /tick [2-5]/.test(screen()) ? true : undefined), 60_000, 50);
   ok("while the bash runs: tool call, its LIVE output, 'running Bash… Ns'", !!running);
   show("tool running");
-  const replied = await until(() => (screen().includes("↩ you") && screen().includes("FAKE-REPLY") && /● idle/.test(screen()) ? true : undefined), 60_000, 100);
+  const replied = await until(() => (/^│? *you\s*$/m.test(screen().replace(/\x1b\[[0-9;]*m/g, "")) && screen().includes("FAKE-REPLY") && /● idle/.test(screen()) ? true : undefined), 60_000, 100);
   ok("the typed text reached the agent as the operator: it replied to `you`, now idle", !!replied);
   ok("the tool's result replaced the live output", /⎿ {2}tick 1/.test(screen()) || /tick 6/.test(screen()));
   show("after the reply");

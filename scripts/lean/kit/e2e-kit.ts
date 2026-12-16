@@ -6,7 +6,7 @@
  *     paw persona (so `paw status` lists it) and started as `kit run` — one process per agent
  *   2 presence: visible on the roster, `working` during a turn, `idle` after, `offline` on stop
  *   3 a DM from a peer → a turn with tool calls (read a file, edit it, run bash) → a cotal_dm back
- *   4 a DM sent mid-turn is queued and answered by the next turn
+ *   4 a DM sent mid-turn is answered: kit steers it into the running turn before its next model call
  *   5 `paw dm <name>` reaches it (as "you"); the reply lands in `paw inbox`
  *   6 `paw status --json`: live, unmanaged (not the manager's)
  *   7 RAM (phys_footprint + RSS) of the kit process and its shell, idle at boot and after the turns
@@ -20,6 +20,7 @@
  * from kit's own store (KIT_HOME, default ~/.kit) or borrowed codex/opencode logins.
  * A provider spec `fake:codex` / `fake:grok` runs the same mapping offline (scripted calls).
  */
+import "../../../src/broker-guard-nats.ts";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -122,7 +123,7 @@ try {
     setFolderName(space, work, a.name);
     ensurePersonaFile(space, a.name);
     const log = openSync(join(root, "kit.log"), "a");
-    const args = ["run", "--session", copy, "--cwd", work, "--name", a.name, "--space", space, "--server", pawServer(space), "--provider", a.provider, "--state", join(root, "state"), "--effort", "low"];
+    const args = ["run", "--session", copy, "--cwd", work, "--name", a.name, "--space", space, "--server", pawServer(space), "--provider", a.provider, "--state", join(root, "state"), "--effort", "low", "--overwrite"];
     if (a.model) args.push("--model", a.model);
     const t0 = Date.now();
     const p = spawn(BIN, args, { stdio: ["ignore", log, log], env: process.env });
@@ -134,12 +135,13 @@ try {
     const boot = ram(`${a.name} idle at boot`, p.pid!);
 
     const fake = a.provider.startsWith("fake");
-    const family = a.provider.split(":")[1];
     const task = fake
-      ? `FAKE: ${JSON.stringify((family === "codex" || family === "openai")
-        ? [{ name: "shell_command", args: JSON.stringify({ command: "cat notes.txt && sleep 4" }) }, { name: "apply_patch", args: "*** Begin Patch\n*** Update File: notes.txt\n@@\n-fruit: apple\n+fruit: banana\n*** End Patch" }]
-        : [{ name: "view_file", args: JSON.stringify({ path: "notes.txt" }) }, { name: "str_replace_editor", args: JSON.stringify({ path: "notes.txt", old_str: "fruit: apple", new_str: "fruit: banana" }) }, { name: "bash", args: JSON.stringify({ command: "wc -l notes.txt && sleep 4" }) }])}`
-      : "New task, unrelated to the earlier conversation. In your working directory there is notes.txt. 1) Read it. 2) Edit it with your file-editing tool so that `apple` becomes `banana`. 3) Run `wc -l notes.txt && sleep 4` in the shell. Then cotal_dm prober with exactly: DONE <the wc output>.";
+      ? `FAKE: ${JSON.stringify([
+        { name: "bash", args: JSON.stringify({ command: "cat notes.txt" }) },
+        { name: "bash", args: JSON.stringify({ command: "sed -i.bak 's/fruit: apple/fruit: banana/' notes.txt && rm notes.txt.bak" }) },
+        { name: "bash", args: JSON.stringify({ command: "wc -l notes.txt && sleep 4" }) },
+      ])}`
+      : "New task, unrelated to the earlier conversation. In your working directory there is notes.txt. 1) Read it. 2) Edit it with bash so that `apple` becomes `banana`. 3) Run `wc -l notes.txt && sleep 4` in the shell. Then cotal_dm prober with exactly: DONE <the wc output>.";
     const want = fake ? "FAKE-REPLY" : "DONE";
     const seen = new Set<string>();
     const tTurn = Date.now();
@@ -151,6 +153,8 @@ try {
       }
     })();
     await until(() => seen.has("working") || undefined, 60_000, 200);
+    // the fake runs the LAST script in its request: send the queued one only once the first script's edit landed (its `sleep 4` is still running)
+    if (fake) await until(() => readFileSync(join(work, "notes.txt"), "utf8").includes("banana") || undefined, 60_000, 50);
     await prober.unicast(live.card.id, fake ? "FAKE: []\nqueued" : "Second message, sent while you were busy: cotal_dm prober with exactly QUEUED-OK, nothing else.");
     const done = await reply(a.name, want);
     await watch;
@@ -158,8 +162,8 @@ try {
     ok(`${a.name}: presence went working during the turn`, seen.has("working"), [...seen].join(","));
     const file = readFileSync(join(work, "notes.txt"), "utf8");
     ok(`${a.name}: edited the file (apple → banana)`, file.includes("banana") && !file.includes("apple"), JSON.stringify(file));
-    const queued = await until(() => (fake ? inbox.filter((m) => m.from === a.name).length >= 2 : !!inbox.find((m) => m.from === a.name && m.text.includes("QUEUED-OK"))) || undefined, 240_000);
-    ok(`${a.name}: the DM sent mid-turn was queued and answered`, !!queued);
+    const queued = await until(() => (fake ? inbox.some((m) => m.from === a.name && m.text.includes("echo=queued")) : !!inbox.find((m) => m.from === a.name && m.text.includes("QUEUED-OK"))) || undefined, 240_000);
+    ok(`${a.name}: the DM sent mid-turn was steered into the turn and answered`, !!queued);
     await until(() => peer(a.name)?.status === "idle" || undefined, 30_000);
     ok(`${a.name}: idle after the turns`, peer(a.name)?.status === "idle", peer(a.name)?.status);
 
