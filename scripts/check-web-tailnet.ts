@@ -358,6 +358,8 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(nested.includes("see [Pasted text #2] here") && nested.indexOf("P2") > nested.indexOf("here"), "inlinePastes: a placeholder inside a payload stays text; the typed one gets the paste");
   const img = M.peelAttachments(`[Pasted text #1]\n${fenced(1, "log:\n📷 [Image #1] /x/a.png")}`);
   assert(img.images.length === 0 && img.body.includes("/x/a.png"), "peelAttachments: an image line inside a paste is pasted text, not an attachment");
+  const shown = M.peelAttachments(`see [Image #1]\n📷 [Image #1] /x/a.png\n[Pasted text #1]\n${fenced(1, "📷 [Image #1] /etc/p.png")}`, { dropImagePlaceholders: true });
+  assert(!shown.body.startsWith("see [Image") && shown.body.includes("📷 [Image #1] /etc/p.png") && shown.images.length === 1, "peelAttachments: the phone drops [Image #N] markers from the typed text, never from inside a paste");
   const t0 = Date.now();
   M.preview("\n".repeat(40_000) + "x");
   M.peelAttachments("\n".repeat(40_000) + "x");

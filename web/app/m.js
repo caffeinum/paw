@@ -304,8 +304,8 @@ function mdOnce(text) {
 
 /** One message's elements. `pos` = runPositions entry (tail on the last of a run, gap on a turn). */
 function bubble(m, cls, pos) {
-  const { body, images } = peelAttachments(m.text);
-  const text = body.replace(/\[Image #\d+\]/g, "").trim();
+  const { body, images } = peelAttachments(m.text, { dropImagePlaceholders: true });
+  const text = body.trim();
   const extra = (pos?.last ? " tail" : "") + (pos?.turn ? " turn" : "");
   const when = m.ts ? ` title="${esc(new Date(m.ts).toLocaleString())}"` : "";
   const pics = images
