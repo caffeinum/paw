@@ -10,15 +10,20 @@
  *     reason; the same routes still work on loopback.
  *  5. /m, the manifest and the icon are served; the phone model (m-model.js) computes what it shows.
  *  6. No channel data reaches the tailnet: not over http, not over /ws (posts or the status lists).
+ *  7. `paw web phone` (src/web-phone.ts): the per-space file turns the gate on, flags win over it, a bad
+ *     mode or a malformed file is refused, `off` removes it, status masks the login, the launchd job's
+ *     args stay flag-free.
  *
  * Run: pnpm check:web-tailnet
  */
 import { connect, createServer } from "node:net";
 import { request } from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { allowedHost, allowedOrigin, findClientRoot, forTailnet, gate, parseArgs, startWebServer, tailnetRefusal, type WebDeps } from "../src/web.ts";
+import { maskLogin, readWebPhone, resolveTailnet, tailnetFromStatus, webPhone, webPhonePath, writeWebPhone } from "../src/web-phone.ts";
+import { webJob } from "../src/commands/launchd.ts";
 
 process.env.PAW_HOME = mkdtempSync(join(tmpdir(), "paw-web-tailnet-home-"));
 
@@ -374,6 +379,133 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   const sw = readFileSync(new URL("../web/app/sw.js", import.meta.url), "utf8");
   assert(/showNotification/.test(sw) && /notificationclick/.test(sw) && /setAppBadge/.test(sw), "sw.js: shows every push, opens the chat on tap, sets the badge");
   assert(!/\/api\//.test(sw.slice(sw.indexOf("SHELL_PATHS"), sw.indexOf("self.addEventListener"))), "sw.js: never caches an API route");
+}
+
+/* ── the per-space phone setting (paw web phone) ──────────────────────────────────────────────── */
+{
+  const S = `phone-${process.pid}`;
+  const quiet = <T>(f: () => T): T => {
+    const log = console.log;
+    console.log = () => {};
+    try {
+      return f();
+    } finally {
+      console.log = log;
+    }
+  };
+  const phone = (argv: string[]) => quiet(() => webPhone(argv, { space: () => S, port: 7788, isKnownSpace: (s) => s === S }));
+  const spaceDirOf = (s: string) => join(process.env.PAW_HOME!, "spaces", s);
+  const errorOf = (f: () => unknown): string => {
+    try {
+      f();
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return "";
+  };
+
+  // A stub `tailscale` that WOULD autodetect fine: a flag with no value must fail before it is ever asked.
+  const stubBin = mkdtempSync(join(tmpdir(), "paw-web-tailnet-stub-"));
+  writeFileSync(join(stubBin, "tailscale"), `#!/bin/sh\necho '${JSON.stringify({ BackendState: "Running", Self: { DNSName: `${HOST}.`, UserID: 1 }, User: { "1": { LoginName: LOGIN } } })}'\n`, { mode: 0o755 });
+  const realPath = process.env.PATH;
+  process.env.PATH = `${stubBin}:${realPath}`;
+  try {
+    assert(/--host needs a value/.test(errorOf(() => phone(["on", "--host"]))) && !existsSync(webPhonePath(S)), "`on --host` with no value fails loud, no tailscale fallback, nothing written");
+    assert(/--host needs a value/.test(errorOf(() => phone(["on", "--host", "--login", LOGIN]))) && !existsSync(webPhonePath(S)), "`on --host --login l` does not take --login as the host");
+    assert(/--login needs a value/.test(errorOf(() => phone(["on", "--login"]))) && !existsSync(webPhonePath(S)), "`on --login` with no value fails loud");
+    assert(/--space needs a value/.test(errorOf(() => phone(["on", "--host", HOST, "--login", LOGIN, "--space"]))) && !existsSync(webPhonePath(S)), "`--space` with no value fails loud, not the default space");
+    assert(/--space needs a value/.test(errorOf(() => phone(["--space", "--port", "1"]))), "`--space --port` does not take --port as the space");
+  } finally {
+    process.env.PATH = realPath;
+  }
+  assert(/unknown space "typo"/.test(errorOf(() => phone(["--space", "typo"]))) && !existsSync(spaceDirOf("typo")), "`paw web phone --space typo` fails loud and creates no spaces/typo/");
+  assert(throws(() => phone(["on", "--host", HOST, "--login", LOGIN, "--space", "typo"])) && !existsSync(spaceDirOf("typo")), "`on` for an unknown space writes nothing");
+  assert(readWebPhone("never-made") === undefined && !existsSync(spaceDirOf("never-made")), "reading a space's setting does not create its dir");
+
+  assert(resolveTailnet(undefined, S).source === "none" && resolveTailnet(undefined, S).tailnet === undefined, "no flags, no file → loopback only, as before");
+  const off = phone([]);
+  assert(off.length === 1 && /phone path off/.test(off[0]!), "`paw web phone` with no file says off");
+
+  const on = phone(["on", "--host", "Mini.Example-Tailnet.TS.net", "--login", LOGIN]);
+  assert((statSync(webPhonePath(S)).mode & 0o777) === 0o600, "`on` writes web-phone.json 0600");
+  assert(on.some((l) => l === "expose it (once): tailscale serve --bg --https=443 http://127.0.0.1:7788"), "`on` names the exact tailscale serve command for the port");
+  assert(!on.join("\n").includes(LOGIN) && on.join("\n").includes(maskLogin(LOGIN)), "`on` output masks the login");
+  assert(maskLogin(LOGIN) === "o***@e***" && maskLogin("someone") === "s***", "maskLogin keeps one letter of each half");
+  {
+    const r = resolveTailnet(undefined, S);
+    assert(r.source === "file" && r.tailnet?.host === HOST && r.tailnet.login === LOGIN, "file read → the tailnet setting (host lowercased)");
+    assert(gate({ host: HOST, "tailscale-user-login": LOGIN }, P, r.tailnet).ok && !gate({ host: HOST, "tailscale-user-login": "x@y.example" }, P, r.tailnet).ok, "file read → the tailnet gate is active for exactly that login");
+  }
+  const status = phone([]);
+  assert(status.length === 1 && /phone path ON/.test(status[0]!) && !status[0]!.includes(LOGIN) && status[0]!.includes("o***@e***"), "status shows ON with the login masked");
+  {
+    const flags = parseArgs(["--tailnet-host", "other.example-tailnet.ts.net", "--tailnet-login", "other@example.com"]).tailnet;
+    const r = resolveTailnet(flags, S);
+    assert(r.source === "flags" && r.overridden && r.tailnet?.host === "other.example-tailnet.ts.net", "flags win over the file, and say they override it");
+  }
+  chmodSync(webPhonePath(S), 0o644);
+  assert(throws(() => readWebPhone(S)) && throws(() => resolveTailnet(undefined, S)), "a 0644 web-phone.json is refused, not read or skipped");
+  assert(!throws(() => resolveTailnet({ host: HOST, login: LOGIN }, S)), "flags still start with a bad file beside them (the file is not read)");
+  {
+    writeFileSync(webPhonePath(S), `{"host": "${HOST}", "login": "${LOGIN}" oops}`, { mode: 0o600 });
+    chmodSync(webPhonePath(S), 0o600);
+    const msg = errorOf(() => readWebPhone(S));
+    assert(/not valid JSON/.test(msg) && !msg.includes("operator") && !msg.includes(LOGIN), "the not-JSON error never quotes the file (no login in logs)");
+  }
+  {
+    const target = join(spaceDirOf(S), "elsewhere.json");
+    writeFileSync(target, JSON.stringify({ host: HOST, login: LOGIN }), { mode: 0o600 });
+    chmodSync(target, 0o600);
+    phone(["off"]);
+    symlinkSync(target, webPhonePath(S));
+    assert(/symlink/.test(errorOf(() => readWebPhone(S))), "a symlinked web-phone.json is refused, not followed");
+  }
+  for (const [what, body] of [
+    ["not JSON", "{host:"],
+    ["no login", JSON.stringify({ host: HOST })],
+    ["a URL as host", JSON.stringify({ host: `https://${HOST}`, login: LOGIN })],
+    ["a list of logins", JSON.stringify({ host: HOST, login: "a@x.com, b@x.com" })],
+    ["null", "null"],
+  ] as const) {
+    writeFileSync(webPhonePath(S), body, { mode: 0o600 });
+    chmodSync(webPhonePath(S), 0o600);
+    assert(throws(() => readWebPhone(S)), `a malformed web-phone.json (${what}) is refused`);
+  }
+  assert(phone(["off"])[0]!.includes("OFF") && !existsSync(webPhonePath(S)), "`off` removes the file (a broken one too)");
+  assert(/already off/.test(phone(["off"])[0]!) && resolveTailnet(undefined, S).source === "none", "`off` again is a no-op; back to loopback only");
+  assert(throws(() => phone(["off", "--host", HOST])), "--host/--login only go with `on`");
+  assert(throws(() => phone(["on", "off"])) && throws(() => phone(["sideways"])), "one mode; unknown words fail loud");
+  assert(throws(() => phone(["on", "--host", "https://x.example.ts.net", "--login", LOGIN])) && !existsSync(webPhonePath(S)), "`on` with a bad host writes nothing");
+  writeWebPhone(S, { host: HOST, login: LOGIN });
+  assert(readWebPhone(S)?.login === LOGIN, "writeWebPhone → readWebPhone round-trips");
+  {
+    const tmp = `${webPhonePath(S)}.${process.pid}.tmp`;
+    writeFileSync(tmp, "stale", { mode: 0o644 });
+    chmodSync(tmp, 0o644);
+    writeWebPhone(S, { host: HOST, login: LOGIN });
+    assert((statSync(webPhonePath(S)).mode & 0o777) === 0o600 && readWebPhone(S)?.host === HOST && !existsSync(tmp), "a leftover 0644 tmp does not make the setting 0644");
+    const victim = join(spaceDirOf(S), "victim.txt");
+    writeFileSync(victim, "untouched");
+    symlinkSync(victim, tmp);
+    writeWebPhone(S, { host: HOST, login: LOGIN });
+    assert(readFileSync(victim, "utf8") === "untouched" && !lstatSync(webPhonePath(S)).isSymbolicLink() && readWebPhone(S)?.login === LOGIN, "a symlink at the tmp path is not followed");
+  }
+
+  const ts = (o: unknown) => JSON.stringify(o);
+  const self = { DNSName: `${HOST}.`, UserID: 42 };
+  const users = { "42": { LoginName: LOGIN } };
+  {
+    const t = tailnetFromStatus(ts({ BackendState: "Running", Self: self, User: users }));
+    assert(t.host === HOST && t.login === LOGIN, "tailscale status: Self.DNSName (trailing dot dropped) + Self's user's login");
+  }
+  assert(throws(() => tailnetFromStatus(ts({ BackendState: "NeedsLogin", Self: self, User: users }))), "tailscale status: not Running → refused");
+  assert(throws(() => tailnetFromStatus(ts({ BackendState: "Running", Self: { ...self, DNSName: "" }, User: users }))), "tailscale status: no DNSName → refused");
+  assert(throws(() => tailnetFromStatus(ts({ BackendState: "Running", Self: { ...self, Tags: ["tag:server"] }, User: users }))), "tailscale status: a tagged device has no login → refused");
+  assert(throws(() => tailnetFromStatus(ts({ BackendState: "Running", Self: self, User: {} }))), "tailscale status: no login for Self's user → refused");
+  assert(throws(() => tailnetFromStatus("not json")), "tailscale status: not JSON → refused");
+
+  const job = webJob(S, 7788, { cli: ["paw"], env: {}, log: "/tmp/x.log", cwd: "/tmp" });
+  assert(JSON.stringify(job.args) === JSON.stringify(["paw", "web", "--no-open", "--port", "7788", "--space", S]), "launchd web job args are unchanged — no tailnet flags needed");
 }
 
 if (failures) {
