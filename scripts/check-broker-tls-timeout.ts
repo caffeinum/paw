@@ -14,6 +14,9 @@
  *   D  cert reload: `--name` started broker, cert files replaced, SIGHUP → "Reloaded server configuration", config_load_time
  *      advances, a TLS client sees the new cert's serial, tls_timeout and server_name unchanged; a stale
  *      server.tls-timeout.conf is removed and a second boot over the leftover derived file works
+ *   E  start.sh's cert pass (the block between its `# >>> cert reload` markers, lego stubbed): a pass whose reload fails
+ *      (no pid file) logs CRITICAL and the NEXT pass, with the cert file unchanged, reloads; a pass with nothing to do
+ *      sends no SIGHUP; the serial probe closes TLS cleanly (no broker "TLS handshake error")
  *
  * Self-isolating: temp dirs, free ports, never a live broker.
  *   node scripts/check-broker-tls-timeout.ts        NATS_SERVER overrides the nats-server binary
@@ -63,6 +66,7 @@ async function main(): Promise<void> {
   await partB(wrapper, tlsBlock);
   await partC(wrapper, bin, version);
   await partD(wrapper);
+  await partE(wrapper);
 }
 
 /** The shape `cotal up` renders (core/dist/provision-server-config.js serverConfig), minus the operator/JWT lines. */
@@ -181,12 +185,14 @@ function tlsHandshake(port: number, ca: string): Promise<{ ok: boolean; detail: 
     sock.once("data", (d) => {
       if (!d.toString().startsWith("INFO ")) return resolve({ ok: false, detail: `no INFO: ${d.toString().slice(0, 60)}` }), sock.destroy();
       const t = tls.connect({ socket: sock, servername: "localhost", ca: readFileSync(ca) });
+      let result: { ok: boolean; detail: string; serial?: string } = { ok: false, detail: "closed before the TLS handshake finished" };
       t.once("secureConnect", () => {
         const serial = t.getPeerX509Certificate()?.serialNumber;
-        t.end();
-        resolve(t.authorized ? { ok: true, detail: `serial ${serial}`, serial } : { ok: false, detail: `unauthorized: ${t.authorizationError}` });
+        result = t.authorized ? { ok: true, detail: `serial ${serial}`, serial } : { ok: false, detail: `unauthorized: ${t.authorizationError}` };
+        t.end();   // a clean close after the handshake; destroying here leaves the broker a "TLS handshake error: EOF"
       });
-      t.once("error", (e) => resolve({ ok: false, detail: `tls: ${e.message}` }));
+      t.once("close", () => resolve(result));
+      t.once("error", (e) => (result = { ok: false, detail: `tls: ${e.message}` }));
     });
   });
 }
@@ -281,4 +287,55 @@ async function waitPort(port: number, log: () => string): Promise<void> {
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`nothing listened on ${port}: ${log()}`);
+}
+
+async function partE(wrapper: string): Promise<void> {
+  const startSh = readFileSync(join(REPO, "cotal-host", "start.sh"), "utf8");
+  const block = startSh.match(/^# >>> cert reload.*\n([\s\S]*?)^# <<< cert reload$/m)?.[1];
+  if (!block) throw new Error("start.sh has no `# >>> cert reload` ... `# <<< cert reload` block");
+  const { root, conf } = brokerRoot("E");
+  const cert = join(root, "cert.pem");
+  const key = join(root, "key.pem");
+  const first = makeCert(cert, key);
+  const port = await freePort();
+  const monitor = await freePort();
+  writeFileSync(conf, cotalConf(root, port, `tls {\n  cert_file: ${JSON.stringify(cert)}\n  key_file: ${JSON.stringify(key)}\n}\n`), { mode: 0o600 });
+  const child = spawn(wrapper, ["-c", conf, "--name", "cotal-pass-check"], { env: { ...process.env, NATS_MONITOR_PORT: String(monitor) }, cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  children.push(child);
+  let log = "";
+  child.stdout!.on("data", (d) => (log += d));
+  child.stderr!.on("data", (d) => (log += d));
+  await waitPort(monitor, () => log);
+  await waitPort(port, () => log);   // a bare TCP probe: the broker logs one "TLS handshake error: EOF" for it
+  await new Promise((r) => setTimeout(r, 300));
+  const probedFrom = log.length;
+  const pidFile = join(root, "nats.pid");
+  const pass = () => {
+    const script = `set -eu\n${block}\nNATS_PID_FILE=${JSON.stringify(pidFile)}\nBROKER_PORT=${port}\nRELOAD_WAIT_S=5\nlego() { echo "lego stub: nothing renewed" >&2; }\ncert_pass`;
+    const r = spawnSync("sh", ["-c", script], { env: { ...process.env, CERT: cert, PUBLIC_HOST: "localhost", ACME: root, NATS_MONITOR_PORT: String(monitor) }, encoding: "utf8", timeout: 60_000 });
+    return { status: r.status, out: r.stderr.split("\n").filter((l) => l.startsWith("start:")).join(" | ") };
+  };
+  const served = async () => (await tlsHandshake(port, cert)).serial;
+
+  const idle = pass();
+  ok("E1 a pass with the served cert = the disk cert: rc 0, no SIGHUP", idle.status === 0 && !/SIGHUP/.test(idle.out) && (await served()) === first, idle.out || "(no start: lines)");
+
+  const renewed = makeCert(cert, key);
+  const failed = pass();
+  ok("E2 cert replaced, no pid file: the pass fails loudly (CRITICAL, rc 1)", failed.status === 1 && /CRITICAL no broker pid/.test(failed.out), failed.out);
+  const stillOld = (await varzOf(monitor)).config_load_time;
+  writeFileSync(pidFile, `${child.pid}\n`);
+  const retried = pass();
+  ok("E3 the next pass (cert file unchanged since) reloads: rc 0, mesh reconnect announced, reloaded line", retried.status === 0
+    && /expect every mesh client to disconnect and reconnect once/.test(retried.out) && /broker reloaded the renewed cert \(serial /.test(retried.out), retried.out);
+  ok("E3 /varz config_load_time advanced and the broker serves the disk cert", (await varzOf(monitor)).config_load_time !== stillOld && (await served()) === renewed);
+
+  const after = (await varzOf(monitor)).config_load_time;
+  const again = pass();
+  ok("E4 a further pass has nothing to do: rc 0, no SIGHUP, config_load_time unchanged", again.status === 0 && !/SIGHUP/.test(again.out) && (await varzOf(monitor)).config_load_time === after, again.out || "(no start: lines)");
+  const since = log.slice(probedFrom);
+  ok("E5 the serial probes close TLS cleanly (no broker TLS handshake error)", !/TLS handshake error/.test(since),
+    since.split("\n").filter((l) => /TLS handshake error/.test(l)).slice(0, 2).join(" | "));
+  child.kill("SIGTERM");
+  await new Promise((r) => child.once("exit", r));
 }

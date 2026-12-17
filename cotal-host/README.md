@@ -5,7 +5,8 @@ TLS required). No IdP, no extra services. App `2027-cotal` in org `2027-327`, sp
 
 - Broker: `tls://2027-cotal.fly.dev:4222` (dedicated IPv4 168.220.88.45, IPv6 2a09:8280:1::1ba:40d9:0)
 - TLS: Let's Encrypt cert for `2027-cotal.fly.dev`, fetched by `lego` over TLS-ALPN-01 on :443
-  at boot and every 12h; a renewed cert SIGHUPs nats-server, and start.sh checks the reload took
+  at boot and every 12h; when the served cert differs from the one on disk start.sh SIGHUPs nats-server
+  (a brief mesh-wide reconnect, see "Cert reload") and checks the reload took
   (`start: broker reloaded the renewed cert (serial …)`, or a `start: CRITICAL …` line). Port 443 serves
   nothing else.
 - State: the `cotal_data` volume at `/data` (`/data/cotal` = mesh root + JetStream store,
@@ -173,8 +174,14 @@ box also joins the tailnet as `cotal-broker`, and a machine on the tailnet can d
 - Cert reload: the derived copy also carries `server_name: "<n>"` from the `--name <n>` that `cotal up`
   passes (kept in argv as well: cotal finds its broker by command line). Without it nats-server 2.14 refuses
   every SIGHUP reload (`config reload not supported for ServerName: old=cotal-…, new=`), and a broker that
-  ran ~90 days without a restart would serve an expired cert. After a renewal start.sh HUPs the broker and
-  waits up to 30s for `/varz` `config_load_time` to advance and for :4222 to serve the new cert's serial.
+  ran ~90 days without a restart would serve an expired cert. Every 12h pass compares the serial :4222
+  serves with the cert on disk; when they differ start.sh HUPs the broker and waits up to 30s for `/varz`
+  `config_load_time` to advance and for :4222 to serve the disk cert's serial. A failed reload logs
+  `start: CRITICAL …` and is retried on the next pass.
+- A cert reload is a mesh-wide reconnect: nats-server 2.14 with the MEMORY resolver and preloads reloads
+  the accounts on every SIGHUP, and every client connection (daemons, agents) closes at that instant and
+  reconnects. So each renewal (about every 60 days) is one brief blip; start.sh logs `start: SIGHUP to the
+  broker … expect every mesh client to disconnect and reconnect once` right before it.
   Check: `curl -s localhost:8222/varz` shows `tls_timeout: 5`, `auth_timeout: 6`; locally
   `NATS_SERVER=<nats-server> pnpm check:broker-tls-timeout`.
 - Cost: shared-cpu-1x 1GB (~$5.7/mo) + 1GB volume ($0.15) + dedicated IPv4 ($2) ≈ $7.9/mo.
