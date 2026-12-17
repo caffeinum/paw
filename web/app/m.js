@@ -623,6 +623,9 @@ if ("serviceWorker" in navigator) {
   });
 }
 
+// iOS Safari ignores user-scalable=no, so pinch zoom is stopped at its gesture events.
+for (const t of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
+
 syncViewport();
 route();
 connect();
