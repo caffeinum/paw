@@ -20,10 +20,70 @@ rm -f /data/cotal/.cotal/*.pid /data/cotal/.cotal/*.pid.identity
 # can recycle (then `up` refuses LIFECYCLE_BLOCKED). Nothing else in this container holds it yet.
 rm -f /data/cotal/.cotal/maintenance/lock.json /data/cotal/.cotal/maintenance/lock-reaper.json
 
-# Renew twice a day; nats-server re-reads cert_file/key_file on SIGHUP.
+# Renew twice a day. Every pass then compares the serial the broker serves on :4222 with the cert on disk,
+# and when they differ SIGHUPs nats-server so it re-reads cert_file/key_file, then proves it took: /varz
+# config_load_time must advance and :4222 must serve the disk cert's serial. Comparing serials (not "did
+# lego change the file") retries a failed reload on the next pass. A reload that doesn't take (it used to
+# be refused for good: "config reload not supported for ServerName", see nats-server-wrapper.sh) leaves
+# the old cert served until it expires, so every failure is logged as CRITICAL.
+# >>> cert reload (scripts/check-broker-tls-timeout.ts runs this block)
+NATS_PID_FILE=/data/cotal/.cotal/nats.pid
+BROKER_PORT=4222
+RELOAD_WAIT_S=30
+config_load_time() {
+  curl -fsS "http://127.0.0.1:${NATS_MONITOR_PORT:?}/varz" |
+    node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const t = JSON.parse(s).config_load_time; if (!t) process.exit(1); console.log(t); });'
+}
+cert_serial() {   # the serial of the cert file
+  node -e 'console.log(new (require("node:crypto").X509Certificate)(require("node:fs").readFileSync(process.argv[1])).serialNumber)' "$CERT"
+}
+served_serial() {   # the serial the broker serves (INFO first, then the TLS upgrade, then a clean TLS close)
+  node -e '
+    const net = require("node:net"), tls = require("node:tls");
+    const fail = (m) => { console.error(m); process.exit(1); };
+    setTimeout(() => fail("timed out"), 10000);
+    const sock = net.connect(Number(process.argv[2]), "127.0.0.1").once("error", (e) => fail(e.message));
+    sock.once("data", (d) => {
+      if (!d.toString().startsWith("INFO ")) fail("no INFO from the broker");
+      let serial;
+      const t = tls.connect({ socket: sock, servername: process.argv[1], rejectUnauthorized: false });
+      t.once("secureConnect", () => { serial = t.getPeerX509Certificate().serialNumber; t.end(); });
+      t.once("error", (e) => fail(e.message));
+      t.once("close", () => serial ? (console.log(serial), process.exit(0)) : fail("closed before the TLS handshake finished"));
+    });' "$PUBLIC_HOST" "$BROKER_PORT"
+}
+reload_broker_cert() {   # <the disk cert's serial>
+  want=$1
+  pid=$(cat "$NATS_PID_FILE") || { echo "start: CRITICAL no broker pid in $NATS_PID_FILE - the renewed cert is NOT loaded, retrying next pass" >&2; return 1; }
+  before=$(config_load_time) || { echo "start: CRITICAL can't read config_load_time from /varz - the renewed cert is NOT loaded, retrying next pass" >&2; return 1; }
+  echo "start: SIGHUP to the broker (pid $pid) to load cert serial $want - expect every mesh client to disconnect and reconnect once" >&2
+  kill -HUP "$pid" || { echo "start: CRITICAL kill -HUP $pid failed - the renewed cert is NOT loaded, retrying next pass" >&2; return 1; }
+  waited=0
+  while [ "$waited" -lt "$RELOAD_WAIT_S" ]; do
+    sleep 1; waited=$((waited + 1))
+    now=$(config_load_time) || continue
+    [ "$now" != "$before" ] || continue
+    served=$(served_serial) || { echo "start: CRITICAL the broker reloaded but its served cert can't be read" >&2; return 1; }
+    if [ "$served" = "$want" ]; then
+      echo "start: broker reloaded the renewed cert (serial $want, config_load_time $now)" >&2; return 0
+    fi
+    echo "start: CRITICAL the broker reloaded but serves serial $served, not the renewed $want - retrying next pass" >&2; return 1
+  done
+  echo "start: CRITICAL the broker did NOT reload after SIGHUP (config_load_time still $before after ${RELOAD_WAIT_S}s; nats-server's 'Failed to reload' line says why) - it serves the old cert, retrying next pass" >&2
+  return 1
+}
+cert_pass() {   # renew, then make the broker serve the cert on disk
+  lego run --path "$ACME" --accept-tos --tls --domains "$PUBLIC_HOST" || echo "start: cert renewal failed" >&2
+  want=$(cert_serial) || { echo "start: CRITICAL can't read the cert $CERT" >&2; return 1; }
+  served=$(served_serial) || { echo "start: CRITICAL can't read the cert the broker serves on :$BROKER_PORT" >&2; return 1; }
+  [ "$served" != "$want" ] || return 0
+  echo "start: the broker serves serial $served, $CERT is $want - reloading" >&2
+  reload_broker_cert "$want"
+}
+# <<< cert reload
 ( while sleep 43200; do
-    lego run --path "$ACME" --accept-tos --tls --domains "$PUBLIC_HOST" \
-      --deploy-hook "kill -HUP \$(cat /data/cotal/.cotal/nats.pid)" || echo "start: cert renewal failed" >&2
+    cert_pass || :
   done ) &
 
 # No manager runs here, so nothing else renews the daemon creds (delivery, membership-rw: 24h TTL).
