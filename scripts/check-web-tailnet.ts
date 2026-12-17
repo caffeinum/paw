@@ -390,6 +390,10 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   const src = readFileSync(new URL("../web/app/m.js", import.meta.url), "utf8");
   const onopen = src.slice(src.indexOf("ws.onopen"), src.indexOf("ws.onmessage"));
   assert(/refetch\(\)/.test(onopen), "m.js: every /ws open re-reads the inbox (the tail does not replay a gap)");
+  const shell = readFileSync(new URL("../web/app/m.html", import.meta.url), "utf8");
+  assert(/<meta name="viewport" content="[^"]*maximum-scale=1, user-scalable=no/.test(shell) && /touch-action:\s*pan-x pan-y/.test(shell), "m.html: the phone chat does not zoom (viewport + no double-tap)");
+  assert(/"gesturestart"[\s\S]{0,120}preventDefault/.test(src), "m.js: pinch zoom is blocked (iOS ignores user-scalable=no)");
+  assert(/textarea \{[^}]*font: (1[6-9]|[2-9]\d)px/.test(shell), "m.html: the composer text is 16px+, so focusing it does not zoom");
   assert(!/decodeURIComponent\(m\[1\]\)/.test(src) && /function safeDecode/.test(src), "m.js: a malformed #/c/ hash cannot throw at startup");
   assert(/if \(!state\.pending\.includes\(p\)\) state\.pending\.push\(p\)/.test(src), "m.js: a failed send comes back even if its row was retired");
   assert(/type: "ping"/.test(src) && /f\.type === "pong"/.test(src) && /setTimeout\(reconnect, PONG_MS\)/.test(src), "m.js: a ping every 25s, reconnect when no pong (a zombie socket after iOS resume)");
