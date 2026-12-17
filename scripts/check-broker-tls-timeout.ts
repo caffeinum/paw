@@ -1,6 +1,8 @@
 /**
- * cotal-host/nats-server-wrapper.sh: the broker's TLS handshake timeout (NATS_TLS_TIMEOUT, default 5s, not nats-server's 2s).
- * The live broker's clients saw `SSL EOF` mid-handshake whenever it stalled for 2s (2026-12-16 soak).
+ * cotal-host/nats-server-wrapper.sh: the broker's TLS handshake timeout (NATS_TLS_TIMEOUT, default 5s, not nats-server's 2s),
+ * and the server name mirrored from `--name` into the derived config so a SIGHUP reload (the cert renewal) is accepted.
+ * The live broker's clients saw `SSL EOF` mid-handshake whenever it stalled for 2s (2026-12-16 soak); nats-server refused
+ * every reload with "config reload not supported for ServerName" while the name was only in argv.
  *
  * Runs the wrapper as the Dockerfile installs it (@BUNDLED_NATS_SERVER@ substituted) against a real nats-server:
  *   A  a cotal-shaped `.cotal/auth/server.conf` (TLS block, JetStream, websocket) → /varz tls_timeout 5, auth_timeout 6
@@ -9,6 +11,9 @@
  *   B  every unexpected config refuses to start, loudly: no tls block, a one-line block, two blocks, a block that already
  *      sets a timeout, a bad NATS_TLS_TIMEOUT, a derived config nats-server rejects
  *   C  configs that are not cotal's broker config (its .cotal/run maintenance brokers) and `--version` pass through unchanged
+ *   D  cert reload: `--name` started broker, cert files replaced, SIGHUP → "Reloaded server configuration", config_load_time
+ *      advances, a TLS client sees the new cert's serial, tls_timeout and server_name unchanged; a stale
+ *      server.tls-timeout.conf is removed and a second boot over the leftover derived file works
  *
  * Self-isolating: temp dirs, free ports, never a live broker.
  *   node scripts/check-broker-tls-timeout.ts        NATS_SERVER overrides the nats-server binary
@@ -17,6 +22,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import net from "node:net";
 import tls from "node:tls";
+import { X509Certificate } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,16 +56,13 @@ async function main(): Promise<void> {
 
   const cert = join(dir, "cert.pem");
   const key = join(dir, "key.pem");
-  const made = spawnSync("openssl", [
-    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
-    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert,
-  ], { stdio: "ignore" });
-  if (made.status !== 0) throw new Error("openssl could not make the test certificate");
+  makeCert(cert, key);
   const tlsBlock = `tls {\n  cert_file: ${JSON.stringify(cert)}\n  key_file: ${JSON.stringify(key)}\n}\n`;
 
   await partA(wrapper, tlsBlock, cert);
   await partB(wrapper, tlsBlock);
   await partC(wrapper, bin, version);
+  await partD(wrapper);
 }
 
 /** The shape `cotal up` renders (core/dist/provision-server-config.js serverConfig), minus the operator/JWT lines. */
@@ -85,7 +88,7 @@ function brokerRoot(name: string): { root: string; conf: string } {
 
 async function partA(wrapper: string, tlsBlock: string, cert: string): Promise<void> {
   for (const [label, timeout, expectTls, expectAuth] of [["A1 default", undefined, 5, 6], ["A2 NATS_TLS_TIMEOUT=7.5", "7.5", 7.5, 8.5]] as const) {
-    const { root, conf } = brokerRoot(label.slice(0, 2));
+    const { root, conf } = brokerRoot(label.split(" ")[0]);
     const port = await freePort();
     const monitor = await freePort();
     const original = cotalConf(root, port, tlsBlock);
@@ -101,23 +104,24 @@ async function partA(wrapper: string, tlsBlock: string, cert: string): Promise<v
     ok(`${label}: /varz tls_timeout ${expectTls}`, varz.tls_timeout === expectTls, `tls_timeout ${varz.tls_timeout}, auth_timeout ${varz.auth_timeout}, tls_required ${varz.tls_required}, version ${varz.version}`);
     ok(`${label}: /varz auth_timeout ${expectAuth} (tls_timeout + 1, nats-server's default with TLS)`, varz.auth_timeout === expectAuth);
     ok(`${label}: TLS still required`, varz.tls_required === true);
-    const derived = join(root, ".cotal", "auth", "server.tls-timeout.conf");
+    const derived = join(root, ".cotal", "auth", "server.derived.conf");
     const text = existsSync(derived) ? readFileSync(derived, "utf8") : "";
     ok(`${label}: derived config next to the original, mode 0600`, existsSync(derived) && (statSync(derived).mode & 0o777) === 0o600);
-    ok(`${label}: derived = original + one timeout line in the tls block`,
-      text === original.replace("tls {\n", `tls {\n  timeout: ${expectTls}\n`));
+    ok(`${label}: derived = server_name from --name + original + one timeout line in the tls block`,
+      text === `server_name: "check"\n` + original.replace("tls {\n", `tls {\n  timeout: ${expectTls}\n`));
+    ok(`${label}: /varz server_name from --name`, varz.server_name === "check", String(varz.server_name));
     ok(`${label}: original config untouched`, readFileSync(conf, "utf8") === original);
-    ok(`${label}: no temp file left`, readdirSync(join(root, ".cotal", "auth")).sort().join(",") === "server.conf,server.tls-timeout.conf");
-    ok(`${label}: the wrapper says what it did`, stderr.includes(`tls timeout ${expectTls}s via ${derived}`));
+    ok(`${label}: no temp file left`, readdirSync(join(root, ".cotal", "auth")).sort().join(",") === "server.conf,server.derived.conf");
+    ok(`${label}: the wrapper says what it did`, stderr.includes(`tls timeout ${expectTls}s, server_name check via ${derived}`));
     const handshake = await tlsHandshake(port, cert);
-    ok(`${label}: a TLS client completes the handshake with the original certificate`, handshake === "ok", handshake);
+    ok(`${label}: a TLS client completes the handshake with the original certificate`, handshake.ok, handshake.detail);
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r));
   }
 }
 
 async function partB(wrapper: string, tlsBlock: string): Promise<void> {
-  const cases: [string, (root: string, port: number) => string, RegExp, Record<string, string>?][] = [
+  const cases: [string, (root: string, port: number) => string, RegExp, Record<string, string>?, string[]?][] = [
     ["B1 no tls block", (root, port) => cotalConf(root, port, ""), /found 0 tls key\(s\) and 0 block opener/],
     ["B2 a one-line tls block", (root, port) => cotalConf(root, port, tlsBlock.replace(/\n {2}/g, " ").replace("\n}", " }")), /found 1 tls key\(s\) and 0 block opener/],
     ["B3 two tls blocks", (root, port) => cotalConf(root, port, tlsBlock + tlsBlock), /found 2 tls key\(s\) and 2 block opener/],
@@ -126,12 +130,18 @@ async function partB(wrapper: string, tlsBlock: string): Promise<void> {
     ["B6 NATS_TLS_TIMEOUT=abc", (root, port) => cotalConf(root, port, tlsBlock), /must be a number of seconds, got 'abc'/, { NATS_TLS_TIMEOUT: "abc" }],
     ["B7 NATS_TLS_TIMEOUT=0", (root, port) => cotalConf(root, port, tlsBlock), /must be above 0, got '0'/, { NATS_TLS_TIMEOUT: "0" }],
     ["B8 nats-server rejects the derived config", (root, port) => cotalConf(root, port, tlsBlock.replace(/cert_file: "[^"]+"/, `cert_file: "${join(root, "missing.pem")}"`)), /nats-server rejected the derived config/],
+    ["B10 two --name options", (root, port) => cotalConf(root, port, tlsBlock), /2 --name options given/, {}, ["--name", "a", "--name", "b"]],
+    ["B11 --name=x form", (root, port) => cotalConf(root, port, tlsBlock), /server name given as '--name=x'/, {}, ["--name=x"]],
+    ["B12 -server_name x form", (root, port) => cotalConf(root, port, tlsBlock), /server name given as '-server_name'/, {}, ["-server_name", "x"]],
+    ["B13 a server name with a quote", (root, port) => cotalConf(root, port, tlsBlock), /is not \[A-Za-z0-9._-\]\+/, {}, ["--name", 'a"b']],
+    ["B14 a config that already sets server_name", (root, port) => `server_name: other\n${cotalConf(root, port, tlsBlock)}`, /already sets server_name/, {}, ["--name", "x"]],
+    ["B15 a dangling --name", (root, port) => cotalConf(root, port, tlsBlock), /--name is the last argument/, {}, ["--name"]],
   ];
-  for (const [label, render, expect, env] of cases) {
-    const { root, conf } = brokerRoot(label.slice(0, 2));
+  for (const [label, render, expect, env, extra] of cases) {
+    const { root, conf } = brokerRoot(label.split(" ")[0]);
     const port = await freePort();
     writeFileSync(conf, render(root, port), { mode: 0o600 });
-    const r = spawnSync(wrapper, ["-c", conf], { env: { ...process.env, NATS_MONITOR_PORT: String(await freePort()), ...env }, cwd: root, encoding: "utf8", timeout: 15_000 });
+    const r = spawnSync(wrapper, ["-c", conf, ...(extra ?? [])], { env: { ...process.env, NATS_MONITOR_PORT: String(await freePort()), ...env }, cwd: root, encoding: "utf8", timeout: 15_000 });
     const line = r.stderr.split("\n").filter((l) => l.startsWith("nats-server-wrapper:")).join(" | ");
     ok(`${label}: exits 1 with a clear error, broker not started`, r.status === 1 && expect.test(r.stderr) && /not starting the broker/.test(r.stderr), line || r.stderr.trim().slice(0, 200));
     ok(`${label}: no derived or temp file left`, readdirSync(join(root, ".cotal", "auth")).join(",") === "server.conf");
@@ -164,17 +174,82 @@ async function partC(wrapper: string, bin: string, version: string): Promise<voi
 }
 
 /** nats-server greets in plaintext (INFO), then the client upgrades: read INFO, then a verified TLS handshake. */
-function tlsHandshake(port: number, ca: string): Promise<string> {
+function tlsHandshake(port: number, ca: string): Promise<{ ok: boolean; detail: string; serial?: string }> {
   return new Promise((resolve) => {
     const sock = net.connect(port, "127.0.0.1");
-    sock.once("error", (e) => resolve(`tcp: ${e.message}`));
+    sock.once("error", (e) => resolve({ ok: false, detail: `tcp: ${e.message}` }));
     sock.once("data", (d) => {
-      if (!d.toString().startsWith("INFO ")) return resolve(`no INFO: ${d.toString().slice(0, 60)}`), sock.destroy();
+      if (!d.toString().startsWith("INFO ")) return resolve({ ok: false, detail: `no INFO: ${d.toString().slice(0, 60)}` }), sock.destroy();
       const t = tls.connect({ socket: sock, servername: "localhost", ca: readFileSync(ca) });
-      t.once("secureConnect", () => (t.end(), resolve(t.authorized ? "ok" : `unauthorized: ${t.authorizationError}`)));
-      t.once("error", (e) => resolve(`tls: ${e.message}`));
+      t.once("secureConnect", () => {
+        const serial = t.getPeerX509Certificate()?.serialNumber;
+        t.end();
+        resolve(t.authorized ? { ok: true, detail: `serial ${serial}`, serial } : { ok: false, detail: `unauthorized: ${t.authorizationError}` });
+      });
+      t.once("error", (e) => resolve({ ok: false, detail: `tls: ${e.message}` }));
     });
   });
+}
+
+function makeCert(cert: string, key: string): string {
+  const made = spawnSync("openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert,
+  ], { stdio: "ignore" });
+  if (made.status !== 0) throw new Error("openssl could not make the test certificate");
+  return new X509Certificate(readFileSync(cert)).serialNumber;
+}
+
+async function varzOf(monitor: number): Promise<Record<string, unknown>> {
+  return await (await fetch(`http://127.0.0.1:${monitor}/varz`)).json() as Record<string, unknown>;
+}
+
+async function partD(wrapper: string): Promise<void> {
+  const { root, conf } = brokerRoot("D");
+  const cert = join(root, "cert.pem");
+  const key = join(root, "key.pem");
+  makeCert(cert, key);
+  const port = await freePort();
+  writeFileSync(conf, cotalConf(root, port, `tls {\n  cert_file: ${JSON.stringify(cert)}\n  key_file: ${JSON.stringify(key)}\n}\n`), { mode: 0o600 });
+  const stale = join(root, ".cotal", "auth", "server.tls-timeout.conf");
+  writeFileSync(stale, "# left by the previous wrapper\n", { mode: 0o600 });
+  for (const boot of ["D1 first boot", "D2 second boot over the leftover derived file"]) {
+    const monitor = await freePort();
+    const env: NodeJS.ProcessEnv = { ...process.env, NATS_MONITOR_PORT: String(monitor) };
+    delete env.NATS_TLS_TIMEOUT;
+    const child = spawn(wrapper, ["-c", conf, "--name", "cotal-reload-check"], { env, cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    let log = "";
+    child.stdout!.on("data", (d) => (log += d));
+    child.stderr!.on("data", (d) => (log += d));
+    await waitPort(monitor, () => log);
+    await waitPort(port, () => log);
+    if (boot.startsWith("D1")) {
+      ok(`${boot}: the stale server.tls-timeout.conf is removed, loudly`, !existsSync(stale) && log.includes(`removed the stale ${stale}`));
+    } else {
+      ok(`${boot}: starts over the leftover derived file`, readdirSync(join(root, ".cotal", "auth")).sort().join(",") === "server.conf,server.derived.conf");
+    }
+    const before = await varzOf(monitor);
+    const served = await tlsHandshake(port, cert);
+    ok(`${boot}: serves the current cert`, served.serial !== undefined && served.serial === new X509Certificate(readFileSync(cert)).serialNumber, served.detail);
+    const renewed = makeCert(cert, key);
+    ok(`${boot}: the replacement cert has a new serial`, renewed !== served.serial, renewed);
+    await new Promise((r) => setTimeout(r, 1100));   // config_load_time has second-level resolution in some builds
+    child.kill("SIGHUP");
+    let after = before;
+    for (let i = 0; i < 50 && after.config_load_time === before.config_load_time; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      after = await varzOf(monitor);
+    }
+    ok(`${boot}: SIGHUP → "Reloaded server configuration"`, /Reloaded server configuration/.test(log) && !/Failed to reload/.test(log),
+      log.split("\n").filter((l) => /reload/i.test(l)).join(" | ").slice(0, 300));
+    ok(`${boot}: /varz config_load_time advanced`, after.config_load_time !== before.config_load_time, `${before.config_load_time} → ${after.config_load_time}`);
+    const now = await tlsHandshake(port, cert);
+    ok(`${boot}: a TLS client now sees the renewed cert`, now.ok && now.serial === renewed, `${served.serial} → ${now.serial}`);
+    ok(`${boot}: tls_timeout 5 and server_name survive the reload`, after.tls_timeout === 5 && after.server_name === "cotal-reload-check", `tls_timeout ${after.tls_timeout}, server_name ${after.server_name}`);
+    child.kill("SIGTERM");
+    await new Promise((r) => child.once("exit", r));
+  }
 }
 
 function natsServer(): string {

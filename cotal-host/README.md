@@ -5,7 +5,9 @@ TLS required). No IdP, no extra services. App `2027-cotal` in org `2027-327`, sp
 
 - Broker: `tls://2027-cotal.fly.dev:4222` (dedicated IPv4 168.220.88.45, IPv6 2a09:8280:1::1ba:40d9:0)
 - TLS: Let's Encrypt cert for `2027-cotal.fly.dev`, fetched by `lego` over TLS-ALPN-01 on :443
-  at boot and every 12h; a renewal SIGHUPs nats-server. Port 443 serves nothing else.
+  at boot and every 12h; a renewed cert SIGHUPs nats-server, and start.sh checks the reload took
+  (`start: broker reloaded the renewed cert (serial …)`, or a `start: CRITICAL …` line). Port 443 serves
+  nothing else.
 - State: the `cotal_data` volume at `/data` (`/data/cotal` = mesh root + JetStream store,
   `/data/acme` = cert, `/data/home` = cotal's HOME).
 - Access: a person/agent gets in only with a creds file minted on the box. No creds = refused.
@@ -160,13 +162,19 @@ box also joins the tailnet as `cotal-broker`, and a machine on the tailnet can d
   (`nats-server-wrapper.sh`) execs the bundled binary with `--http_port` added to a `-c` broker start.
 - TLS handshake timeout 5s (`NATS_TLS_TIMEOUT` in fly.toml; nats-server's default is 2s). Why: in the
   2026-12-16 soak every broker stall of 2s or more turned into client `SSL EOF`s mid-handshake. The wrapper
-  starts the broker from `.cotal/auth/server.tls-timeout.conf`, a 0600 copy of cotal's `server.conf` with
+  starts the broker from `.cotal/auth/server.derived.conf`, a 0600 copy of cotal's `server.conf` with
   `timeout: <n>` put into its `tls {}` block, checked with `nats-server -t` first (an `include` can't do it:
   a later `tls {}` replaces the whole block, cert and key included). Anything unexpected (no tls block, a
   one-line or second block, an existing timeout, a bad value) stops the start with a
   `nats-server-wrapper:` line in `fly logs`; it never starts unpatched. The auth timeout follows by itself
-  (nats-server's default with TLS is tls timeout + 1, so 6s). The cert-renewal `kill -HUP` reloads the copy,
-  which names the same cert files. cotal's own maintenance brokers (`.cotal/run/*.conf`) run unchanged.
+  (nats-server's default with TLS is tls timeout + 1, so 6s). cotal's own maintenance brokers
+  (`.cotal/run/*.conf`) run unchanged. The copy before this was `server.tls-timeout.conf`; the wrapper
+  removes it when it finds it.
+- Cert reload: the derived copy also carries `server_name: "<n>"` from the `--name <n>` that `cotal up`
+  passes (kept in argv as well: cotal finds its broker by command line). Without it nats-server 2.14 refuses
+  every SIGHUP reload (`config reload not supported for ServerName: old=cotal-…, new=`), and a broker that
+  ran ~90 days without a restart would serve an expired cert. After a renewal start.sh HUPs the broker and
+  waits up to 30s for `/varz` `config_load_time` to advance and for :4222 to serve the new cert's serial.
   Check: `curl -s localhost:8222/varz` shows `tls_timeout: 5`, `auth_timeout: 6`; locally
   `NATS_SERVER=<nats-server> pnpm check:broker-tls-timeout`.
 - Cost: shared-cpu-1x 1GB (~$5.7/mo) + 1GB volume ($0.15) + dedicated IPv4 ($2) ≈ $7.9/mo.
