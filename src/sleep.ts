@@ -28,7 +28,7 @@ import { withManagerControl, type ManagerControl } from "./control.ts";
 import { groupProcs, parsePs, type Proc } from "./fleet.ts";
 import { KIT_AGENT, kitAgentDir, kitBinPath, preflightKitArgs, readKitPersona } from "./kit.ts";
 import { PS_ALL_ENV } from "./ps-env.ts";
-import { containerBin, reapSandbox, SANDBOX_CLAUDE_BIN, SANDBOX_LOOPBACK_ARGV, SANDBOX_LOOPBACK_KEEPER } from "./sandbox.ts";
+import { containerBin, reapSandbox, SANDBOX_CLAUDE_BIN } from "./sandbox.ts";
 import { liveSandboxContainer } from "./sandbox-exec.ts";
 import { kitLinuxBinPath, SANDBOX_KIT_BIN } from "./sandbox-kit.ts";
 import { hostedElsewhereError, hosting } from "./hosted.ts";
@@ -184,12 +184,6 @@ export function kitSessionProcs(space: string, name: string, procs: Proc[], now 
   return { ok: true, where: "host", startedAt: now - kit.ageMs, shells: running, detached };
 }
 
-/** A VM process that is paw's or cotal's plumbing, never the agent's work: cotal's reclaim watcher, and on a tunneled
- *  space the broker tunnel's loopback relay and its keeper loop (src/sandbox.ts sandboxSeatSh), which live as long as the VM. */
-export function vmPlumbing(argv: string): boolean {
-  return COTAL_RECLAIM_WATCHER.test(argv) || argv.startsWith(SANDBOX_LOOPBACK_ARGV) || argv.startsWith(`/bin/sh -c ${SANDBOX_LOOPBACK_KEEPER} `);
-}
-
 /** `container exec <id> ps -eo pid=,ppid=,etimes=,args=` → rows (pure). */
 export function parseVmPs(text: string): Array<{ pid: number; ppid: number; elapsedS: number; argv: string }> {
   return text
@@ -212,7 +206,7 @@ export function vmSessionProcs(psText: string, now = Date.now()): SessionProcs {
   const seats = rows.filter((r) => r.argv === SANDBOX_CLAUDE_BIN || r.argv.startsWith(`${SANDBOX_CLAUDE_BIN} `));
   if (seats.length !== 1) return { ok: false, unknown: `${seats.length} claude processes in its VM` };
   const claude = seats[0];
-  const detached = rows.filter((r) => r.ppid === 1 && r.pid !== claude.pid && !vmPlumbing(r.argv)).map(procLabel);
+  const detached = rows.filter((r) => r.ppid === 1 && r.pid !== claude.pid && !COTAL_RECLAIM_WATCHER.test(r.argv)).map(procLabel);
   return {
     ok: true,
     where: "vm",
@@ -239,13 +233,13 @@ export function vmKitSessionProcs(psText: string, now = Date.now()): SessionProc
   const running: string[] = [];
   const walk = (pid: number) => {
     for (const k of kids.get(pid) ?? []) {
-      const plumbing = (pid === kit.pid && KIT_PERSISTENT_SHELL.test(k.argv.trim())) || vmPlumbing(k.argv);
+      const plumbing = (pid === kit.pid && KIT_PERSISTENT_SHELL.test(k.argv.trim())) || COTAL_RECLAIM_WATCHER.test(k.argv);
       if (!plumbing) running.push(procLabel(k));
       walk(k.pid);
     }
   };
   walk(kit.pid);
-  const detached = rows.filter((r) => r.ppid === 1 && r.pid !== kit.pid && !vmPlumbing(r.argv)).map(procLabel);
+  const detached = rows.filter((r) => r.ppid === 1 && r.pid !== kit.pid && !COTAL_RECLAIM_WATCHER.test(r.argv)).map(procLabel);
   return { ok: true, where: "vm", startedAt: now - kit.elapsedS * 1000, shells: running, detached };
 }
 

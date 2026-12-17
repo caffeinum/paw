@@ -2,7 +2,7 @@
  * check:web-record — `paw web` follows its space's remote record (src/web-record-watch.ts).
  *
  * Hermetic: a temp PAW_HOME and a test space, no broker, no launchd. Proves the dial facts (server, tlsServername,
- * tunnel, signer root, local ⇔ remote) are what count and nothing else does (human, flyApp, ts); under the web job's launchd label
+ * signer root, local ⇔ remote) are what count and nothing else does (human, flyApp, ts); under the web job's launchd label
  * a dial change is ONE line and an exit (a real child process, its exit code); in a terminal it is one loud line and
  * the process keeps serving; an unparsable or unstat-able (EACCES) record is a loud line, never a crash; the default
  * baseline is broker-guard-nats' import-time read; web.ts starts following before it dials.
@@ -37,7 +37,7 @@ const base: RemoteMesh = { space, server: "tls://broker.example.test:4222", root
 const write = (patch: Partial<RemoteMesh>): void => {
   rm.writeRemoteMesh({ ...base, ...patch, ts: new Date().toISOString() });
 };
-const tunneled = { server: "tls://127.0.0.1:14222", tlsServername: "broker.example.test", tunnel: { wgConfig: join(home, "wg.conf"), target: "broker.internal:4222" } };
+const pinned = { server: "tls://10.0.0.5:4222", tlsServername: "broker.example.test" };
 
 try {
   console.log("dial facts");
@@ -49,11 +49,8 @@ try {
   write({ server: "tls://100.64.0.1:4222", tlsServername: "broker.example.test" });
   assert(dialFacts(space) !== f0, "server + tlsServername count");
   const f1 = dialFacts(space);
-  write(tunneled);
-  assert(dialFacts(space) !== f1, "a tunnel counts");
-  const f2 = dialFacts(space);
-  write({ ...tunneled, tunnel: { ...tunneled.tunnel, target: "other.internal:4222" } });
-  assert(dialFacts(space) !== f2, "a tunnel's target counts");
+  write({ ...pinned, server: "tls://100.64.0.1:4222", tlsServername: "other.example.test" });
+  assert(dialFacts(space) !== f1, "the tlsServername alone counts");
   write({});
   const f3 = dialFacts(space);
   const otherRoot = realpathSync(mkdtempSync(join(tmpdir(), "paw-web-record-root-")));
@@ -92,12 +89,12 @@ try {
     const lines: string[] = [];
     const exits: number[] = [];
     const stop = followDialRecord(space, { intervalMs: 20, supervised: false, baseline: dialFacts(space), log: (l) => lines.push(l), exit: (c) => exits.push(c) });
-    write(tunneled);
+    write(pinned);
     await sleep(80);
-    write({ ...tunneled, human: "again" });
+    write({ ...pinned, human: "again" });
     await sleep(80);
     assert(exits.length === 0, "never exits");
-    assert(lines.length === 1 && /✕/.test(lines[0]) && /OLD broker/.test(lines[0]) && /restart `paw web`/.test(lines[0]) && /via tunnel to broker\.internal/.test(lines[0]), `one loud line, said once: ${lines[0]}`);
+    assert(lines.length === 1 && /✕/.test(lines[0]) && /OLD broker/.test(lines[0]) && /restart `paw web`/.test(lines[0]) && /tls:\/\/10\.0\.0\.5:4222 as broker\.example\.test/.test(lines[0]), `one loud line, said once: ${lines[0]}`);
     write({});
     await sleep(80);
     assert(lines.length === 2 && /✓ .*back to what this process dials/.test(lines[1]), `a rollback is said: ${lines[1]}`);

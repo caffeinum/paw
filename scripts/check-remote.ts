@@ -78,7 +78,11 @@ writeFileSync(rm.remoteMeshPath("remotetest-bad"), "{nope");
 throws(() => pawServer("remotetest-bad"), /not JSON/, "a malformed record fails loud, never reads as local");
 writeFileSync(rm.remoteMeshPath("remotetest-bad"), JSON.stringify({ space: "other", server: "tls://h:1", root, ts: "x" }));
 throws(() => rm.readRemoteMesh("remotetest-bad"), /malformed/, "a record naming another space fails loud");
-rm.removeRemoteMesh("remotetest-bad");
+// The WireGuard broker tunnel (#189/#197) was removed: a record still naming one is refused, never dialed as if direct.
+writeFileSync(rm.remoteMeshPath("remotetest-bad"), JSON.stringify({ space: "remotetest-bad", server: "tls://127.0.0.1:14222", root, tlsServername: "broker.example", tunnel: { wgConfig: "/x/wg.conf", target: "app.internal:4222" }, ts: "x" }));
+throws(() => pawServer("remotetest-bad"), /names a WireGuard broker `tunnel`, and tunnel support was removed from paw — every paw command refuses until it is gone: `rm .*remotetest-bad\/remote-mesh\.json`, then `paw mesh add remotetest-bad --server/, "a record with a `tunnel` field is refused loudly, naming the way back");
+throws(() => rm.listRemoteMeshes(), /tunnel support was removed/, "…by every reader (listRemoteMeshes too)");
+assert(rm.removeRemoteMesh("remotetest-bad") && rm.readRemoteMesh("remotetest-bad") === undefined, "…and the file, once removed, reads as local");
 assert(rm.removeRemoteMesh("remotetest-r") && rm.readRemoteMesh("remotetest-r") === undefined, "removeRemoteMesh drops it");
 
 console.log("paw mesh args");
@@ -87,6 +91,8 @@ assert(a.verb === "add" && a.space === "team" && a.server === "tls://h:4222" && 
 assert(parseMeshArgs(["--space", "paw"]).verb === "ls", "bare `paw mesh` lists");
 throws(() => parseMeshArgs(["rm", "x", "--server", "tls://h:1"]), /belong to/, "--server on rm refused");
 throws(() => parseMeshArgs(["frob"]), /unknown/, "unknown verb refused");
+throws(() => parseMeshArgs(["add", "team", "--server", "tls://127.0.0.1:1", "--root", "/r", "--wg-config", "/x", "--wg-target", "a:1"]), /unknown flag "--wg-config"/, "the tunnel's --wg-config flag is gone");
+throws(() => parseMeshArgs(["log", "team"]), /unknown `mesh log`/, "`mesh log` (the tunnel log) is gone");
 
 assert(parseMeshArgs(["add", "team", "--server", "tls://h:4222", "--root", "/r", "--as", "aleks-mac-mini"]).human === "aleks-mac-mini", "add --as <name> parsed");
 const st = parseMeshArgs(["set", "team", "--as", "bob"]);

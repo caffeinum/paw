@@ -100,9 +100,6 @@ server on `localhost:<random port>` and printing a URL the operator opens in the
   NEVER a wildcard. A port already taken on the host's 127.0.0.1 is skipped, never stolen or renumbered, logged
   once in `launcher.log` (`NOT forwarded — host 127.0.0.1:<p> is taken`) and picked up once the host frees it. A
   port that stops listening in the VM is closed on the next poll; everything closes when the VM ends.
-- **Never the broker tunnel's port**: on a tunneled space the launcher gets `--no-forward <P>` — the VM's own
-  loopback relay listens there for its seat ([remote-mesh.md#sandboxed-and-kit-seats](remote-mesh.md#sandboxed-and-kit-seats)),
-  and forwarding it while wireproxy restarts would take the host's tunnel end. Said once in `launcher.log`.
 - **State**: `…/sandbox/<n>/forwards.json` (`{container, ports, skipped}`), removed on exit; `paw sandbox ls`
   shows it in PORTS (`3000,53682(host busy)`) for the matching container only.
 
@@ -621,9 +618,7 @@ through NAT, the host's other addresses. Enabling local spaces later = bind the 
 `PAW_AUTH=1` + a listener on the gateway. Catch, seen live: the gateway address exists only while at least
 one container runs — a test broker bound to 192.168.64.1 became unreachable once the last VM stopped — so a
 local listener there has to bind/rebind with the bridge (or bind the host's tailscale/LAN address, which VMs
-also reach through NAT). Until then: put sandboxed agents on a remote (authed, TLS) space. A remote space reached
-through a WireGuard tunnel (its broker at the host's 127.0.0.1) works the same way: a gateway relay that binds/rebinds
-with the bridge and a loopback relay in the VM — [remote-mesh.md#sandboxed-and-kit-seats](remote-mesh.md#sandboxed-and-kit-seats).
+also reach through NAT). Until then: put sandboxed agents on a remote (authed, TLS) space.
 
 ## What a sandboxed agent can still reach
 

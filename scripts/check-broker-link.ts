@@ -2,7 +2,7 @@
  * The broker link probe (src/link-probe-broker.ts) and its keeper record (src/broker-link.ts): doctor `broker.link`,
  * `paw mesh probe`. → docs/notes/remote-mesh.md#broker-link-probe
  *
- * Part A, pure + files (this process): failure words, probe targets (a tunnel's local end, the pinned name), bucket math,
+ * Part A, pure + files (this process): failure words, probe targets (a pinned address + name), bucket math,
  * percentiles, 7-day retention, the hour/24h windows, the summary text, the doctor thresholds (ok/warn/fail, no data said
  * as no data, stale), atomic 0600 writes, doctor's row through checkBrokerLink, `mesh probe` args.
  * Part B, real sockets (a child process, so NODE_EXTRA_CA_CERTS trusts the test certs from its start): fake brokers on
@@ -83,8 +83,8 @@ async function partA(): Promise<void> {
   const src = readFileSync(fileURLToPath(new URL("../src/link-probe-broker.ts", import.meta.url)), "utf8");
   const imports = [...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
   ok("A1 the probe dials raw node sockets only — never nats.js, so the broker guard never counts or trips on it", imports.join() === "node:dns/promises,node:net,node:tls,./connect-diag.ts", imports.join());
-  const tun = probeTargetOf({ server: "tls://127.0.0.1:14222", tlsServername: "broker.example" });
-  ok("A2 a tunneled record probes its local end, verified as the pinned name", tun.host === "127.0.0.1" && tun.port === 14222 && tun.servername === "broker.example", JSON.stringify(tun));
+  const pin = probeTargetOf({ server: "tls://10.0.0.5:14222", tlsServername: "broker.example" });
+  ok("A2 a pinned record probes its server address, verified as the pinned name", pin.host === "10.0.0.5" && pin.port === 14222 && pin.servername === "broker.example", JSON.stringify(pin));
   const pub = probeTargetOf({ server: "tls://broker.example:4222" });
   ok("A2 a plain record: the URL host is the name", pub.host === "broker.example" && pub.servername === "broker.example");
   ok("A2 an IP with no pinned name: no servername (the cert must carry the IP)", probeTargetOf({ server: "tls://10.0.0.1:4222" }).servername === undefined);

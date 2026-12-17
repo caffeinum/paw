@@ -178,20 +178,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   has no servername option, so the broker guard sets `tls.servername` on every connection to that server
   (`PAW_TLS_SERVERNAME`, built from the records in broker-guard-nats, carried into seats by brokerGuardEnv);
   kit gets it as `--tls-servername` (an old kit refused). `check:tls-servername`. → [remote-mesh.md#tls-server-name](docs/notes/remote-mesh.md#tls-server-name)
-- record `tunnel` (`paw mesh add … --server tls://127.0.0.1:<port> --tls-servername <cert-host> --wg-config <conf> --wg-target
-  <app>.internal:4222 --force`, then `paw restart --full`) — src/broker-tunnel{,-spec}.ts: the broker over a userspace
-  WireGuard client (wireproxy) under paw's ONE supervisor loop (src/supervisor.ts, shared with the hub), started by
-  ensure()/restartManager and the keeper tick, 3 dead ticks → client restarted, stopped by `paw down`; the conf (private
-  key) 0600 checked, passed by path, never read or printed; wireproxy output → sed redactor → tunnel.log (0600), read via
-  `paw mesh log <space>`; a second wireproxy on the same WireGuard config is refused (one peer, one client). doctor
-  `broker.tunnel`. `check:broker-tunnel`, `scripts/e2e-broker-tunnel.ts`. → [remote-mesh.md#wireguard-tunnel](docs/notes/remote-mesh.md#wireguard-tunnel)
-  Sandboxed + kit seats ride it: a supervised gateway relay (bin/paw-tunnel-gateway.mjs, `<vmnet gateway>:<P>` →
-  127.0.0.1:<P>, VM subnet only, binds/rebinds with the bridge) + a loopback relay in the VM started by the seat shell
-  under a respawning sh keeper loop (bin/paw-vm-loopback.mjs; no relay → no seat), the forwarder never takes <P>; kit gets `--tls-servername` (cotal-go
-  `TLSServerName`; an old kit is refused naming the rebuild, `mesh add --tls-servername` lists them). doctor
-  `broker.tunnel.gateway`. `check:tunnel-seats`, `scripts/e2e-tunnel-seats.ts`. → [remote-mesh.md#sandboxed-and-kit-seats](docs/notes/remote-mesh.md#sandboxed-and-kit-seats)
+- record `tunnel` (the WireGuard broker tunnel, #189/#197) was REMOVED 2026-12-16: a 2h side-by-side soak showed it no
+  better than the public path (both stalled together; the cause is broker-side). A record that still names `tunnel` is
+  refused loudly by parseRecord (`paw mesh rm` + `paw mesh add` again). `check:remote`.
 - `src/link-probe-broker.ts` + `src/broker-link.ts` — the broker LINK measured: one probe = TCP + NATS INFO + TLS verified
-  as the record's name (tunnel: its 127.0.0.1 end), no creds, raw sockets (the guard never sees it), 10s ceiling, outcome in
+  as the record's name, no creds, raw sockets (the guard never sees it), 10s ceiling, outcome in
   reason words (+ `cert rejected`, `not a broker`), a clean TLS close (never a destroy at secureConnect: nats-server logs
   `TLS handshake error: EOF`); keeper tick: 3 probes per remote space of THIS home, started first + awaited last, sweep
   capped 40s, ≤1/min; `spaces/<s>/link-probe.json` hourly buckets (fails by kind, slow >1s, p50/p90), 7 days, 0600; doctor
@@ -525,7 +516,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   hosts. `check:web-push`, `scripts/e2e-web-push.ts`. → [web.md#push](docs/notes/web.md#push)
 - `paw web` re-execs itself under node when the CLI is bun. → [web.md#node-re-exec](docs/notes/web.md#node-re-exec)
 - `src/web-record-watch.ts` — `paw web` follows its space's remote record: a change to how it dials (server, tlsServername,
-  tunnel, signer root, local ⇔ remote; never human/flyApp; baseline = broker-guard-nats' import-time read) → under the launchd web job ONE line + exit 75 (KeepAlive restarts it), in a
+  signer root, local ⇔ remote; never human/flyApp; baseline = broker-guard-nats' import-time read) → under the launchd web job ONE line + exit 75 (KeepAlive restarts it), in a
   terminal a loud ✕ "restart `paw web`" and it keeps serving; an unreadable record = loud line (launchd: web down until fixed); one stat per 5s. `check:web-record`. → [web.md#follows-the-record](docs/notes/web.md#follows-the-record)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)

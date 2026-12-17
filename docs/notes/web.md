@@ -317,15 +317,14 @@ Moved verbatim from CLAUDE.md (2026-10-02 split). Index: [CLAUDE.md](../../CLAUD
 
 `paw web` reads its space's dial facts ONCE — the TLS server-name pins in src/broker-guard-nats.ts at import, the
 record's server and signer root (its creds are minted from `root`) in `web()` — so after `paw mesh add <space> … --force`
-(to a tailnet IP with `--tls-servername`, onto a WireGuard tunnel, another `--root`, or a rollback) and `paw restart
+(to a tailnet IP with `--tls-servername`, another `--root`, or a rollback) and `paw restart
 --full --space <space>`, every `paw web` of that space kept dialing the old server until its launchd job was
 kickstarted, and nothing said so.
 
 src/web-record-watch.ts (`followDialRecord`, started in `web()` before ensure()/any dial): the baseline is the record
 broker-guard-nats read at import (`recordsAtStart`, the same read the pins came from — a change between import and
 `web()` counts on the first tick). Every 5s one `stat` of `spaces/<s>/remote-mesh.json` (inode + mtime + size;
-re-parsed only when that moves) and a compare of the DIAL facts — `server`, `tlsServername`, `tunnel` {wgConfig,
-target}, `root`, and local ⇔ remote (a record added or removed). `human`, `flyApp`, `ts` never trigger. On a change:
+re-parsed only when that moves) and a compare of the DIAL facts — `server`, `tlsServername`, `root`, and local ⇔ remote (a record added or removed). `human`, `flyApp`, `ts` never trigger. On a change:
 - **under the launchd web job** (`XPC_SERVICE_NAME` = `dev.cotal.paw-web` or `dev.cotal.paw-web.<space>`; launchd sets it
   for every job, children inherit it, so old plists need no re-install): ONE line `paw web: <s>'s remote record changed
   how it dials (<old> → <new>) — exiting so launchd restarts it on the new record`, exit 75; KeepAlive brings it back on
@@ -335,8 +334,7 @@ target}, `root`, and local ⇔ remote (a record added or removed). `human`, `fly
   change (`✓ … back to what this process dials` after a rollback to the start).
 
 **What the relaunch does before `paw restart --full`.** The restarted web runs `ensure()` on the new record like any
-paw CLI command would: on a tunnel switch (or tunnel A → B) that ensure() starts/swaps the space's wireproxy onto the
-new record right then, before the operator's restart; on the SAME broker it adopts the running manager. With a DIFFERENT
+paw CLI command would: on the SAME broker it adopts the running manager. With a DIFFERENT
 broker the restarted web job waits on a manager that isn't there yet and launchd retries it about every 30s until `paw
 restart --full --space <s>` brings the manager over — expected, and loud in `launchd-web.log`.
 

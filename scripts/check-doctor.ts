@@ -1028,11 +1028,9 @@ console.log("safety guard");
 // Step 3: src/remote-mesh.ts gains the record's `flyApp` (doctor's broker.creds reads it); the cotal 0.192 bump restarts
 // every manager anyway. The sandbox plugin cache fix (2026-12-04): bin/paw-sandbox-run.mjs re-checks the VM's cotal plugin
 // cache before `container run` — the manager runs the launcher, so the fix reaches a seat only after a restart.
-// The broker tunnel (docs/notes/remote-mesh.md#wireguard-tunnel): src/remote-mesh.ts parses the record's `tunnel` through
-// src/broker-tunnel-spec.ts; switching a space onto a tunnel is a `paw restart --full` anyway (its server changes).
-// Sandboxed + kit seats on a tunnel (docs/notes/remote-mesh.md#sandboxed-and-kit-seats): the manager builds the seat's
-// launch (src/sandbox*.ts, src/kit.ts) and runs the launcher, which never forwards the tunnel's port and copies
-// bin/paw-vm-loopback.mjs into the VM — a seat gets them only from a manager restarted onto the release.
+// The broker tunnel's removal (2026-12-16): src/remote-mesh.ts refuses a record that names a `tunnel` (no live space
+// had one); the seat launch (src/sandbox*.ts, src/kit.ts, the launcher) loses its tunnel branches and
+// src/broker-tunnel-spec.ts + bin/paw-vm-loopback.mjs leave the graph — a seat sees that only after a manager restart.
 const DECLARED_RESTART: { bead: string; files: string[]; decls: string[] } = {
   bead: "beads-mz792",
   files: ["bin/cotald.ts", "src/session.ts", "src/connector.ts", "src/sandbox.ts", "src/hermes.ts", "src/kit.ts", "src/persona-cwd.ts", "src/persona-cwd-gate.ts", "src/chat-lookup.ts", "src/daemon-home.ts", "src/remote-mesh.ts", "src/cotal-plugin.ts", "src/plugin-launch.ts", "bin/paw-sandbox-run.mjs", "src/broker-tunnel-spec.ts", "bin/paw-sandbox-forward.mjs", "src/sandbox-kit.ts", "bin/paw-vm-loopback.mjs"],

@@ -183,7 +183,7 @@ export function preflightKitArgs(bin: string, args: string[], where: string): vo
   throw new Error(`paw: ${where}: \`${bin} run\` does not accept the kit args ${JSON.stringify(args)} — ${why}`);
 }
 
-/** The kit flag paw passes for a pinned broker (#187, a tunnel); kits built before it lack it. */
+/** The kit flag paw passes for a pinned broker (#187); kits built before it lack it. */
 export const KIT_TLS_FLAG = "tls-servername";
 const tlsFlagSeen = new Map<string, boolean>();
 
@@ -208,7 +208,7 @@ export function linuxKitHasTlsFlag(bin: string): boolean {
 /** Why this kit binary can't dial a broker pinned to a TLS server name, or undefined when it can. */
 export function kitTlsFlagMissing(bin: string, linux: boolean, rebuild: string): string | undefined {
   if (linux ? linuxKitHasTlsFlag(bin) : hostKitHasTlsFlag(bin)) return undefined;
-  return `${bin} has no --${KIT_TLS_FLAG} (kit predates it) — its space's broker is verified by a TLS server name (a pinned address or the WireGuard tunnel), which kit would check against the dialed address and be refused; rebuild it: \`${rebuild}\``;
+  return `${bin} has no --${KIT_TLS_FLAG} (kit predates it) — its space's broker is verified by a TLS server name (a pinned address), which kit would check against the dialed address and be refused; rebuild it: \`${rebuild}\``;
 }
 
 /** The binary a kit agent would run (the linux kit when sandboxed, else `hostBin`) lacks `--tls-servername` → why;
@@ -249,7 +249,7 @@ export function kitLaunch(opts: LaunchOpts, persona: KitPersona, deps: { bin: st
   if (!persona.pin) refuse("its persona has no `resume:` pin — kit needs a durable session id");
 
   const args = ["run", "--cwd", ".", "--name", opts.name, "--space", opts.space, "--server", opts.servers!];
-  // A broker dialed at an address its certificate doesn't name (a tunnel's 127.0.0.1 end, a pinned IP, #187): kit's
+  // A broker dialed at an address its certificate doesn't name (a pinned IP, #187): kit's
   // own NATS client verifies the record's `tlsServername` instead. The binary must know the flag (buildLaunch checks).
   if (tlsName) args.push("--tls-servername", tlsName);
   if (persona.provider) args.push("--provider", persona.provider);

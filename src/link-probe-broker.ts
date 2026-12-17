@@ -6,8 +6,8 @@
  * Raw sockets of our own (node:net/tls), never nats.js: the broker guard (src/broker-guard.ts) wraps nats-core's
  * classes only, so a probe never counts against its budget nor feeds its backoff.
  *
- * A tunneled space (src/broker-tunnel.ts) dials `tls://127.0.0.1:<port>` — the record's `server` — and that is the
- * path probed: it is what the seats use. The TLS name is the record's `tlsServername`, else the URL's host. A private
+ * The path probed is the record's `server` — what the seats dial. The TLS name is the record's `tlsServername`, else
+ * the URL's host. A private
  * CA is trusted through NODE_EXTRA_CA_CERTS like every other paw connection (node reads it at startup).
  *
  * Distinct from src/link-probe.ts (chat's PING on an open connection). → docs/notes/remote-mesh.md#broker-link-probe
@@ -38,7 +38,7 @@ export const PROBE_TIMEOUT_MS = 10_000;
 /** After the handshake, how long the probe waits for the broker to close its end before dropping the socket. */
 export const CLOSE_WAIT_MS = 2_000;
 
-/** A record's probe target: its `server` (a tunnel's local end included) verified as its `tlsServername`, else the host. */
+/** A record's probe target: its `server` verified as its `tlsServername`, else the host. */
 export function probeTargetOf(rec: { server: string; tlsServername?: string }): ProbeTarget {
   const { host, port } = serverHostPort(rec.server);
   const servername = rec.tlsServername ?? (isIP(host) ? undefined : host);

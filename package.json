@@ -16,7 +16,6 @@
     "check:sandbox-bang": "node scripts/check-sandbox-bang.ts",
     "check:sandbox-kit": "node scripts/check-sandbox-kit.ts",
     "check:sandbox-forward": "node scripts/check-sandbox-forward.ts",
-    "check:tunnel-seats": "node scripts/check-tunnel-seats.ts",
     "check:sandbox-wedge": "node scripts/check-sandbox-wedge.ts",
     "check:handoff-relay": "node scripts/check-handoff-relay.ts",
     "check:artil-relay": "node scripts/check-artil-relay.ts",
@@ -114,8 +113,7 @@
     "check:conn-names": "node scripts/check-conn-names.ts",
     "check:nats-teardown": "node scripts/check-nats-teardown.ts",
     "check:tls-servername": "node scripts/check-tls-servername.ts",
-    "check:broker-tls-timeout": "node scripts/check-broker-tls-timeout.ts",
-    "check:broker-tunnel": "node scripts/check-broker-tunnel.ts"
+    "check:broker-tls-timeout": "node scripts/check-broker-tls-timeout.ts"
   },
   "dependencies": {
     "@cotal-ai/cli": "0.192.0",
