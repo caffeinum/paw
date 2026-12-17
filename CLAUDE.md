@@ -180,7 +180,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   kit gets it as `--tls-servername` (an old kit refused). `check:tls-servername`. → [remote-mesh.md#tls-server-name](docs/notes/remote-mesh.md#tls-server-name)
 - record `tunnel` (the WireGuard broker tunnel, #189/#197) was REMOVED 2026-12-16: a 2h side-by-side soak showed it no
   better than the public path (both stalled together; the cause is broker-side). A record that still names `tunnel` is
-  refused loudly by parseRecord (`paw mesh rm` + `paw mesh add` again). `check:remote`.
+  refused loudly by parseRecord, and every paw command dies (broker-guard-nats parses all records at import), so
+  `paw mesh rm` can't fix it: `rm <space's remote-mesh.json>`, then `paw mesh add` again with the broker's direct address. `check:remote`.
 - `src/link-probe-broker.ts` + `src/broker-link.ts` — the broker LINK measured: one probe = TCP + NATS INFO + TLS verified
   as the record's name, no creds, raw sockets (the guard never sees it), 10s ceiling, outcome in
   reason words (+ `cert rejected`, `not a broker`), a clean TLS close (never a destroy at secureConnect: nats-server logs

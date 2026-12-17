@@ -225,8 +225,9 @@ those personas (`tlsStrandedPersonas`).
 #189 (a record `tunnel`: wireproxy under paw's supervisor, 127.0.0.1:<port> → the broker's private address) and #197
 (gateway + VM loopback relays for sandboxed seats) were removed on 2026-12-16. A 2h side-by-side soak that day showed
 the tunnel no better than the public path: both stalled together, so the stalls are broker-side, not the edge. No live
-space was ever switched to it. A record that still names `tunnel` is refused loudly (`paw mesh rm <space>`, then
-`paw mesh add` again with the broker's direct address). The TLS server-name pin (#187) and kit's `--tls-servername`
+space was ever switched to it. A record that still names `tunnel` is refused loudly. Every paw command refuses while
+it exists (broker-guard-nats parses all records at import), so `paw mesh rm` can't fix it: `rm` the space's
+`remote-mesh.json`, then `paw mesh add` again with the broker's direct address. The TLS server-name pin (#187) and kit's `--tls-servername`
 stay: they serve any pinned address.
 
 ## Broker link probe
