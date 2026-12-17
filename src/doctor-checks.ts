@@ -1342,7 +1342,16 @@ async function checkTunnelClient(ctx: DoctorCtx, s: string, rec: RemoteMesh): Pr
  *  A file read only — offline too. No data says why, never a 0. */
 export function checkBrokerLink(ctx: DoctorCtx, s: string): Row[] {
   const id = "broker.link";
-  const used = ownManagers(ctx, s).length > 0 || mailboxProcs(ctx, s).length > 0;
+  // "Runs here" = a manager or mailbox of THIS home — the keeper's own test (src/global.ts linkProbeKeeper). A mailbox
+  // whose home can't be read is the mailbox row's ✕, not counted here.
+  const ownMailbox = mailboxProcs(ctx, s).some((p) => {
+    try {
+      return sameHome(mailboxOwnerHome(p.cmd, () => ctx.sh.psEnv(p.pid)), ctx.pawHome);
+    } catch {
+      return false;
+    }
+  });
+  const used = ownManagers(ctx, s).length > 0 || ownMailbox;
   let store: ReturnType<typeof readLinkStore>;
   try {
     store = readLinkStore(s, ctx.pawHome);

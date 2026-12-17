@@ -41,6 +41,13 @@ const throws = (f: () => unknown, re: RegExp): boolean => {
   }
 };
 
+// A hang is a failure, never a stuck check (a probe that loses its own ceiling must not stall CI).
+const WATCHDOG_MS = 90_000;
+setTimeout(() => {
+  console.log(`✗ watchdog: part ${process.argv[2] ?? "main"} still running after ${WATCHDOG_MS / 1000}s — something never finished`);
+  process.exit(1);
+}, WATCHDOG_MS).unref();
+
 const home = realpathSync(mkdtempSync(join(tmpdir(), "paw-brokerlink-")));
 process.env.PAW_HOME = join(home, "paw");
 process.env.PAW_SPACE = `test-${process.pid}`;
@@ -56,6 +63,8 @@ try {
     await partA();
     await runNetParts();
     await partC();
+    await partD();
+    await partE();
   }
 } finally {
   rmSync(home, { recursive: true, force: true });
@@ -120,14 +129,21 @@ async function partA(): Promise<void> {
   ok("A7 >0.1% of a day failed → warn", j(bad).status === "warn", j(bad).fact);
   const slowDay = link.addResults(day, Array.from({ length: 100 }, () => r(1500)), now);
   ok("A7 >2% of a day slow → warn", j(slowDay).status === "warn", j(slowDay).fact);
-  const broken = link.addResults({ server: "x", buckets: [] }, [r(100), f("no answer"), f("no answer")], now);
-  ok("A7 this hour ≥20% failed with ≥3 probes → fail", j(broken).status === "fail", j(broken).fact);
-  const two = link.addResults({ server: "x", buckets: [] }, [f("no answer"), f("no answer")], now);
-  ok("A7 under 3 probes is not yet a fail", j(two).status !== "fail", j(two).status);
+  const broken = link.addResults({ server: "x", buckets: [] }, [...Array.from({ length: 7 }, () => r(100)), f("no answer"), f("no answer")], now);
+  ok("A7 this hour ≥20% failed with ≥9 probes (three sweeps) → fail", j(broken).status === "fail", j(broken).fact);
+  const first = link.addResults({ server: "x", buckets: [] }, [r(100), r(100), f("no answer")], now);
+  ok("A7 a fresh record's first sweep with one bad probe (1/3) is not a fail", j(first).status !== "fail", `${j(first).status}: ${j(first).fact}`);
+  const eight = link.addResults({ server: "x", buckets: [] }, Array.from({ length: 8 }, () => f("no answer")), now);
+  ok("A7 under 9 probes is not yet a fail", j(eight).status !== "fail", j(eight).status);
   ok("A8 no file, space runs here → warn naming the keeper", j(undefined).status === "warn" && /no probes yet/.test(j(undefined).fact));
   ok("A8 no file, nothing here runs it → ok, says why", j(undefined, false).status === "ok" && /doesn't probe it/.test(j(undefined, false).fact));
   ok("A8 stale while used → warn", j(day, true, now + 3600_000).status === "warn" && /stopped probing/.test(j(day, true, now + 3600_000).fact));
   ok("A8 stale and unused → ok, says so", j(day, false, now + 3600_000).status === "ok" && /nothing here runs the space now/.test(j(day, false, now + 3600_000).fact));
+  ok("A8 stale and unused with a bad day on record → ok, not a warn on old numbers", j(bad, false, now + 3600_000).status === "ok", j(bad, false, now + 3600_000).fact);
+  const back = now - 2 * 3600_000;
+  ok("A8 newest probe stamped in the future (clock moved back) → warn stale, said", j(day, true, back).status === "warn" && /in the future/.test(j(day, true, back).fact), j(day, true, back).fact);
+  const future = [{ hour: "2026-12-16T18", count: 5, fails: { "hung up": 5 }, slow: 0, okMs: [] }, { hour: "2026-12-16T14", count: 2, fails: {}, slow: 0, okMs: [100, 120] }];
+  ok("A8 buckets dated after now are not in a window", link.summarize(future, now, 3600_000).count === 2 && link.summarize(future, now, 24 * 3600_000).failed === 0);
 
   // atomic 0600 write + doctor row
   const sp = "rs-doctor";
@@ -139,14 +155,16 @@ async function partA(): Promise<void> {
   const dc = await import("../src/doctor-checks.ts");
   const mkctx = (procs: Array<{ pid: number; ppid: number; cmd: string }>) =>
     ({ pawHome: process.env.PAW_HOME!, now, procs: () => procs, sh: { psEnv: () => undefined } }) as unknown as import("../src/doctor-checks.ts").DoctorCtx;
-  const mailbox = [{ pid: 4242, ppid: 1, cmd: `node /r/bin/paw.ts mailbox --space ${sp}` }];
+  const mailbox = [{ pid: 4242, ppid: 1, cmd: `node /r/bin/paw.ts mailbox --space ${sp} --home ${process.env.PAW_HOME}` }];
   const row = dc.checkBrokerLink(mkctx(mailbox), sp)[0]!;
   ok("A10 doctor broker.link: last hour + 24h in one line", row.id === "broker.link" && row.status === "ok" && /· 1h: 0\/360 failed, p50 \d+ms, p90 \d+ms · 24h: 4\/4320 failed \(2 hung up, 2 no answer\), 42 slow >1s/.test(row.fact), row.fact);
   link.writeLinkStore(sp, broken);
   const fr = dc.checkBrokerLink(mkctx(mailbox), sp)[0]!;
   ok("A10 a failing hour → ✕ with the soak command", fr.status === "fail" && /paw mesh probe rs-doctor/.test(fr.command ?? ""), JSON.stringify(fr));
-  const none = dc.checkBrokerLink(mkctx([{ pid: 4243, ppid: 1, cmd: "node /r/bin/paw.ts mailbox --space rs-none" }]), "rs-none")[0]!;
+  const none = dc.checkBrokerLink(mkctx([{ pid: 4243, ppid: 1, cmd: `node /r/bin/paw.ts mailbox --space rs-none --home ${process.env.PAW_HOME}` }]), "rs-none")[0]!;
   ok("A10 no data: says no data and why", none.status === "warn" && /no probes yet/.test(none.fact), none.fact);
+  const elsewhere = dc.checkBrokerLink(mkctx([{ pid: 4244, ppid: 1, cmd: "node /r/bin/paw.ts mailbox --space rs-none --home /some/other/home" }]), "rs-none")[0]!;
+  ok("A10 another home's mailbox is not \"runs here\" (the keeper wouldn't probe it either)", elsewhere.status === "ok" && /doesn't probe it/.test(elsewhere.fact), elsewhere.fact);
   writeFileSync(path, "{nope");
   const garbled = dc.checkBrokerLink(mkctx([]), sp)[0]!;
   ok("A10 an unreadable record → ✕, never empty", garbled.status === "fail" && /not JSON/.test(garbled.fact), garbled.fact);
@@ -176,15 +194,18 @@ async function runNetParts(): Promise<void> {
   const base = { ...process.env };
   delete base.NODE_EXTRA_CA_CERTS;
   for (const [part, env] of [["B", { ...base, NODE_EXTRA_CA_CERTS: bundle }], ["U", base]] as const) {
-    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), part, dir], { env, encoding: "utf8", timeout: 120_000 });
+    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), part, dir], { env, encoding: "utf8", timeout: WATCHDOG_MS + 10_000 });
     process.stdout.write(r.stdout ?? "");
     if (r.stderr?.trim()) process.stderr.write(r.stderr);
     ok(`part ${part} exited 0`, r.status === 0, `status ${r.status}`);
   }
 }
 
-type Behaviour = "good" | "eof" | "silent" | "wrongcert" | "http";
-function fakeBroker(dir: string, how: Behaviour): Promise<{ port: number; close: () => void }> {
+type Behaviour = "good" | "eof" | "silent" | "wrongcert" | "http" | "notls";
+/** `seen`: what the broker side saw of each TLS session — `secure` (the handshake completed, the client's Finished
+ *  included), `error:<code>` (cut short: what nats-server logs as `TLS handshake error`), then `end` / `close`. */
+function fakeBroker(dir: string, how: Behaviour): Promise<{ port: number; close: () => void; seen: string[] }> {
+  const seen: string[] = [];
   const { cert, key } = how === "wrongcert" ? { cert: join(dir, "other.test.pem"), key: join(dir, "other.test.key") } : { cert: join(dir, `${SERVERNAME}.pem`), key: join(dir, `${SERVERNAME}.key`) };
   const srv = net.createServer((sock) => {
     sockets.add(sock);
@@ -192,12 +213,18 @@ function fakeBroker(dir: string, how: Behaviour): Promise<{ port: number; close:
     sock.on("close", () => sockets.delete(sock));
     if (how === "silent") return;
     if (how === "http") return void sock.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+    if (how === "notls") return void sock.write(`INFO {"server_id":"fake","version":"2.10.0","auth_required":true}\r\n`);
     sock.write(`INFO {"server_id":"fake","version":"2.10.0","tls_required":true,"auth_required":true}\r\n`);
     if (how === "eof") return void sock.end();
     const t = new tls.TLSSocket(sock, { isServer: true, cert: readFileSync(cert), key: readFileSync(key) });
-    t.on("error", () => {});
+    let secure = false;
+    t.on("secure", () => ((secure = true), seen.push("secure")));
+    t.on("error", (e: NodeJS.ErrnoException) => seen.push(`error:${e.code ?? e.message}`));
+    t.on("data", () => {});
+    t.on("end", () => (seen.push("end"), t.end()));
+    t.on("close", () => !secure && seen.push("close-before-secure"));
   });
-  return new Promise((res) => srv.listen(0, "127.0.0.1", () => res({ port: (srv.address() as net.AddressInfo).port, close: () => (srv.close(), sockets.forEach((s) => s.destroy())) })));
+  return new Promise((res) => srv.listen(0, "127.0.0.1", () => res({ port: (srv.address() as net.AddressInfo).port, seen, close: () => (srv.close(), sockets.forEach((s) => s.destroy())) })));
 }
 function freePort(): Promise<number> {
   return new Promise((res) => {
@@ -216,6 +243,11 @@ async function partB(dir: string): Promise<void> {
     servers.push(g);
     const r1 = await probe.probeBroker(target(g.port), { timeoutMs: 3000 });
     ok("B1 good INFO+TLS broker → ok with ms (CA from NODE_EXTRA_CA_CERTS)", r1.ok && r1.ms >= 0 && r1.ms < 3000, JSON.stringify(r1));
+    await new Promise((r) => setTimeout(r, 200));
+    ok("B1 the broker saw a completed handshake and a clean close — no `TLS handshake error: EOF` per probe", g.seen.join() === "secure,end", g.seen.join());
+    const nr = await natsServerCheck(dir, target);
+    if (nr) ok("B1 a real nats-server logs no TLS handshake error for 3 probes", nr.oks === 3 && !/TLS handshake error/.test(nr.log), `${nr.oks}/3 ok; ${nr.log.split("\n").filter((l) => /ERR/.test(l)).join(" | ") || "no [ERR] lines"}`);
+    else console.log("- B1 real nats-server: not on PATH, skipped");
     const e = await fakeBroker(dir, "eof");
     servers.push(e);
     const r2 = await probe.probeBroker(target(e.port), { timeoutMs: 3000 });
@@ -234,6 +266,10 @@ async function partB(dir: string): Promise<void> {
     servers.push(h);
     const r5 = await probe.probeBroker(target(h.port), { timeoutMs: 3000 });
     ok("B5 not NATS → not a broker", !r5.ok && r5.kind === "not a broker", JSON.stringify(r5));
+    const nt = await fakeBroker(dir, "notls");
+    servers.push(nt);
+    const r5b = await probe.probeBroker(target(nt.port), { timeoutMs: 3000 });
+    ok("B5 a broker whose INFO offers no TLS → not a broker", !r5b.ok && r5b.kind === "not a broker" && /offers no TLS/.test(r5b.detail), JSON.stringify(r5b));
     const dead = await freePort();
     const r6 = await probe.probeBroker(target(dead), { timeoutMs: 3000 });
     ok("B6 refused port → connection refused", !r6.ok && r6.kind === "connection refused", JSON.stringify(r6));
@@ -255,6 +291,28 @@ async function partB(dir: string): Promise<void> {
     ok("C9 … and says it for the keeper's log", said.length === 1 && /rs-dead: broker link 2\/2 probes failed \(no answer/.test(said[0]!), said.join());
   } finally {
     servers.forEach((s) => s.close());
+  }
+}
+
+/** A real nats-server with TLS (INFO-first), when one is installed: 3 probes, then its log. Undefined when absent. */
+async function natsServerCheck(dir: string, target: (port: number) => import("../src/link-probe-broker.ts").ProbeTarget): Promise<{ oks: number; log: string } | undefined> {
+  const which = spawnSync("sh", ["-c", "command -v nats-server || ls \"$HOME/go/bin/nats-server\" 2>/dev/null"], { encoding: "utf8" });
+  const bin = which.stdout.trim().split("\n")[0];
+  if (!bin) return undefined;
+  const port = await freePort();
+  const conf = join(dir, "nats.conf");
+  const logFile = join(dir, "nats.log");
+  writeFileSync(conf, `listen: "127.0.0.1:${port}"\ntls { cert_file: "${join(dir, `${SERVERNAME}.pem`)}"\n key_file: "${join(dir, `${SERVERNAME}.key`)}" }\nlog_file: "${logFile}"\n`);
+  const { spawn } = await import("node:child_process");
+  const child = spawn(bin, ["-c", conf], { stdio: "ignore" });
+  try {
+    for (let i = 0; i < 50 && !(existsSync(logFile) && /Server is ready/.test(readFileSync(logFile, "utf8"))); i++) await new Promise((r) => setTimeout(r, 100));
+    let oks = 0;
+    for (let i = 0; i < 3; i++) if ((await probe.probeBroker(target(port), { timeoutMs: 3000 })).ok) oks++;
+    await new Promise((r) => setTimeout(r, 300));
+    return { oks, log: existsSync(logFile) ? readFileSync(logFile, "utf8") : "" };
+  } finally {
+    child.kill("SIGKILL");
   }
 }
 
@@ -325,4 +383,74 @@ async function partC(): Promise<void> {
 
   const thrown = await link.linkProbeSweep(used, (clock += 60_000, deps({ probe: async () => Promise.reject(new Error("boom")) })));
   ok("C6 a probe that throws is said, never fails the sweep", thrown.length === 1 && /rs-used: broker link probe failed: boom/.test(thrown[0]!), thrown.join());
+
+  // the clock moved back: a lastSweepAt in the future must not stop probing until the clock catches up
+  probed.length = 0;
+  clock += 60_000;
+  const cur = link.readLinkStore("rs-used")!;
+  link.writeLinkStore("rs-used", { ...cur, lastSweepAt: new Date(clock + 3600_000).toISOString() });
+  await link.linkProbeSweep(used, deps());
+  ok("C7 a sweep stamp in the future (clock moved back) still sweeps", probed.length === 3, `${probed.length}`);
+
+  // a `used` that throws for one space is that space's line, never the others' probes
+  probed.length = 0;
+  clock += 60_000;
+  writeRemoteMesh({ space: "rs-other", server: "tls://127.0.0.1:16222", root: "/r", tlsServername: "broker.example", ts });
+  const said = await link.linkProbeSweep((x) => {
+    if (x === "rs-idle") throw new Error("can't tell which PAW_HOME pid 7 belongs to");
+    return x === "rs-used" || x === "rs-other";
+  }, deps());
+  ok("C8 a space whose owner can't be read is said; the others are still probed", probed.length === 6 && said.length === 1 && /rs-idle: broker link probe failed: can't tell/.test(said[0]!), `${probed.length} probes; ${said.join()}`);
+}
+
+// ── D: `paw mesh probe` stops at Ctrl-C ────────────────────────────────────────────────────────────────────────────
+async function partD(): Promise<void> {
+  const stop = new AbortController();
+  let n = 0;
+  const t0 = Date.now();
+  setTimeout(() => stop.abort(), 200);
+  const res = await link.runSoak(5, 60_000, async () => (n++, { ok: true as const, ms: 1 }), stop.signal);
+  ok("D1 an abort during the --every gap ends the soak at once", res.length === 1 && n === 1 && Date.now() - t0 < 2_000, `${res.length} probes in ${Date.now() - t0}ms`);
+
+  const { writeRemoteMesh } = await import("../src/remote-mesh.ts");
+  const dead = await freePort();
+  writeRemoteMesh({ space: "rs-soak", server: `tls://127.0.0.1:${dead}`, root: "/r", ts: new Date().toISOString() });
+  const { spawn } = await import("node:child_process");
+  const bin = fileURLToPath(new URL("../bin/paw.ts", import.meta.url));
+  const child = spawn(process.execPath, [bin, "mesh", "probe", "rs-soak", "--n", "5", "--every", "60"], { env: { ...process.env, PAW_RELEASE: "dev" }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (out += d));
+  await new Promise<void>((res) => {
+    const iv = setInterval(() => /connection refused/.test(out) && (clearInterval(iv), res()), 50);
+    setTimeout(() => (clearInterval(iv), res()), 20_000);
+  });
+  const sigAt = Date.now();
+  child.kill("SIGINT");
+  const code = await new Promise<number | null>((res) => {
+    child.on("exit", (c) => res(c));
+    setTimeout(() => (child.kill("SIGKILL"), res(null)), 10_000);
+  });
+  const after = Date.now() - sigAt;
+  ok("D2 `paw mesh probe --every 60`: one Ctrl-C ends it inside the gap, with the summary", code !== null && after < 3_000 && /rs-soak: 1\/1 failed \(1 connection refused\)/.test(out), `exit ${code} ${after}ms after SIGINT; ${out.trim().split("\n").pop()}`);
+}
+
+// ── E: wiring ──────────────────────────────────────────────────────────────────────────────────────────────────────
+async function partE(): Promise<void> {
+  const g = readFileSync(fileURLToPath(new URL("../src/global.ts", import.meta.url)), "utf8");
+  const body = g.slice(g.indexOf("async function globalUp"));
+  const startAt = body.indexOf("const linkProbes = linkProbeKeeper()");
+  const allAt = body.indexOf("await Promise.all([");
+  const awaitAt = body.indexOf("await linkProbes;");
+  ok("E1 the keeper tick starts the link sweep before the hang watch/cron and awaits it last (nothing waits behind it)",
+    startAt > 0 && startAt < allAt && awaitAt > body.indexOf("await githubAfter();") && !body.slice(allAt, body.indexOf("]);", allAt)).includes("linkProbeKeeper"), `${startAt}/${allAt}/${awaitAt}`);
+  const { jobEnv } = await import("../src/commands/launchd.ts");
+  const saved = process.env.NODE_EXTRA_CA_CERTS;
+  process.env.NODE_EXTRA_CA_CERTS = "/private/ca.pem";
+  try {
+    ok("E2 launchd jobs (the keeper) carry the shell's NODE_EXTRA_CA_CERTS — a private-CA probe isn't a false cert rejected", jobEnv().NODE_EXTRA_CA_CERTS === "/private/ca.pem", JSON.stringify(jobEnv()));
+  } finally {
+    if (saved === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
+    else process.env.NODE_EXTRA_CA_CERTS = saved;
+  }
 }

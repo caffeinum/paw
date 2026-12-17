@@ -2183,6 +2183,12 @@ export function seatOwners(
   return { managers, panes: d.panes(space) };
 }
 
+/** A running manager of `space` that belongs to THIS PAW_HOME (its pid), else undefined. A manager whose home can't
+ *  be read throws (never a guess). */
+export function managerOfThisHome(space: string): number | undefined {
+  return seatOwners(space, managerProcs(space), { cmdOf: psCommandSync, panes: () => [], home: pawHomeDir() }).managers[0];
+}
+
 /** A running mailbox of `space` that belongs to THIS PAW_HOME (its pid), else undefined — `paw office serve`
  *  refuses to start beside one, since that mailbox already hosts this home's office bridge. */
 export function mailboxOfThisHome(space: string): number | undefined {

@@ -247,26 +247,30 @@ async function meshProbe(space: string, n: number, everyS: number): Promise<void
   const rec = readRemoteMesh(space);
   if (!rec) throw new Error(`paw: space "${space}" has no remote record — the link probe is for a remote broker (\`paw mesh ls\`)`);
   const { probeBroker, probeTargetOf } = await import("../link-probe-broker.ts");
-  const { summarizeResults, summaryText } = await import("../broker-link.ts");
+  const { runSoak, summarizeResults, summaryText } = await import("../broker-link.ts");
   const target = probeTargetOf(rec);
   console.error(`probing ${rec.server}${target.servername ? ` as ${target.servername}` : ""} — ${n} handshake${n === 1 ? "" : "s"}, every ${everyS}s (TCP, INFO, TLS; no credentials)`);
   const results: Awaited<ReturnType<typeof probeBroker>>[] = [];
-  let stop = false;
-  const onInt = () => (stop = true);
-  process.once("SIGINT", onInt);
+  const say = () => console.log(`${space}: ${summaryText(summarizeResults(results))}`);
+  // First Ctrl-C: stop now (the gap is cut short; a probe in flight ends within its ceiling), then the summary.
+  // Second: the summary so far, and out.
+  const stop = new AbortController();
+  const onInt = () => {
+    if (!stop.signal.aborted) return stop.abort();
+    say();
+    process.exit(130);
+  };
+  process.on("SIGINT", onInt);
   try {
-    for (let i = 0; i < n && !stop; i++) {
-      if (i) await new Promise((r) => setTimeout(r, everyS * 1000));
-      if (stop) break;
-      const r = await probeBroker(target);
+    await runSoak(n, everyS * 1000, () => probeBroker(target), stop.signal, (r) => {
       results.push(r);
       const at = new Date().toTimeString().slice(0, 8);
       console.log(`${at} ${String(r.ms).padStart(5)}ms ${r.ok ? "ok" : `${r.kind} (${r.detail})`}`);
-    }
+    });
   } finally {
     process.off("SIGINT", onInt);
   }
-  console.log(`${space}: ${summaryText(summarizeResults(results))}`);
+  say();
 }
 
 const meshCommand: Command = {

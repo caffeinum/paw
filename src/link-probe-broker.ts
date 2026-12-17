@@ -35,6 +35,8 @@ export interface ProbeTarget {
 
 /** The hard ceiling of one probe, every step included. */
 export const PROBE_TIMEOUT_MS = 10_000;
+/** After the handshake, how long the probe waits for the broker to close its end before dropping the socket. */
+export const CLOSE_WAIT_MS = 2_000;
 
 /** A record's probe target: its `server` (a tunnel's local end included) verified as its `tlsServername`, else the host. */
 export function probeTargetOf(rec: { server: string; tlsServername?: string }): ProbeTarget {
@@ -68,7 +70,8 @@ export function classifyProbeError(stage: "dns" | "tcp" | "info" | "tls", e: { c
   return "hung up";
 }
 
-/** One probe, never throws, never outlives `timeoutMs` (its sockets are destroyed at the deadline). */
+/** One probe, never throws, never outlives `timeoutMs` (its sockets are destroyed at the deadline). The handshake's
+ *  time is the result; the close after it is clean (close_notify, then the broker's close) and costs ≤ {@link CLOSE_WAIT_MS}. */
 export function probeBroker(target: ProbeTarget, opts: { timeoutMs?: number; lookup?: (host: string) => Promise<{ address: string }> } = {}): Promise<ProbeResult> {
   const timeoutMs = opts.timeoutMs ?? PROBE_TIMEOUT_MS;
   const lookup = opts.lookup ?? ((h: string) => dnsLookup(h));
@@ -79,15 +82,19 @@ export function probeBroker(target: ProbeTarget, opts: { timeoutMs?: number; loo
     let stage: "dns" | "tcp" | "info" | "tls" = "dns";
     let sock: Socket | undefined;
     let tls: TLSSocket | undefined;
+    /** The handshake's ms once it completed: from then on the probe is ok, whatever its close does. */
+    let okMs: number | undefined;
     const finish = (r: ProbeResult) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(closeTimer);
       tls?.destroy();
       sock?.destroy();
       resolve(r);
     };
-    const fail = (kind: ProbeFail, detail: string) => finish({ ok: false, kind, ms: ms(), detail });
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    const fail = (kind: ProbeFail, detail: string) => finish(okMs !== undefined ? { ok: true, ms: okMs } : { ok: false, kind, ms: ms(), detail });
     const onError = (e: NodeJS.ErrnoException) => fail(classifyProbeError(stage, e), `${stage}: ${e.code ?? e.message}`);
     const timer = setTimeout(() => fail("no answer", `${stage}: nothing within ${timeoutMs}ms`), timeoutMs);
 
@@ -118,7 +125,15 @@ export function probeBroker(target: ProbeTarget, opts: { timeoutMs?: number; loo
         sock!.removeAllListeners("error");
         sock!.on("error", () => {});
         tls = tlsConnect({ socket: sock!, host: target.host, ...(target.servername ? { servername: target.servername } : {}) });
-        tls.once("secureConnect", () => finish({ ok: true, ms: ms() }));
+        // A clean goodbye, not a cut: destroying the socket right at secureConnect drops the client's TLS 1.3
+        // Finished, and the broker logs `TLS handshake error: EOF` for every probe — the very line a real Fly EOF
+        // shows. end() flushes it and sends close_notify; the probe resolves when the broker closes (≤ CLOSE_WAIT_MS).
+        tls.once("secureConnect", () => {
+          okMs = ms();
+          tls!.end();
+          closeTimer = setTimeout(() => finish({ ok: true, ms: okMs! }), Math.min(CLOSE_WAIT_MS, timeoutMs));
+        });
+        tls.on("data", () => {});
         tls.once("error", onError);
         tls.once("close", () => fail("hung up", "tls: the broker closed the connection during the handshake"));
       };

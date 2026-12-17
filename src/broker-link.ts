@@ -6,7 +6,7 @@
  * by kind, slow (> {@link SLOW_MS}), p50/p90 and the hour's ok-latencies (so a day's percentiles are exact, not an
  * average of hourly ones). `lastSweepAt` caps the keeper at one sweep per {@link MIN_SWEEP_GAP_MS}.
  *
- * Sweep (keeper tick, src/global.ts): every remote space whose manager or mailbox runs on THIS machine gets
+ * Sweep (keeper tick, src/global.ts): every remote space whose manager or mailbox of THIS home runs here gets
  * {@link PROBES_PER_SWEEP} probes {@link PROBE_GAP_MS} apart, spaces in parallel; a probe that couldn't finish before
  * {@link SWEEP_CAP_MS} is never started, so a dead broker can't stretch the tick. Spaces nobody here uses are skipped.
  *
@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { withFileLock } from "./lock.ts";
+import { withFileLockAsync } from "./lock.ts";
 import { PROBE_FAILS, PROBE_TIMEOUT_MS, probeBroker, probeTargetOf, type ProbeFail, type ProbeResult, type ProbeTarget } from "./link-probe-broker.ts";
 import { listRemoteMeshes, type RemoteMesh } from "./remote-mesh.ts";
 
@@ -159,8 +159,9 @@ export function summaryText(s: Summary): string {
   return parts.join(", ");
 }
 
-/** FAIL: the last hour has ≥ this many probes and ≥ {@link FAIL_HOUR_RATE} of them failed — the link is broken now. */
-export const FAIL_HOUR_MIN = 3;
+/** FAIL: the last hour has ≥ this many probes (three sweeps — one bad probe of a fresh record's first sweep is not
+ *  "broken") and ≥ {@link FAIL_HOUR_RATE} of them failed — the link is broken now. */
+export const FAIL_HOUR_MIN = 9;
 export const FAIL_HOUR_RATE = 0.2;
 /** WARN: over 24h more than 1 in 1000 handshakes failed, or more than 2% were slow (the 2026-12-16 soak: 0.23%, 2.4%). */
 export const WARN_DAY_FAIL_RATE = 0.001;
@@ -179,10 +180,15 @@ export function judgeLink(store: LinkStore | undefined, now: number, used: boole
   const hour = summarize(store.buckets, now, HOUR_MS);
   const day = summarize(store.buckets, now, 24 * HOUR_MS);
   const ageMs = now - Date.parse(store.lastProbeAt);
-  const stale = ageMs > STALE_MS;
-  const fact = `${store.server} · 1h: ${summaryText(hour)} · 24h: ${summaryText(day)}${stale ? ` · last probe ${Math.round(ageMs / 60_000)}m ago${used ? "" : " (nothing here runs the space now)"}` : ""}`;
+  // A newest probe stamped in the future (the clock moved back) is stale too: the windows below can't see those buckets.
+  const future = ageMs < 0;
+  const stale = future || ageMs > STALE_MS;
+  const when = future ? `last probe stamped ${Math.round(-ageMs / 60_000)}m in the future (the clock moved back?)` : `last probe ${Math.round(ageMs / 60_000)}m ago`;
+  const fact = `${store.server} · 1h: ${summaryText(hour)} · 24h: ${summaryText(day)}${stale ? ` · ${when}${used ? "" : " (nothing here runs the space now)"}` : ""}`;
   if (!stale && hour.count >= FAIL_HOUR_MIN && hour.failed / hour.count >= FAIL_HOUR_RATE) return { status: "fail", fact };
   if (stale && used) return { status: "warn", fact: `${fact} — the keeper stopped probing` };
+  // Old numbers of a space nothing here runs any more describe no link anyone here uses: shown, never warned on.
+  if (stale) return { status: "ok", fact };
   if (day.count && (day.failed / day.count > WARN_DAY_FAIL_RATE || day.slow / day.count > WARN_DAY_SLOW_RATE)) return { status: "warn", fact };
   return { status: "ok", fact };
 }
@@ -213,7 +219,7 @@ async function probeSpace(target: ProbeTarget, deadline: number, d: Required<Omi
 
 /**
  * The keeper's sweep: probe every remote space `used(space)` says runs here, record, return one line per space with
- * a failure (the keeper logs them). Never throws for one space; never runs a space's sweep twice in
+ * a failure (the keeper logs them; a `used` that throws is one of those lines, never the whole sweep). Never throws for one space; never runs a space's sweep twice in
  * {@link MIN_SWEEP_GAP_MS}; bounded by `capMs`.
  */
 export async function linkProbeSweep(used: (space: string) => boolean, deps: SweepDeps = {}): Promise<string[]> {
@@ -228,21 +234,24 @@ export async function linkProbeSweep(used: (space: string) => boolean, deps: Swe
   const started = d.now();
   const deadline = started + d.capMs;
   const said: string[] = [];
-  const records = (deps.records ?? listRemoteMeshes)().filter((r) => used(r.space));
-  await Promise.all(records.map(async (rec) => {
+  await Promise.all((deps.records ?? listRemoteMeshes)().map(async (rec) => {
     try {
+      if (!used(rec.space)) return;
       const lock = `${linkProbePath(rec.space)}.lock`;
       mkdirSync(join(stateRoot(), "spaces", rec.space), { recursive: true });
-      // Claim the sweep under the lock (read + stamp), probe outside it, merge under it again.
-      const claimed = withFileLock(lock, () => {
+      // Claim the sweep under the lock (read + stamp), probe outside it, merge under it again. The async lock: a
+      // contended one waits on timers, never blocks the tick's event loop (hang watch, cron) the way Atomics.wait does.
+      const claimed = await withFileLockAsync(lock, async () => {
         const store = readLinkStore(rec.space) ?? { server: rec.server, buckets: [] };
-        if (store.lastSweepAt && started - Date.parse(store.lastSweepAt) < MIN_SWEEP_GAP_MS) return false;
+        // A stamp in the future (the clock moved back) never blocks: else probing stops until the clock catches up.
+        const gap = store.lastSweepAt ? started - Date.parse(store.lastSweepAt) : Infinity;
+        if (gap >= 0 && gap < MIN_SWEEP_GAP_MS) return false;
         writeLinkStore(rec.space, { ...store, lastSweepAt: new Date(started).toISOString() });
         return true;
       }, { maxWaitMs: 2_000 });
       if (!claimed) return;
       const results = await probeSpace(probeTargetOf(rec), deadline, d);
-      withFileLock(lock, () => {
+      await withFileLockAsync(lock, async () => {
         const store = readLinkStore(rec.space) ?? { server: rec.server, buckets: [] };
         // A record re-pointed at another broker starts a fresh history: old numbers measured another path.
         const base = store.server === rec.server ? store : { server: rec.server, lastSweepAt: store.lastSweepAt, buckets: [] };
@@ -255,4 +264,28 @@ export async function linkProbeSweep(used: (space: string) => boolean, deps: Swe
     }
   }));
   return said;
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts — a Ctrl-C never waits out a soak's `--every` gap. */
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => (clearTimeout(t), signal.removeEventListener("abort", done), resolve());
+    const t = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** `paw mesh probe`'s loop: up to `n` probes `everyMs` apart, each handed to `onResult`; stops at the first abort
+ *  (between probes, or during the gap). Returns what ran. */
+export async function runSoak(n: number, everyMs: number, probe: () => Promise<ProbeResult>, signal: AbortSignal, onResult: (r: ProbeResult) => void = () => {}): Promise<ProbeResult[]> {
+  const out: ProbeResult[] = [];
+  for (let i = 0; i < n && !signal.aborted; i++) {
+    if (i) await abortableSleep(everyMs, signal);
+    if (signal.aborted) break;
+    const r = await probe();
+    out.push(r);
+    onResult(r);
+  }
+  return out;
 }

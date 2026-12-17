@@ -192,9 +192,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   `broker.tunnel.gateway`. `check:tunnel-seats`, `scripts/e2e-tunnel-seats.ts`. → [remote-mesh.md#sandboxed-and-kit-seats](docs/notes/remote-mesh.md#sandboxed-and-kit-seats)
 - `src/link-probe-broker.ts` + `src/broker-link.ts` — the broker LINK measured: one probe = TCP + NATS INFO + TLS verified
   as the record's name (tunnel: its 127.0.0.1 end), no creds, raw sockets (the guard never sees it), 10s ceiling, outcome in
-  reason words (+ `cert rejected`, `not a broker`); keeper tick: 3 probes per remote space run HERE, sweep capped 40s, ≤1/min;
-  `spaces/<s>/link-probe.json` hourly buckets (fails by kind, slow >1s, p50/p90), 7 days, 0600; doctor `broker.link` (1h + 24h,
-  ✕ ≥20% of the hour, ⚠ >0.1%/day failed or >2% slow or stale, no data said); `paw mesh probe <s> [--n N] [--every S]`.
+  reason words (+ `cert rejected`, `not a broker`), a clean TLS close (never a destroy at secureConnect: nats-server logs
+  `TLS handshake error: EOF`); keeper tick: 3 probes per remote space of THIS home, started first + awaited last, sweep
+  capped 40s, ≤1/min; `spaces/<s>/link-probe.json` hourly buckets (fails by kind, slow >1s, p50/p90), 7 days, 0600; doctor
+  `broker.link` (1h + 24h, ✕ ≥20% of ≥9 probes in the hour, ⚠ >0.1%/day failed or >2% slow or stale/future, no data said);
+  launchd jobs carry NODE_EXTRA_CA_CERTS; `paw mesh probe <s> [--n N] [--every S]`.
   `check:broker-link`. → [remote-mesh.md#broker-link-probe](docs/notes/remote-mesh.md#broker-link-probe)
 
 - `src/broker-creds.ts` — doctor `broker.renewal` (the `renewal` + `lease.0` KV rows, paw-signed GET-only cred: a
