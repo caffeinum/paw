@@ -24,6 +24,10 @@ now pinned EXACT at 3.4.0 — every 0.192 package pins 3.4.0, and a dedupe to 3.
   exact-match-once). (a) the bundled transport's goodbye flush bounded to 1s; (b) PAW_BACKGROUND_PROBE: Stop,
   StopFailure AND the new interrupt-watch idle path (`endInterruptedTurn`) report `working` + `background: …`
   through `idleOrBackground`; UserPromptSubmit, a prompt-less PreToolUse turn start and SessionEnd clear it.
+  (c) message times (2026-12-17; upstream 0.209 still has none): `fmtDeliveryItem` adds `sent="YYYY-MM-DD HH:MM:SS TZ"`
+  (the seat's local time, from the message's `ts`) to the `[sender_id=… message_id=…]` block every `cotal_inbox`
+  delivery carries, and `channelMeta` adds `sent` to the wake nudge's meta — an agent can tell seconds-old mail from
+  hours-old. Omitted when `ts` is not a number.
   `structured-host.cjs` bundles the same transport; paw runs no structured seats, so it is left unpatched.
   Since the plugin channel (below) claude runs the cotal-mesh plugin from its cache, so paw lays its patched runtime
   INTO that cache before every launch (`preparePluginCache`, src/cotal-plugin.ts): the hunks reach every seat, the
