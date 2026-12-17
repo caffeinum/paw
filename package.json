@@ -42,6 +42,7 @@
     "check:commands": "node scripts/check-commands.ts",
     "check:concurrency": "node scripts/check-concurrency.ts",
     "check:dispatch": "node scripts/check-dispatch.ts",
+    "check:broker-link": "node scripts/check-broker-link.ts",
     "check:space-routing": "node scripts/check-space-routing.ts",
     "check:foreground": "node scripts/check-foreground.ts",
     "check:github": "node scripts/check-github.ts",

@@ -352,6 +352,69 @@ creds) — TLS verified as its hostname — and an x509 refusal as another name;
 TLS handshake through its 127.0.0.1:<P>. Not exercised end to end: a source outside the VM subnet (unit-tested), a
 bridge torn down and recreated (unit-tested; live VMs kept it up), a sandboxed CLAUDE seat over the relays (same seat
 shell; its mesh dial is unchanged since #187).
+## Broker link probe
+
+Is the network path to a remote broker healthy? Before this, a guess: on 2026-12-16 a hand-run soak (1726 handshakes,
+every 5s for 2.5h, to the public team2027 broker) saw 4 fail — 2 SSL EOF, 2 timeouts — and 42 over 1s: the Fly edge
+proxy cutting connections while the broker itself was fine. Now the keeper measures it all the time and doctor says
+the number.
+
+**One probe** (src/link-probe-broker.ts — not src/link-probe.ts, which is chat's PING on an open connection): DNS,
+TCP, the broker's plaintext NATS `INFO` line, the TLS upgrade verified as the record's `tlsServername` else the URL host,
+close. No CONNECT, no credentials. Raw node sockets, never nats.js, so the broker guard neither counts nor trips on
+it. A tunneled space probes `tls://127.0.0.1:<port>` — what its seats dial. A private CA comes from
+`NODE_EXTRA_CA_CERTS` (or `SSL_CERT_FILE`); the keeper is a launchd job, so `paw launchd install` bakes the shell's
+values into every job's env (src/commands/launchd.ts `jobEnv`) — reinstall after setting one, else the keeper's probes
+read `cert rejected` while the seats work. Hard ceiling 10s for the whole probe. The ms is the handshake's; the probe
+then closes CLEANLY — `end()` (close_notify) and waits ≤ 2s for the broker's close — never a destroy at
+`secureConnect`: that drops the client's TLS 1.3 Finished and nats-server logs `[ERR] TLS handshake error: EOF` for
+every probe, the very line a real Fly EOF leaves. Outcome: `ok` + ms, or one of
+`connection refused` · `hung up` (closed after INFO / during TLS — the Fly EOF) · `no answer` (nothing within the
+ceiling) · `no route` · `dns failed` · `cert rejected` (verification refused the cert: wrong name, untrusted CA) ·
+`not a broker` (no INFO, or a broker that offers no TLS); the raw step + code stays in the detail.
+
+**The keeper** (src/broker-link.ts `linkProbeSweep`, on the `paw global` tick: started right after the tunnels and
+awaited at the very end, so no other duty waits on it): every REMOTE space whose manager or mailbox of THIS home runs
+here (doctor's row uses the same test) gets 3 probes 2s apart; spaces in parallel; a probe whose 10s ceiling doesn't
+fit before the sweep's 40s cap is never started, so a dead broker can't stretch the tick. At most one sweep per space
+per 50s (`lastSweepAt`, claimed under `link-probe.json.lock` — the async lock, never an event-loop block), so a
+hand-run `paw global` can't double it; a stamp in the FUTURE (the clock moved back) doesn't block. Local spaces and remote spaces nobody here runs are not probed. Failures go to the keeper's stderr, one line
+per space.
+
+**The record** `spaces/<s>/link-probe.json` (0600, tmp + rename): per UTC hour `count`, `fails` by kind, `slow` (> 1s),
+`p50`/`p90` and the hour's ok-latencies (`okMs`, ≤ 180 an hour) so a day's percentiles are exact; 7 days kept. A record
+re-pointed at another server starts a fresh history.
+
+**Doctor `broker.link`** (every remote space, a file read — `--offline` too):
+`tls://… · 1h: 0/360 failed, p50 150ms, p90 190ms · 24h: 4/4320 failed (2 hung up, 2 no answer), 42 slow >1s, p50 …`.
+Windows are hour buckets overlapping the window, so "1h" is the current + previous hour, "24h" 24–25h.
+- ✕ the last hour has ≥ 9 probes (three sweeps: a fresh record's first sweep with one bad probe is 33%, not broken)
+  and ≥ 20% failed — the link is broken now;
+- ⚠ over 24h > 0.1% failed or > 2% slow (the soak: 0.23% / 2.4% → ⚠ — expect team2027's row to sit at ⚠ while the Fly
+  edge behaves like that day: that is the number made visible, not noise); or the newest probe is > 15 min old, or
+  stamped in the future (the clock moved back), while the space runs here (the keeper stopped probing); or no record
+  at all while it runs here (no data, said so — `paw launchd install`);
+- ✓ otherwise; a space nothing here runs says "no probes — nothing of this machine runs the space", never a 0, and its
+  stale numbers are shown but never warned on.
+Failures on THIS side count too: a laptop waking from sleep or off Wi-Fi probes into `dns failed` / `no route` /
+`no answer` like a broken edge would, and they land in the same 24h rate (a MacBook may sit at ⚠ for a day after a bad
+network). They are not split out: a probe can't tell a local resolver from a gone DNS record, or a local route from
+the edge's, and dropping them would hide real trouble. Read the kinds in the row.
+A non-✓ row names `paw mesh probe <s> --n 20`.
+
+**On demand:** `paw mesh probe <space> [--n N] [--every S]` (default 10 × 1s) — one line per handshake, then the
+same summary; Ctrl-C ends early — it cuts the `--every` gap short (a probe in flight ends within its ceiling), a second
+Ctrl-C prints the summary so far and exits — and records nothing. Replaces the ad-hoc soak.py.
+
+`check:broker-link`: fake brokers on 127.0.0.1 (good INFO+TLS with its cert trusted via NODE_EXTRA_CA_CERTS in a child,
+EOF after INFO, silent, a cert for another name, not NATS, INFO without TLS, a refused port, a failing lookup; the good
+one untrusted without the CA; the good one SEES a completed handshake and a clean close, and a real `nats-server` with
+TLS, when installed, logs no `TLS handshake error`), bucket math, retention, windows (future buckets out), thresholds
+(the 9-probe floor, a future stamp stale, an unused space's old numbers ok), the doctor row (another home's mailbox
+isn't "runs here"), 0600 + atomic write, the sweep: the cap (fake clock and a real dead broker), one sweep a minute, a
+future stamp still sweeps, a `used` that throws is one space's line, only spaces run here; `paw mesh probe` ended by one
+SIGINT inside a 60s gap; the tick awaiting the sweep last; jobs carrying NODE_EXTRA_CA_CERTS. A 90s watchdog turns a
+hang into a failure. 13 mutants (each review finding's fix reverted, plus the old floor/ownership) all fail it.
 
 ## Attach
 

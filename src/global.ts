@@ -59,6 +59,18 @@ async function tunnelKeeper(): Promise<void> {
   }
 }
 
+/** The broker link probes (src/broker-link.ts): every remote space running here, a few raw handshakes each, bounded by
+ *  the sweep's own cap. Never fails the tick. */
+async function linkProbeKeeper(): Promise<void> {
+  try {
+    const [{ linkProbeSweep }, { managerOfThisHome, mailboxOfThisHome }] = await Promise.all([import("./broker-link.ts"), import("./lifecycle.ts")]);
+    // "Runs here" = a manager or mailbox of THIS home — the same test as doctor's broker.link row.
+    for (const line of await linkProbeSweep((s) => mailboxOfThisHome(s) !== undefined || managerOfThisHome(s) !== undefined)) console.error(`paw keeper: ${line}`);
+  } catch (e) {
+    console.error(`paw keeper: broker link sweep failed: ${(e as Error).message}`);
+  }
+}
+
 /** Parse the only flag we accept: `--space <s>` (bin/paw.ts appends the default). */
 function parseSpace(argv: string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -72,6 +84,10 @@ async function globalUp(argv: string[]): Promise<void> {
   const space = parseSpace(argv) ?? resolveSpace();
   // Broker tunnels first (src/broker-tunnel.ts): every duty below may dial a tunneled space's broker through one.
   await tunnelKeeper();
+  // The broker link probes (src/broker-link.ts) start now and are awaited at the very end: raw handshakes to each
+  // remote broker running here (after the tunnels, so a tunneled space's probe finds its local end up). Nothing below
+  // waits on them — a healthy sweep's few seconds and a dead broker's SWEEP_CAP_MS both overlap the rest of the tick.
+  const linkProbes = linkProbeKeeper();
   // The hang watch (src/hangwatch.ts) and `paw cron` go FIRST, side by side; everything after them may itself
   // wait on a hung manager — this space's own ensure() included.
   //  - the hang watch: every manager of this home, probed with a hard cap; a sustained silence is reported once,
@@ -165,6 +181,7 @@ async function globalUp(argv: string[]): Promise<void> {
   } finally {
     await othersAfter();
     await githubAfter();
+    await linkProbes;
   }
 }
 

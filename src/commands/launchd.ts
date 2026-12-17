@@ -216,14 +216,16 @@ function pawCli(name: string): string[] {
   return [stableNodeBin(name), writeJobLauncher()];
 }
 
-function jobEnv(): Record<string, string> {
+export function jobEnv(): Record<string, string> {
   const env: Record<string, string> = { PATH: toolDirs().join(":"), HOME: homedir() };
   // The state root + a pinned release are the two things a login shell might carry that the job must
   // agree with; forward them only when the operator actually set them.
   // PAW_SERVER (a broker of the operator's own) likewise. NOT PAW_COTAL_HUB: it is a one-command
   // override, and baked into a job (the 60s keeper especially) it would re-assert the hub forever and
   // make `paw hub off` impossible. The durable hub choice is the space's `paw hub on|off` file.
-  for (const k of ["PAW_HOME", "PAW_RELEASE", "PAW_RUNTIME", "PAW_SERVER"]) if (process.env[k]) env[k] = process.env[k] as string;
+  // A private CA (NODE_EXTRA_CA_CERTS / SSL_CERT_FILE) too: without it every job's broker dial — the keeper's link
+  // probes, its ensure() of a manager — rejects a broker the operator's shell trusts.
+  for (const k of ["PAW_HOME", "PAW_RELEASE", "PAW_RUNTIME", "PAW_SERVER", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]) if (process.env[k]) env[k] = process.env[k] as string;
   return env;
 }
 
