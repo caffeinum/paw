@@ -491,6 +491,7 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 | `POST /api/bash` | **403, own reason** | `!cmd` = arbitrary shell |
 | `POST /api/invite` | 403 | DMs agents on your behalf in bulk; channel admin |
 | `/api/companies`, `/api/company/*` | 403 | creates companies / spawns agents (lifecycle) |
+| `GET /api/beads`, `GET /api/beads/<id>` | allowed, **GET only** (any other method 405) | the Beads tab: the feed + one bead's card; reads only (`bd list`/`export`/`show`/`comments`), the id must match `BEAD_ID` (never a flag); a bd failure is 502 with bd's words, never an empty feed |
 | `/api/tasks` | 403 | writes the machine's beads db |
 | `/api/trace/*` | 403 | reads agents' transcripts (tool output = file contents) |
 | `/api/dialog/*` | 403 | agent↔agent DMs, not your conversation |
@@ -537,6 +538,43 @@ returns to the screen. Photos are
 re-encoded on the phone to a ≤2048px JPEG, uploaded, then sent with the `📷 [Image #N] <path>` convention.
 Safe-area insets, `viewport-fit=cover`, dark mode via `prefers-color-scheme`, ≥44px tap targets.
 Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in `check:web-tailnet`.
+
+### Beads tab (2026-12-17)
+
+Design: tracepaper `paw-m-beads`, direction C (frames c1 feed light, c3 dark, c2 card). `/m`'s list screen
+has a Chats | Beads segment (`#/beads`); the Beads badge = unseen needs-you rows.
+
+- **Feed** (`GET /api/beads`, `src/beads-feed.ts` `buildFeed`, pure): `listFeedTasks()` (open + 7 days closed,
+  two `bd list`s, NO per-bead `bd show`/PR enrichment — `listTasks()` ran ~45 shows per cold read; single-flight,
+  15s cache; NOT `listTasksSWR`, which swallows a failed refresh) + `allComments()` (one `bd export`). The closed
+  read fails loudly: only bd's "unknown flag: --closed-after" (an older bd) reads as no closed beads, a dolt
+  lock is a 502 (it used to be a 200 with "Done today 0"; `listTasks` shares the rule). Each bd read times out
+  at 20s and the route answers 502 at 40s (`BEADS_DEADLINE_MS`), under the phone's 45s. An unreadable
+  updated_at/created_at is a 502 naming the bead, not a crashed render. activityAt =
+  max(updated_at, newest comment). Needs you = open, not deferred, and (assigned to the operator
+  (`operatorName()`), or a `decision` type / "Decide:"/"Approve:" title, or blocked with no open bd blocker,
+  or waiting on one of the operator's open asks). Active now = in_progress/blocked, not needs-you, activity ≤72h.
+  Done = closed ≤7 days. Each list sorted by activity (done by closed_at), capped at 200, with real totals.
+- **Card** (`GET /api/beads/<id>`, `beadCard`): `bd show` + `listComments`; EVERY comment, ascending by time;
+  labels without `cf:*`; parent split from the deps. Messages = description (filed the bead), each comment,
+  the close reason. "Message <agent>" opens the existing chat (`#/c/<agent>`). Read-only.
+- **Client**: first paint from `localStorage` (`paw.m.beads.feed`), then a re-read (on load, on the tab, on
+  resume, every 60s while visible). Seen-state `paw.m.beads.seen` = `{since, beads: {id: {at, n}}}`; the FIRST feed a
+  phone loads is the baseline: `since` = its time, so a bead with no entry is seen up to then — the feed sends
+  200 of ~500 needs-you rows, and without `since` each row sliding into the 200 when a newer one closed read as
+  new (the phantom badge). Opening a card marks it seen, then again at the card's own activityAt once it loads
+  (never backwards). Entries for beads off the feed that `since` covers are pruned; at most 1000 others kept.
+  The card's up/down arrows walk only the rows on screen (folded sections folded, Done only when open). A
+  failed read shows a red row naming bd's error above the last good feed and its age. Needs you folds to 3
+  ("See all N"), Active to 4 tiles ("Show all N"; the All agents select filters), Done today folds to a row.
+- Checks: `check:web` (buildFeed sort/needs-you/7d/decision type/done order/cap + total/newest by time/bd's
+  count, card complete + ascending, m-model badge incl. the past-the-cap phantom, markSeen, pruneSeen, `ago`,
+  bad time → throw), `check:web-tailnet` (stub `bd` on PATH: 502 on exit 1 and on the closed read alone, an
+  old bd → 200 with Done empty, no `bd show` from the feed, GET only, argv log has no write verb, `/api/tasks`
+  still 403). Each assertion was proven against a mutant (allowlist /api/tasks, POST accepted, catch → [],
+  updated_at-only sort, blocked clause dropped, 7d filter dropped, `.slice(-5)`, reversed, badge over all rows).
+- Known gap: on the live db needs-you is ~500 (≈420 open beads are assigned to the operator); the badge
+  stays honest through the seen baseline, but the list is long.
 
 ### Push
 

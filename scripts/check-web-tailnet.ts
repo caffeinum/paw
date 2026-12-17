@@ -18,7 +18,7 @@
  */
 import { connect, createServer } from "node:net";
 import { request } from "node:http";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { allowedHost, allowedOrigin, findClientRoot, forTailnet, gate, parseArgs, startWebServer, tailnetRefusal, type WebDeps } from "../src/web.ts";
@@ -89,8 +89,8 @@ assert(forTailnet({ type: "message", entry: { from: "you", channel: "g", text: "
 }
 
 assert(tailnetRefusal("/api/bash")?.includes("!cmd") === true, "/api/bash has its own refusal naming !cmd");
-for (const p of ["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe", "/m", "/", "/m.js", "/sw.js"]) assert(tailnetRefusal(p) === undefined, `${p} is reachable from the phone`);
-for (const p of ["/api/invite", "/api/tasks", "/api/companies", "/api/company/x", "/api/trace/a", "/api/office", "/api/search", "/api/dialog/a", "/api/prs", "/api/pr/a", "/api/pr-info", "/api/channel/x", "/api/village", "/api/channel-unread", "/api/new-route", "/api/push/other", "/api/pushx"]) {
+for (const p of ["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe", "/api/beads", "/api/beads/beads-55ibv.2", "/m", "/", "/m.js", "/sw.js"]) assert(tailnetRefusal(p) === undefined, `${p} is reachable from the phone`);
+for (const p of ["/api/invite", "/api/tasks", "/api/companies", "/api/company/x", "/api/trace/a", "/api/office", "/api/search", "/api/dialog/a", "/api/prs", "/api/pr/a", "/api/pr-info", "/api/channel/x", "/api/village", "/api/channel-unread", "/api/new-route", "/api/push/other", "/api/pushx", "/api/beadsx", "/api/beads/", "/api/beads/a/b", "/api/tasks/x"]) {
   assert(tailnetRefusal(p) !== undefined, `${p} is refused on the tailnet (allowlist — new routes start off)`);
 }
 
@@ -259,6 +259,84 @@ for (const [method, path, body] of [
   // Tailnet side only: on loopback /api/tasks would call the machine's real `bd`.
   const r = await http(port, "POST", "/api/tasks", { ...T, ...json }, JSON.stringify({ title: "x" }));
   assert(r.status === 403, "tailnet: POST /api/tasks → 403");
+}
+{
+  // The beads feed over the tailnet: GET only, through a stub `bd` that logs every argv it is given.
+  const bdBin = mkdtempSync(join(tmpdir(), "paw-web-tailnet-bd-"));
+  const argvLog = join(bdBin, "argv.log");
+  const failFlag = join(bdBin, "fail");
+  const now = new Date().toISOString();
+  const list = JSON.stringify([
+    { id: "beads-ask1", title: "Approve: 3 runs", status: "open", priority: 2, issue_type: "task", assignee: "aleks", created_by: "qa", created_at: now, updated_at: now, comment_count: 1 },
+    { id: "beads-work", title: "Build it", status: "in_progress", priority: 2, issue_type: "task", assignee: "ux", created_by: "ux", created_at: now, updated_at: now, dependency_count: 1, dependencies: [{ issue_id: "beads-work", depends_on_id: "beads-ask1", type: "related" }] },
+  ]);
+  const exportLine = JSON.stringify({ id: "beads-ask1", comments: [{ author: "qa", text: "please", created_at: now }] });
+  const show = JSON.stringify([{ id: "beads-ask1", title: "Approve: 3 runs", status: "open", priority: 2, issue_type: "task", assignee: "aleks", created_by: "qa", created_at: now, updated_at: now, description: "d" }]);
+  const comments = JSON.stringify([{ author: "qa", text: "please", created_at: now }]);
+  writeFileSync(join(bdBin, "list.json"), list);
+  writeFileSync(join(bdBin, "export.jsonl"), exportLine + "\n");
+  writeFileSync(join(bdBin, "show.json"), show);
+  writeFileSync(join(bdBin, "comments.json"), comments);
+  writeFileSync(
+    join(bdBin, "bd"),
+    `#!/bin/sh\nd="$(dirname "$0")"\necho "$*" >> "$d/argv.log"\nif [ -e "$d/fail" ]; then echo "database is locked (dolt)" >&2; exit 1; fi\ncase "$*" in *closed-after*) if [ -e "$d/failclosed" ]; then echo "database is locked (dolt)" >&2; exit 1; fi; if [ -e "$d/oldbd" ]; then echo "Error: unknown flag: --closed-after" >&2; exit 1; fi;; esac\ncase "$1" in\n  list) case "$*" in *closed*) echo '[]';; *) cat "$d/list.json";; esac;;\n  export) cat "$d/export.jsonl";;\n  show) cat "$d/show.json";;\n  comments) cat "$d/comments.json";;\n  *) echo "stub bd: unexpected $1" >&2; exit 2;;\nesac\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(failFlag, "");
+  const realPath = process.env.PATH;
+  const realBeads = process.env.PAW_BEADS_DIR;
+  const realOperator = process.env.PAW_OPERATOR;
+  process.env.PATH = `${bdBin}:${realPath}`;
+  process.env.PAW_BEADS_DIR = bdBin;
+  process.env.PAW_OPERATOR = "aleks";
+  try {
+    const failed = await http(port, "GET", "/api/beads", T);
+    const fb = JSON.parse(failed.body) as { error?: string; needsYou?: unknown };
+    assert(failed.status >= 500 && /locked/.test(fb.error ?? "") && fb.needsYou === undefined, `tailnet: bd exits 1 → ${failed.status} with bd's words, never an empty feed`);
+    const failedCard = await http(port, "GET", "/api/beads/beads-ask1", T);
+    assert(failedCard.status >= 500 && /locked/.test(failedCard.body), `tailnet: bd failing on the card → ${failedCard.status} with an error`);
+    rmSync(failFlag);
+    // Only the CLOSED read failing (a dolt lock mid-feed) is still a failure — never a 200 with an empty Done.
+    writeFileSync(join(bdBin, "failclosed"), "");
+    const lockedClosed = await http(port, "GET", "/api/beads", T);
+    assert(lockedClosed.status >= 500 && /locked/.test(lockedClosed.body) && !/doneTotal/.test(lockedClosed.body), `tailnet: the closed-beads read failing → ${lockedClosed.status} with bd's words, not "Done today 0"`);
+    rmSync(join(bdBin, "failclosed"));
+    // …while a bd too old for --closed-after is the one case where "no closed list" is the honest answer.
+    writeFileSync(join(bdBin, "oldbd"), "");
+    const old = await http(port, "GET", "/api/beads", T);
+    assert(old.status === 200 && (JSON.parse(old.body) as { doneTotal?: number }).doneTotal === 0, `tailnet: a bd without --closed-after → 200, Done empty (${old.status})`);
+    rmSync(join(bdBin, "oldbd"));
+
+    const r = await http(port, "GET", "/api/beads", T);
+    const feed = JSON.parse(r.body) as { needsYou?: Array<{ id: string; verb?: string; latest?: { text: string } }>; active?: Array<{ id: string }>; workspace?: string };
+    assert(r.status === 200 && feed.needsYou?.[0]?.id === "beads-ask1" && feed.needsYou[0].verb === "Approve" && feed.needsYou[0].latest?.text === "please", "tailnet: GET /api/beads → 200, the ask with its verb and newest comment");
+    assert(feed.active?.[0]?.id === "beads-work" && feed.workspace === bdBin, "tailnet: active work + the workspace ride along");
+    const c = await http(port, "GET", "/api/beads/beads-ask1", T);
+    const card = JSON.parse(c.body) as { id?: string; comments?: unknown[] };
+    assert(c.status === 200 && card.id === "beads-ask1" && card.comments?.length === 1, "tailnet: GET /api/beads/<id> → 200, the bead + its comments");
+    for (const bad of ["--help", "a%2Fb", "x/y"]) {
+      const b = await http(port, "GET", `/api/beads/${bad}`, T);
+      assert(b.status === 400 || b.status === 403, `tailnet: /api/beads/${bad} is refused (${b.status}) — never handed to bd`);
+    }
+    for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+      for (const p of ["/api/beads", "/api/beads/beads-ask1"]) {
+        const w = await http(port, method, p, { ...T, ...json }, JSON.stringify({ op: "close", id: "beads-ask1", title: "x", text: "y" }));
+        assert(w.status === 403 || w.status === 405, `tailnet: ${method} ${p} → ${w.status} (read-only)`);
+      }
+    }
+    assert((await http(port, "GET", "/api/tasks", T)).status === 403, "tailnet: GET /api/tasks stays loopback-only");
+    assert((await http(port, "POST", "/api/tasks", { ...T, ...json }, JSON.stringify({ op: "close", id: "beads-ask1" }))).status === 403, "tailnet: POST /api/tasks stays loopback-only");
+    const argv = readFileSync(argvLog, "utf8").trim().split("\n");
+    assert(argv.filter((a) => a.startsWith("show ")).every((a) => a.startsWith("show beads-ask1 ")), `the feed runs no per-bead bd show (only the card does): ${argv.filter((a) => a.startsWith("show ")).join(" | ")}`);
+    const writes = argv.filter((a) => /^(create|update|close|comment|delete|reopen|dep|label|edit)\b/.test(a));
+    assert(argv.length > 0 && writes.length === 0, `the stub bd saw only reads (${[...new Set(argv.map((a) => a.split(" ")[0]))].join(", ")})${writes.length ? ` — WRITES: ${writes.join(" | ")}` : ""}`);
+  } finally {
+    process.env.PATH = realPath;
+    if (realBeads === undefined) delete process.env.PAW_BEADS_DIR;
+    else process.env.PAW_BEADS_DIR = realBeads;
+    if (realOperator === undefined) delete process.env.PAW_OPERATOR;
+    else process.env.PAW_OPERATOR = realOperator;
+  }
 }
 {
   sent.length = 0;

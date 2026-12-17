@@ -218,3 +218,149 @@ export function mergeEntry(messages, entry) {
   const dupe = messages.some((m) => m.ts === entry.ts && m.from === entry.from && m.text === entry.text);
   return dupe ? messages : [...messages, entry];
 }
+
+/* ── beads (the Beads tab, GET /api/beads — src/beads-feed.ts builds the feed) ─────────────────── */
+
+const STATUS_WORDS = { in_progress: "In progress", blocked: "Blocked", open: "Open", deferred: "Deferred", closed: "Done" };
+
+/** bd's status in words; a status bd grows later reads as itself, capitalised. */
+export function statusWord(status) {
+  return STATUS_WORDS[status] ?? String(status).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+/** "now", "5m", "3h", "2d", "6w" — how long ago `iso` was. */
+export function relTime(iso, now = Date.now()) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) throw new Error(`relTime: not a time: ${iso}`);
+  const m = Math.floor((now - t) / 60_000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h`;
+  if (m < 14 * 1440) return `${Math.floor(m / 1440)}d`;
+  return `${Math.floor(m / (7 * 1440))}w`;
+}
+
+/** A bead id without its workspace prefix: beads-55ibv.2 → 55ibv.2. */
+export function shortId(id) {
+  const i = id.indexOf("-");
+  return i > 0 ? id.slice(i + 1) : id;
+}
+
+/** An agent hired for a bead is named after it (beads-ptzn5): show it as the short id. */
+export function agentLabel(name, idPrefix) {
+  return idPrefix && name.startsWith(idPrefix) && name.length > idPrefix.length ? name.slice(idPrefix.length) : name;
+}
+
+/** The workspace's id prefix ("beads-"), read off the feed's own ids. */
+export function idPrefixOf(feed) {
+  const id = feed?.needsYou?.[0]?.id ?? feed?.active?.[0]?.id ?? feed?.done?.[0]?.id;
+  const i = id ? id.indexOf("-") : -1;
+  return i > 0 ? id.slice(0, i + 1) : "";
+}
+
+/** Who a row is about: on an ask, whoever asks (the creator when it is assigned to you); else the assignee. */
+export function agentOf(row, me) {
+  if (row.verb) return row.assignee && row.assignee !== me ? row.assignee : row.createdBy;
+  return row.assignee ?? row.createdBy;
+}
+
+/** "qa 12-17: text" / "qa: text" → "text" — agents sign their comments, the row already names them. */
+export function stripAuthor(author, text) {
+  const a = String(author ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return a ? text.replace(new RegExp(`^${a}(\\s+\\d\\d-\\d\\d(\\s[\\d:]+Z?)?\\s*:?|\\s*:)\\s*`), "") : text;
+}
+
+const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+/** The row's last line: the newest comment as "author: text", else the description's start. */
+export function previewOf(row) {
+  if (row.latest) return { by: row.latest.by, text: oneLine(stripAuthor(row.latest.by, row.latest.text)) };
+  return row.description ? { by: undefined, text: oneLine(row.description) } : undefined;
+}
+
+/** "just now" / "5m ago" — {@link relTime} in a sentence. */
+export function ago(iso, now = Date.now()) {
+  const r = relTime(iso, now);
+  return r === "now" ? "just now" : `${r} ago`;
+}
+
+/**
+ * Seen-state (localStorage on the phone): `{ since, beads: { [id]: { at: activityAt, n: commentCount } } }`.
+ * `since` is the first feed's time — a bead with no entry counts as seen up to it. The feed sends only
+ * the newest 200 needs-you rows of maybe 500, so the rest have no entry; without `since`, each one that
+ * slid into the 200 when a newer bead closed would read as new.
+ */
+export function isUnseen(row, seen) {
+  const at = seen?.beads?.[row.id]?.at ?? seen?.since;
+  return !at || Date.parse(row.activityAt) > Date.parse(at);
+}
+
+/** The red count on an unseen row: comments since you last opened it (a new bead with none = 1). */
+export function unseenCount(row, seen) {
+  if (!isUnseen(row, seen)) return 0;
+  const before = seen?.beads?.[row.id]?.n ?? 0;
+  return Math.max(1, row.commentCount - before);
+}
+
+/** The Beads segment's badge: unseen NEEDS-YOU rows only — the active and done lists never count. */
+export function beadsBadge(feed, seen) {
+  return (feed?.needsYou ?? []).filter((r) => isUnseen(r, seen)).length;
+}
+
+/** Opening a bead marks what it showed as seen (`row` = a feed row or the card: id, activityAt,
+ *  commentCount). Never moves an entry back in time. Returns a new object. */
+export function markSeen(seen, row) {
+  const had = seen?.beads?.[row.id];
+  if (had && Date.parse(had.at) >= Date.parse(row.activityAt) && had.n >= row.commentCount) return seen;
+  const at = had && Date.parse(had.at) > Date.parse(row.activityAt) ? had.at : row.activityAt;
+  return { ...seen, beads: { ...seen?.beads, [row.id]: { at, n: Math.max(row.commentCount, had?.n ?? 0) } } };
+}
+
+/** The first feed this phone ever loads is the baseline: everything on it — and everything older than
+ *  it that it left out — counts as seen, so the badge starts at what is NEW, not at every ask ever filed. */
+export function baselineSeen(feed) {
+  let seen = { since: feed.updatedAt, beads: {} };
+  for (const r of [...(feed?.needsYou ?? []), ...(feed?.active ?? [])]) seen = markSeen(seen, r);
+  return seen;
+}
+
+/** Entries kept for beads the feed no longer carries (closed, or past the 200 cut). */
+export const SEEN_KEEP = 1000;
+
+/**
+ * Seen-state without dead weight: an entry for a bead the feed doesn't carry goes once `since` already
+ * says the same (its time ≤ since); past {@link SEEN_KEEP} such entries, the oldest go. Entries for
+ * beads on the feed always stay. Returns `seen` itself when nothing changed.
+ */
+export function pruneSeen(seen, feed) {
+  const on = new Set([...(feed?.needsYou ?? []), ...(feed?.active ?? []), ...(feed?.done ?? [])].map((r) => r.id));
+  const since = Date.parse(seen.since);
+  const off = Object.entries(seen.beads ?? {}).filter(([id]) => !on.has(id));
+  const keep = off.filter(([, s]) => !(Date.parse(s.at) <= since)).sort((a, b) => Date.parse(b[1].at) - Date.parse(a[1].at)).slice(0, SEEN_KEEP);
+  if (keep.length === off.length) return seen;
+  const drop = new Set(off.map(([id]) => id));
+  for (const [id] of keep) drop.delete(id);
+  return { ...seen, beads: Object.fromEntries(Object.entries(seen.beads).filter(([id]) => !drop.has(id))) };
+}
+
+/** Beads closed today (local day of `now`). */
+export function doneToday(feed, now = Date.now()) {
+  return (feed?.done ?? []).filter((r) => r.closedAt && dayOf(Date.parse(r.closedAt)) === dayOf(now));
+}
+
+/** Agents with a row in `rows`, by name, for the "All agents" filter. */
+export function agentsIn(rows, me) {
+  return [...new Set(rows.map((r) => agentOf(r, me)).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The bead card's messages: the description as the first (from whoever filed it), then EVERY comment
+ * in time order. `card` is GET /api/beads/<id>.
+ */
+export function cardMessages(card) {
+  const out = [];
+  if (card.description) out.push({ author: card.createdBy, sub: "filed the bead", at: card.createdAt, text: card.description });
+  for (const c of card.comments) out.push({ author: c.by, sub: "commented", at: c.at, text: stripAuthor(c.by, c.text) });
+  if (card.closeReason) out.push({ author: card.assignee ?? card.createdBy, sub: "closed it", at: card.closedAt, text: card.closeReason });
+  return out;
+}

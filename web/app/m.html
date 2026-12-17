@@ -23,11 +23,18 @@
     --mono: ui-monospace, Menlo, monospace;
     --sat: env(safe-area-inset-top); --sab: env(safe-area-inset-bottom);
     --sal: env(safe-area-inset-left); --sar: env(safe-area-inset-right);
+    /* iOS system colours for the Beads tab (inset-grouped lists, status squares, the bead card) */
+    --ios-blue: #007aff; --ios-green: #34c759; --ios-orange: #ff9500; --ios-red: #ff3b30; --ios-gray: #8e8e93; --ios-gray3: #c7c7cc;
+    --gbg: #f2f2f7; --cell: #ffffff; --lbl: #000000; --lbl2: rgba(60,60,67,.6); --sep: rgba(60,60,67,.29);
+    --seg: rgba(118,118,128,.12); --segon: #ffffff; --segsh: 0 3px 8px rgba(0,0,0,.12), 0 3px 1px rgba(0,0,0,.04); --tbar: rgba(249,249,249,.94);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #000000; --bar: rgba(22,22,24,.92); --line: #2c2c2e; --txt: #f2f2f7; --dim: #8e8e93;
       --theirs: #26262a; --theirs-txt: #f2f2f7; --grey: #636366; --code: rgba(255,255,255,.1); --link: #4da3ff; --badge: #0a84ff;
+      --ios-blue: #0a84ff; --ios-green: #30d158; --ios-orange: #ff9f0a; --ios-red: #ff453a; --ios-gray3: #48484a;
+      --gbg: #000000; --cell: #1c1c1e; --lbl: #ffffff; --lbl2: rgba(235,235,245,.6); --sep: rgba(84,84,88,.6);
+      --seg: rgba(118,118,128,.24); --segon: #636366; --segsh: none; --tbar: rgba(22,22,22,.94);
     }
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -143,13 +150,131 @@
   .chip.up img { opacity: .5; }
   .chip.err img { opacity: .35; outline: 2px solid var(--red); outline-offset: -2px; }
   .chip .why { position: absolute; left: 2px; right: 2px; bottom: 4px; font-size: 10px; line-height: 1.1; color: var(--red); text-align: center; font-weight: 600; }
+
+  /* list header: large title + Chats | Beads segment */
+  header.lt { display: block; min-height: 0; padding: calc(var(--sat) + 4px) calc(var(--sar) + 16px) 8px calc(var(--sal) + 16px); }
+  .lt .tb { display: flex; justify-content: flex-end; align-items: center; height: 44px; }
+  .lt h1 { font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: .37px; margin: 0; }
+  .seg { display: flex; background: var(--seg); border-radius: 9px; padding: 2px; height: 32px; margin-top: 8px; }
+  .seg button { flex: 1; display: flex; justify-content: center; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; border-radius: 7px; letter-spacing: -.08px; color: var(--lbl); }
+  .seg button.on { background: var(--segon); box-shadow: var(--segsh); font-weight: 600; }
+  .seg i { font-style: normal; color: var(--lbl2); font-weight: 500; }
+  .seg i:empty { display: none; }
+  #list.beads, #list.beads header.lt { background: var(--gbg); }
+  #list.beads header.lt { border-bottom: 0; backdrop-filter: none; -webkit-backdrop-filter: none; padding-bottom: 0; }
+
+  /* the Beads feed (inset-grouped) */
+  #beads button, #bead button { letter-spacing: inherit; }
+  #beads, #beadScroll { scrollbar-width: none; }
+  #beads::-webkit-scrollbar, #beadScroll::-webkit-scrollbar { display: none; }
+  #beads { background: var(--gbg); color: var(--lbl); letter-spacing: -.41px; line-height: 1.29; padding-bottom: calc(var(--sab) + 24px); }
+  svg.i { width: 1em; height: 1em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .gh { display: flex; align-items: center; justify-content: space-between; padding: 12px calc(var(--sar) + 32px) 6px calc(var(--sal) + 32px); font-size: 13px; color: var(--lbl2); text-transform: uppercase; letter-spacing: -.08px; }
+  .gh .m { position: relative; text-transform: none; font-size: 15px; color: var(--ios-blue); display: flex; align-items: center; gap: 4px; min-height: 44px; margin: -16px 0; letter-spacing: -.24px; }
+  .gh .m select { position: absolute; inset: 0; opacity: 0; font-size: 16px; }
+  .gs { margin: 0 calc(var(--sar) + 16px) 0 calc(var(--sal) + 16px); background: var(--cell); border-radius: 10px; overflow: hidden; }
+  .sr { display: flex; gap: 12px; padding-left: 16px; min-height: 44px; width: 100%; text-align: left; }
+  .sr:active { background: var(--code); }
+  .sq { flex: none; width: 29px; height: 29px; border-radius: 7px; display: grid; place-items: center; color: #fff; margin-top: 11px; }
+  .sq svg { width: 18px; height: 18px; stroke-width: 2.1; }
+  .sr .in { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 0; border-bottom: .5px solid var(--sep); }
+  .sr:last-child .in { border-bottom: 0; }
+  .sr .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .sr .t { font-size: 16px; line-height: 21px; }
+  .sr .v { color: var(--lbl2); }
+  .sr .s { font-size: 13px; line-height: 17px; color: var(--lbl2); display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; }
+  .sr .p { font-size: 13px; line-height: 17px; color: var(--lbl2); }
+  .wt { color: var(--ios-blue); }
+  .sr .val { font-size: 15px; color: var(--lbl2); align-self: center; }
+  .bdg { flex: none; min-width: 22px; height: 22px; border-radius: 11px; background: var(--ios-red); color: #fff; font-size: 15px; display: grid; place-items: center; padding: 0 7px; letter-spacing: 0; }
+  .chev { width: 8px; height: 13px; color: var(--ios-gray3); flex: none; }
+  .sr.one .sq { margin-top: 7px; }
+  .sr.one .in { padding: 0 14px 0 0; }
+  .clamp1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .clamp2 { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .pr { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .pr::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ios-gray); }
+  .pr > span { overflow: hidden; text-overflow: ellipsis; }
+  .pr.online::before { background: var(--ios-green); } .pr.busy::before { background: var(--ios-orange); }
+  .cm { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+  .cm svg { width: 13px; height: 13px; stroke-width: 1.5; }
+  .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; padding: 0 calc(var(--sar) + 16px) 0 calc(var(--sal) + 16px); }
+  .tl { min-width: 0; background: var(--cell); border-radius: 10px; padding: 9px 12px; height: 118px; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+  .tl > * { flex: none; }
+  .tl:active { opacity: .7; }
+  .tl .top { display: flex; align-items: center; gap: 6px; height: 22px; font-size: 13px; color: var(--lbl2); }
+  .tl .sg { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; }
+  .tl .sg svg { width: 13px; height: 13px; stroke-width: 2.2; }
+  .tl .top .w { margin-left: auto; }
+  .tl .t { font-size: 15px; line-height: 19px; font-weight: 600; letter-spacing: -.24px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .tl .ag { margin-top: auto; font-size: 13px; line-height: 17px; display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; }
+  .tl .ag b { font-weight: 600; flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .tl .ag .pr { min-width: 7px; overflow: hidden; } /* a tight tile gives up the presence WORD (the dot stays), never the name */
+  .tl .ag .cm { flex: none; margin-left: auto; color: var(--lbl2); }
+  .tl .p { font-size: 12px; line-height: 16px; color: var(--lbl2); }
+  .tl.blocked { box-shadow: inset 0 0 0 1.5px var(--ios-red); }
+  .gs.last { margin-top: 10px; }
+  .gf { padding: 7px calc(var(--sar) + 32px) 0 calc(var(--sal) + 32px); font-size: 13px; line-height: 18px; color: var(--lbl2); }
+  .gf .more { color: var(--ios-blue); font-size: 13px; min-height: 32px; }
+  .gerr { margin: 12px calc(var(--sar) + 16px) 0 calc(var(--sal) + 16px); padding: 10px 14px; border-radius: 10px; background: var(--cell); color: var(--ios-red); font-size: 13px; line-height: 18px; }
+  .gempty { padding: 11px 16px; font-size: 15px; color: var(--lbl2); }
+
+  /* the bead card */
+  #bead { background: var(--bg); color: var(--lbl); letter-spacing: -.41px; line-height: 1.29; }
+  .nv { flex: none; padding: var(--sat) calc(var(--sar) + 8px) 0 calc(var(--sal) + 8px); height: calc(var(--sat) + 44px); display: flex; align-items: center; color: var(--ios-blue); background: var(--bg); }
+  .nv .bk { display: flex; align-items: center; gap: 6px; font-size: 17px; min-height: 44px; padding: 0 8px; color: inherit; }
+  .nv .ud { margin-left: auto; display: flex; }
+  .nv .ud button { width: 44px; height: 44px; display: grid; place-items: center; color: inherit; }
+  .nv .ud button:disabled { color: var(--ios-gray3); }
+  .nv .ud svg { width: 22px; height: 22px; stroke-width: 2.2; }
+  .subj { padding: 0 calc(var(--sar) + 16px) 10px calc(var(--sal) + 16px); border-bottom: .5px solid var(--sep); }
+  .subj h2 { font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: .35px; margin: 0; overflow-wrap: anywhere; }
+  .subj .meta { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 15px; line-height: 20px; color: var(--lbl2); white-space: nowrap; overflow: hidden; }
+  .subj .meta .st { font-weight: 600; }
+  .subj .meta .ag { color: var(--lbl); font-weight: 600; }
+  .subj .meta .pr { font-size: 13px; }
+  .subj .sub { margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--lbl2); }
+  .subj .sub a { color: var(--ios-blue); text-decoration: none; }
+  .msg { padding: 9px calc(var(--sar) + 16px) 10px calc(var(--sal) + 16px); border-bottom: .5px solid var(--sep); }
+  .msg:last-child { border-bottom: 0; }
+  .msg .hd { display: flex; align-items: center; gap: 10px; margin-bottom: 3px; }
+  .mav { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--ios-gray); color: #fff; display: grid; place-items: center; font-size: 15px; font-weight: 600; }
+  .mwho { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .mwho b { font-size: 15px; line-height: 19px; font-weight: 600; }
+  .mwho span { font-size: 13px; line-height: 16px; color: var(--lbl2); }
+  .msg .tm { font-size: 13px; color: var(--lbl2); align-self: flex-start; padding-top: 1px; }
+  .msg .body { font-size: 15px; line-height: 20px; letter-spacing: -.24px; overflow-wrap: anywhere; }
+  .msg .body p { margin: 0 0 6px; } .msg .body p:last-child { margin: 0; }
+  .msg .body pre { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--code); overflow-x: auto; font: 13px/1.4 var(--mono); white-space: pre; }
+  .msg .body code { font: 13px var(--mono); background: var(--code); padding: 0 3px; border-radius: 4px; }
+  .msg .body pre code { background: none; padding: 0; }
+  .msg .body ul, .msg .body ol { margin: 4px 0; padding-left: 20px; }
+  .msg .body a { color: var(--ios-blue); }
+  .msg.note { color: var(--lbl2); font-size: 15px; }
+  .msg.err { color: var(--ios-red); font-size: 15px; }
+  .tbar { flex: none; background: var(--tbar); border-top: .5px solid var(--sep); padding: 8px calc(var(--sar) + 16px) max(8px, var(--sab)) calc(var(--sal) + 16px); display: flex; align-items: center; gap: 12px; -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
+  .tbar[hidden] { display: none; }
+  .btn { flex: 1; height: 50px; border-radius: 12px; background: var(--ios-blue); color: #fff; font-size: 17px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; }
 </style>
 </head>
 <body>
 <section id="list" class="screen">
-  <header><h1>paw</h1><span id="conn" class="conn"></span></header>
+  <header class="lt">
+    <div class="tb"><span id="conn" class="conn"></span></div>
+    <h1>paw</h1>
+    <div class="seg" role="tablist"><button type="button" role="tab" data-tab="chats" id="tabChats">Chats</button><button type="button" role="tab" data-tab="beads" id="tabBeads">Beads <i id="beadsBadge"></i></button></div>
+  </header>
   <div class="banner" id="banner" role="status"></div>
   <div class="scroll" id="threads"></div>
+  <div class="scroll" id="beads" hidden></div>
+</section>
+<section id="bead" class="screen" hidden>
+  <nav class="nv">
+    <button type="button" class="bk" id="beadBack" aria-label="Back to beads"><svg viewBox="0 0 12 21" width="12" height="21"><path d="M10 2 2 10.5l8 8.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Beads</button>
+    <span class="ud"><button type="button" id="beadPrev" aria-label="Previous bead"><svg class="i" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button><button type="button" id="beadNext" aria-label="Next bead"><svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></span>
+  </nav>
+  <div class="scroll" id="beadScroll"></div>
+  <div class="tbar" id="beadBar" hidden><button type="button" class="btn" id="beadMsg"></button></div>
 </section>
 <section id="chat" class="screen" hidden>
   <header>
