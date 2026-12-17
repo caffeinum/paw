@@ -17,6 +17,8 @@ swap_size_mb = 512
   # with room for an office bridge). Applied live with `fly machine update` on 2026-11-04.
   GOMEMLIMIT = "1400MiB"
   NODE_OPTIONS = "--max-old-space-size=512"
+  # TLS handshake timeout in seconds (nats-server-wrapper.sh; nats-server's default is 2, auth timeout follows at +1).
+  NATS_TLS_TIMEOUT = "5"
 
 [[mounts]]
   source = "cotal_data"

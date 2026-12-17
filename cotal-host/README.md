@@ -121,7 +121,9 @@ disconnect --space team2027` over `fly ssh console` walks them out first).
 ## Tailscale (tailnet path to the broker)
 
 Fly's public proxy drops the long-lived :4222 connections now and then (fly-proxy `tcp-backhaul:
-connection reset`, the broker logs `TLS handshake error: EOF`), and the whole mesh drops at once. So the
+connection reset`, the broker logs `TLS handshake error: EOF`), and the whole mesh drops at once. (The
+same EOF also came from handshakes that outlived nats-server's 2s TLS timeout while the broker stalled;
+that timeout is 5s now, see "Known".) So the
 box also joins the tailnet as `cotal-broker`, and a machine on the tailnet can dial the broker directly.
 
 - `tailscale.sh` (started in the background by `start.sh`) runs `tailscaled --tun=userspace-networking`
@@ -156,4 +158,15 @@ box also joins the tailnet as `cotal-broker`, and a machine on the tailnet can d
   443): `fly ssh console -a 2027-cotal -C 'curl -s localhost:8222/connz?sort=msgs_from'` (also varz, jsz,
   healthz). `cotal up` renders `server.conf` with no monitoring option, so `/usr/local/bin/nats-server`
   (`nats-server-wrapper.sh`) execs the bundled binary with `--http_port` added to a `-c` broker start.
+- TLS handshake timeout 5s (`NATS_TLS_TIMEOUT` in fly.toml; nats-server's default is 2s). Why: in the
+  2026-12-16 soak every broker stall of 2s or more turned into client `SSL EOF`s mid-handshake. The wrapper
+  starts the broker from `.cotal/auth/server.tls-timeout.conf`, a 0600 copy of cotal's `server.conf` with
+  `timeout: <n>` put into its `tls {}` block, checked with `nats-server -t` first (an `include` can't do it:
+  a later `tls {}` replaces the whole block, cert and key included). Anything unexpected (no tls block, a
+  one-line or second block, an existing timeout, a bad value) stops the start with a
+  `nats-server-wrapper:` line in `fly logs`; it never starts unpatched. The auth timeout follows by itself
+  (nats-server's default with TLS is tls timeout + 1, so 6s). The cert-renewal `kill -HUP` reloads the copy,
+  which names the same cert files. cotal's own maintenance brokers (`.cotal/run/*.conf`) run unchanged.
+  Check: `curl -s localhost:8222/varz` shows `tls_timeout: 5`, `auth_timeout: 6`; locally
+  `NATS_SERVER=<nats-server> pnpm check:broker-tls-timeout`.
 - Cost: shared-cpu-1x 1GB (~$5.7/mo) + 1GB volume ($0.15) + dedicated IPv4 ($2) ≈ $7.9/mo.

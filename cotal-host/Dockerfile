@@ -28,7 +28,8 @@ RUN npm install -g --ignore-scripts "cotal-ai@${COTAL_VERSION}" && cotal --versi
 # NATS monitoring (varz/connz/jsz/healthz) on :$NATS_MONITOR_PORT (fly.toml does not publish it). `cotal up` renders its own
 # server.conf with no monitoring option, but runs a nats-server on PATH ahead of its bundled one when that
 # reports the stack's version floor and is root-owned and not writable by others. This wrapper execs the
-# bundled binary and adds --http_port only to a broker start (`-c <conf>`), never to `--version`.
+# bundled binary and adds --http_port only to a broker start (`-c <conf>`), never to `--version`. For cotal's
+# broker config it also starts from a copy with the tls block's `timeout: $NATS_TLS_TIMEOUT` (README "Known").
 COPY nats-server-wrapper.sh /tmp/nats-server-wrapper.sh
 RUN bundled=$(cd /usr/local/lib/node_modules/cotal-ai/node_modules/@cotal-ai/cli \
       && node --input-type=module -e 'const m = await import("@eplightning/nats-server-linux-x64"); console.log(m.getBinaryPath())') \

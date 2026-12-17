@@ -114,6 +114,7 @@
     "check:conn-names": "node scripts/check-conn-names.ts",
     "check:nats-teardown": "node scripts/check-nats-teardown.ts",
     "check:tls-servername": "node scripts/check-tls-servername.ts",
+    "check:broker-tls-timeout": "node scripts/check-broker-tls-timeout.ts",
     "check:broker-tunnel": "node scripts/check-broker-tunnel.ts"
   },
   "dependencies": {
