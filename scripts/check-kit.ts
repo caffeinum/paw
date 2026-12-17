@@ -89,8 +89,6 @@ ok("env: COTAL_NAME/SPACE stamps + BEADS", e.COTAL_NAME === "evals-reviewer" && 
 {
   const pinned = kitLaunch({ ...opts, servers: "tls://10.1.2.3:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }).args;
   ok("a broker pinned to a TLS server name: kit verifies that name (--tls-servername)", flag(pinned, "--tls-servername") === "broker.example" && flag(pinned, "--server") === "tls://10.1.2.3:4222");
-  const tunneled = kitLaunch({ ...opts, servers: "tls://127.0.0.1:14222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://127.0.0.1:14222=broker.example" } }).args;
-  ok("a tunneled space (tls://127.0.0.1:<port>): the same flag, the tunnel's end as --server", flag(tunneled, "--tls-servername") === "broker.example" && flag(tunneled, "--server") === "tls://127.0.0.1:14222");
   ok("a pin for another broker passes no server name", !kitLaunch({ ...opts, servers: "tls://10.9.9.9:4222" }, p, { ...deps(false), env: { ...env, PAW_TLS_SERVERNAME: "tls://10.1.2.3:4222=broker.example" } }).args.includes("--tls-servername"));
   ok("--tls-servername is paw's to set (kitArgs refuse it)", throws(() => kitArgsCheck(["--tls-servername", "x"], "kitArgs"), /paw's to set/));
   // The flag probes: a host kit's `run -h` lists it; a linux kit (can't run here) carries the flag's name as a string.

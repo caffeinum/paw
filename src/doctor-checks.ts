@@ -46,7 +46,6 @@ import { PS_ENV } from "./ps-env.ts";
 import { LAUNCHER_TEMPLATE, bakedRepo, jobEntry, renderLauncher, treeProblem } from "./launcher.ts";
 import { REPO_ROOT, currentRelease, daemonRoot, listReleases, releaseOfCode, releasePath, releasesDir, releasesInUse } from "./release.ts";
 import { readRemoteMesh, type RemoteMesh } from "./remote-mesh.ts";
-import { gatewayStatePath, probeTunnel, recentRestarts, tunnelConfPath, tunnelLogPath, tunnelSpec } from "./broker-tunnel.ts";
 import { judgeLink, linkProbePath, readLinkStore } from "./broker-link.ts";
 import { containerBin, claudeTokenFile } from "./sandbox.ts";
 import { localServer } from "./server.ts";
@@ -1268,76 +1267,6 @@ export async function checkBroker(ctx: DoctorCtx, s: string): Promise<Row[]> {
   return [{ id: "broker", space: s, status: "ok", fact: "down — starts on the next paw command" }];
 }
 
-/** A tunneled space's WireGuard tunnel (src/broker-tunnel.ts): client binary, config mode/owner, the supervised
- *  processes of THIS home, restarts in the last hour, and (online) a verified broker greeting through it — then its
- *  gateway relay for sandboxed seats ({@link checkTunnelGateway}). */
-export async function checkBrokerTunnel(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
-  return [...(await checkTunnelClient(ctx, s, rec)), ...checkTunnelGateway(ctx, s, rec)];
-}
-
-/** The gateway relay (bin/paw-tunnel-gateway.mjs) beside a running tunnel, on a machine with Apple's `container`:
- *  running and listening on the vmnet gateway, or waiting for the bridge (no VM runs — fine), or failing. */
-export function checkTunnelGateway(ctx: DoctorCtx, s: string, rec: RemoteMesh): Row[] {
-  const id = "broker.tunnel.gateway";
-  try {
-    containerBin(ctx.env);
-  } catch {
-    return [];
-  }
-  const tunnelUp = ctx.procs().some((p) => p.cmd.startsWith("/bin/sh") && p.cmd.endsWith(`-c ${tunnelConfPath(s, ctx.pawHome)}`));
-  if (!tunnelUp) return [];
-  const procs = ctx.procs().filter((p) => p.cmd.endsWith(`--gateway-for ${tunnelConfPath(s, ctx.pawHome)}`));
-  const relay = procs.filter((p) => !p.cmd.startsWith("/bin/sh"));
-  if (!procs.some((p) => p.cmd.startsWith("/bin/sh")))
-    return [{ id, space: s, status: "fail", fact: "the tunnel runs without its gateway relay — sandboxed seats can't reach the broker", command: `paw status --space ${s}  (starts it; the keeper tick does too)` }];
-  if (!relay.length) return [{ id, space: s, status: "fail", fact: "the gateway relay is between restarts — it keeps exiting", command: `paw mesh log ${s}` }];
-  let st: { bound?: string | null; subnet?: string | null; why?: string | null } = {};
-  try {
-    st = JSON.parse(readFileSync(gatewayStatePath(s, ctx.pawHome), "utf8"));
-  } catch {
-    return [{ id, space: s, status: "ok", fact: `relay pid ${relay[0]!.pid} starting (no state yet)` }];
-  }
-  if (st.bound) return [{ id, space: s, status: "ok", fact: `${st.bound} → 127.0.0.1:${new URL(rec.server).port} for sandboxed seats (VM subnet ${st.subnet} only), relay pid ${relay[0]!.pid}` }];
-  const waiting = /^waiting for /.test(st.why ?? "");
-  return [{ id, space: s, status: waiting ? "ok" : "fail", fact: `relay pid ${relay[0]!.pid} not listening — ${st.why ?? "no reason recorded"}`, ...(waiting ? {} : { command: `paw mesh log ${s}` }) }];
-}
-
-async function checkTunnelClient(ctx: DoctorCtx, s: string, rec: RemoteMesh): Promise<Row[]> {
-  const tilde = tildeOf(ctx.home);
-  const id = "broker.tunnel";
-  let spec: ReturnType<typeof tunnelSpec>;
-  try {
-    spec = tunnelSpec(rec);
-  } catch (e) {
-    return [{ id, space: s, status: "fail", fact: strip((e as Error).message), items: whole((e as Error).message) }];
-  }
-  const sig = `-c ${tunnelConfPath(s, ctx.pawHome)}`;
-  const procs = ctx.procs().filter((p) => p.cmd.endsWith(sig));
-  const supervisor = procs.filter((p) => p.cmd.startsWith("/bin/sh"));
-  const client = procs.filter((p) => !p.cmd.startsWith("/bin/sh"));
-  const log = tilde(tunnelLogPath(s, ctx.pawHome));
-  const up = ownManagers(ctx, s).length > 0 || mailboxProcs(ctx, s).length > 0;
-  const where = `127.0.0.1:${spec.port} → ${rec.tunnel!.target}`;
-  if (!supervisor.length) {
-    if (!up) return [{ id, space: s, status: "ok", fact: `${where}: down with the space — starts with it` }];
-    return [{ id, space: s, status: "fail", fact: `${where}: NOT running while the space's daemons are up — its agents have no broker`, command: `paw status --space ${s}  (starts it; the keeper tick does too)` }];
-  }
-  if (!client.length) return [{ id, space: s, status: "fail", fact: `${where}: supervisor pid ${supervisor[0]!.pid} is between restarts — wireproxy keeps exiting`, command: `paw mesh log ${s}  (key-redacted tail of ${log})` }];
-  const restarts = recentRestarts(s, ctx.now, ctx.pawHome);
-  const pids = `wireproxy pid ${client.map((p) => p.pid).join(",")}, supervised`;
-  const churn = restarts ? `, ${restarts} restart${restarts === 1 ? "" : "s"} in the last hour` : "";
-  if (ctx.offline) return [{ id, space: s, status: restarts >= 3 ? "warn" : "ok", fact: `${where}: ${pids}${churn}`, ...(restarts >= 3 ? { command: `paw mesh log ${s}  (key-redacted tail of ${log})` } : {}) }];
-  const probe = await probeTunnel(spec.port, spec.servername, ctx.capMs);
-  if (!probe.ok) return [{ id, space: s, status: "fail", fact: `${where}: ${pids}${churn} — ${probe.why}`, command: `paw mesh log ${s}  (key-redacted tail of ${log})` }];
-  return [{
-    id,
-    space: s,
-    status: restarts >= 3 ? "warn" : "ok",
-    fact: `${where}: answers, TLS verified as ${spec.servername} (INFO ${probe.infoMs}ms · TLS ${probe.tlsMs}ms), ${pids}${churn}`,
-    ...(restarts >= 3 ? { command: `paw mesh log ${s}  (key-redacted tail of ${log})` } : {}),
-  }];
-}
-
 /** What the keeper's broker link probes measured (src/broker-link.ts): last hour + 24h, failures by kind, slow, p90.
  *  A file read only — offline too. No data says why, never a 0. */
 export function checkBrokerLink(ctx: DoctorCtx, s: string): Row[] {
@@ -1916,7 +1845,6 @@ export async function spaceChecks(ctx: DoctorCtx, s: string): Promise<Row[]> {
           ["broker.renewal", () => checkBrokerRenewal(ctx, s, rec!)],
           ["broker.creds", () => checkBrokerCreds(ctx, s, rec!)],
           ["broker.link", () => checkBrokerLink(ctx, s)],
-          ...(rec.tunnel ? ([["broker.tunnel", () => checkBrokerTunnel(ctx, s, rec!)]] as Array<[string, () => Promise<Row[]>]>) : []),
         ] as Array<[string, () => Row[] | Promise<Row[]>]>)
       : []),
     ["manager", () => checkManager(ctx, s)],

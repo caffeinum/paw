@@ -50,15 +50,6 @@ function globalFolder(): string {
  *  tick. So the tick exits as soon as its work is done, and a tick still running at the deadline exits loudly. */
 const TICK_DEADLINE_MS = 15 * 60_000;
 
-async function tunnelKeeper(): Promise<void> {
-  try {
-    const [{ tunnelSweep }, { managerProcs, mailboxOfThisHome }] = await Promise.all([import("./broker-tunnel.ts"), import("./lifecycle.ts")]);
-    for (const line of await tunnelSweep((s) => mailboxOfThisHome(s) !== undefined || managerProcs(s).length > 0)) console.error(`paw keeper: ${line}`);
-  } catch (e) {
-    console.error(`paw keeper: broker tunnel sweep failed: ${(e as Error).message}`);
-  }
-}
-
 /** The broker link probes (src/broker-link.ts): every remote space running here, a few raw handshakes each, bounded by
  *  the sweep's own cap. Never fails the tick. */
 async function linkProbeKeeper(): Promise<void> {
@@ -82,11 +73,9 @@ function parseSpace(argv: string[]): string | undefined {
 
 async function globalUp(argv: string[]): Promise<void> {
   const space = parseSpace(argv) ?? resolveSpace();
-  // Broker tunnels first (src/broker-tunnel.ts): every duty below may dial a tunneled space's broker through one.
-  await tunnelKeeper();
   // The broker link probes (src/broker-link.ts) start now and are awaited at the very end: raw handshakes to each
-  // remote broker running here (after the tunnels, so a tunneled space's probe finds its local end up). Nothing below
-  // waits on them — a healthy sweep's few seconds and a dead broker's SWEEP_CAP_MS both overlap the rest of the tick.
+  // remote broker running here. Nothing below waits on them — a healthy sweep's few seconds and a dead broker's
+  // SWEEP_CAP_MS both overlap the rest of the tick.
   const linkProbes = linkProbeKeeper();
   // The hang watch (src/hangwatch.ts) and `paw cron` go FIRST, side by side; everything after them may itself
   // wait on a hung manager — this space's own ensure() included.

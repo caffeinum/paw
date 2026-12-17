@@ -177,10 +177,10 @@ hostname. Without it doctor says so (⚠ + the command). → [cotal-dependency.m
 Dial a broker at an address its certificate does not name — a tailnet IP in front of a broker whose only
 certificate is its public hostname's — and still verify that certificate:
 
-**Before switching, know who can't follow.** Sandboxed seats follow a tunnel (gateway + VM loopback relays) and kit
-seats verify the name themselves (`kit run --tls-servername`), so nobody is refused for the pin itself — but a kit binary
-built before that flag is: `paw mesh add --tls-servername …` lists every kit persona whose kit (host, or the linux one
-in the VM) lacks it, on stderr, with the rebuild. See [Sandboxed and kit seats](#sandboxed-and-kit-seats).
+**Before switching, know who can't follow.** kit seats verify the name themselves (`kit run --tls-servername`), so
+nobody is refused for the pin itself — but a kit binary built before that flag is: `paw mesh add --tls-servername …`
+lists every kit persona whose kit (host, or the linux one in the VM) lacks it, on stderr, with the rebuild. See
+[kit seats](#kit-seats).
 
     root=$(jq -r .root ~/.paw/spaces/<space>/remote-mesh.json)
     paw mesh add <space> --server tls://<tailnet-ip>:4222 --tls-servername <cert-hostname> --root "$root" --force
@@ -211,147 +211,25 @@ argv (kit ≥ the cotal-go `Config.TLSServerName` change) — a kit binary witho
 rebuild. `check:tls-servername` (real TLS broker, cert for a hostname only, dialed at 127.0.0.1; plus the no-pin
 control) and `check:kit`.
 
-## WireGuard tunnel
+### kit seats
 
-Reach a space's broker over a private WireGuard network instead of its public address — e.g. team2027 over Fly's 6PN,
-skipping Fly's edge proxy, whose TCP resets dropped every seat at once hundreds of times a day while the broker was
-healthy. Userspace only: no tun device, no root, no Tailscale.
+kit's NATS client (cotal-go) verified the dialed host only. cotal-go `Config.TLSServerName` (needs a `tls://` server;
+`nats.Secure` with that ServerName, system roots + SSL_CERT_FILE/DIR unchanged) and kit `run --tls-servername` (also
+`bridge`) carry it; paw passes the record's `tlsServername` as `--tls-servername` (src/kit.ts — paw's to set, refused in
+`kitArgs:`). A kit that predates the flag is refused at launch, naming the rebuild: the host kit by its `run -h`, the
+linux kit (it can't run on the Mac) by the flag's name in the static binary. `paw mesh add --tls-servername` lists
+those personas (`tlsStrandedPersonas`).
 
-    root=$(jq -r .root ~/.paw/spaces/<space>/remote-mesh.json)
-    paw mesh add <space> --server tls://127.0.0.1:<port> --tls-servername <cert-hostname> \
-      --wg-config <wg-quick conf, 0600> --wg-target <app>.internal:4222 --root "$root" --force
-    paw restart --full --space <space>     # starts the tunnel, then every daemon and seat dials 127.0.0.1:<port>
-    paw doctor --space <space>             # broker.tunnel: answers, TLS verified as <cert-hostname>
-    # paw web (launchd) restarts itself within ~5s of the record change — its ensure() starts/swaps the tunnel then,
-    # before your restart (as any paw command's would); a foreground one says ✕ — rerun it (web.md#follows-the-record)
+## WireGuard tunnel (removed)
 
-    # back to the public address (the full restart also stops the tunnel)
-    paw mesh add <space> --server tls://<cert-hostname>:4222 --root "$root" --force
-    paw restart --full --space <space>
+#189 (a record `tunnel`: wireproxy under paw's supervisor, 127.0.0.1:<port> → the broker's private address) and #197
+(gateway + VM loopback relays for sandboxed seats) were removed on 2026-12-16. A 2h side-by-side soak that day showed
+the tunnel no better than the public path: both stalled together, so the stalls are broker-side, not the edge. No live
+space was ever switched to it. A record that still names `tunnel` is refused loudly. Every paw command refuses while
+it exists (broker-guard-nats parses all records at import), so `paw mesh rm` can't fix it: `rm` the space's
+`remote-mesh.json`, then `paw mesh add` again with the broker's direct address. The TLS server-name pin (#187) and kit's `--tls-servername`
+stay: they serve any pinned address.
 
-**The setting** is the record's optional `tunnel: {wgConfig, target}` (src/broker-tunnel-spec.ts). `wgConfig` is an
-absolute path to a wg-quick style config (`[Interface]` PrivateKey/Address/DNS, `[Peer]` PublicKey/AllowedIPs/Endpoint;
-for Fly: `fly wireguard create <org> <region> <peer>`); `target` the broker's private `host:port` (a `.internal` name
-resolves inside the tunnel through the config's `DNS`). A tunnel requires the server to be its own local end
-`tls://127.0.0.1:<port>` and a `tlsServername` (#187, [TLS server name](#tls-server-name)) — the broker's certificate
-never names 127.0.0.1, and every connection still verifies it. The config holds a private key: `mesh add`, ensure() and
-doctor refuse one that isn't a regular file owned by you at 0600 (with the `chmod 600`); paw never reads, copies or
-prints it — wireproxy gets its PATH (`WGConfig =` in the generated `spaces/<s>/broker-tunnel/wireproxy.conf`, 0600).
-wireproxy itself echoes a MALFORMED key in its fatal error (`invalid base64 string: <key>`, `key should be 32 bytes:
-<key>`) and the loop re-runs it every ≤30s, so its output reaches `tunnel.log` (created and kept 0600) only through a
-line-buffered sed redactor (the supervisor's filter): anything after those errors and every base64/hex run of 20+ chars
-becomes `<redacted>`. Tails paw shows (ensure's error, `paw mesh log <space> [-n N]`, which doctor points at) pass the
-same rules — never `tail` the log raw. A re-add without `--wg-*` drops the tunnel (it belongs to the server).
-
-**The client** is wireproxy (github.com/windtf/wireproxy, a checksum-verified release binary): `PAW_WIREPROXY`, else
-`wireproxy` on PATH / `~/.local/bin`. Missing → fail loud.
-
-**Supervision** — paw's one supervisor loop, the hub's (src/supervisor.ts): `/bin/sh -c <loop> paw-broker-tunnel
-wireproxy -s -c <conf>`, owned by COMMAND SIGNATURE (the generated config's path, under this PAW_HOME — an isolated home
-never sees the live tunnel). A wireproxy that exits is restarted with backoff (1s doubling to 30s, reset after a minute
-up) and one `[paw-broker-tunnel] <time> wireproxy exited <rc>` line in `spaces/<s>/broker-tunnel/tunnel.log`. Started:
-- by `ensure()` and `restartManager` before anything dials the space (the manager probe included); a running tunnel
-  with the current config is adopted, one with an older config is restarted onto the new; a start waits ≤20s for a
-  verified greeting, else fails loud with the redacted log tail (the loop keeps retrying); the port held by anything else
-  → refused, naming it;
-- by the keeper tick (`paw global`, first duty — every later one may dial through it), for each tunneled space whose
-  daemons run here: a missing supervisor is started again; a running wireproxy that carries no broker INFO for 3 ticks
-  in a row is killed (its loop restarts it) — loud in tunnel.log and the keeper's stderr. A space that is down is left
-  alone.
-Stopped by `paw down` and by a full restart of a space whose record no longer names a tunnel — never by a plain
-ensure() (running daemons may still dial it until they restart).
-
-**Health:** doctor `broker.tunnel` — the client binary, the config's mode/owner, this home's supervisor + wireproxy,
-restarts in the last hour (≥3 = ⚠), and online one probe: TCP to the local end, the broker's plaintext INFO (wireproxy
-accepts TCP locally whatever the far side does — only INFO proves the tunnel carries), then a TLS handshake verified as
-`tlsServername`. The `broker` row's connect diagnosis runs through the tunnel too.
-
-**One peer, one client.** Two wireproxies on one peer key fight over the endpoint and both degrade, so a start is refused
-while any other wireproxy of this user (another PAW_HOME's, a test's, a hand-run one) runs a config that is, or names in
-`WGConfig =`, the same WireGuard config — matched on that field only, nothing else of a config is read. Each machine
-(and each home that runs a tunnel) needs its own peer.
-
-**Not covered:** agents-host is not tunneled (follow-up); `kit-view` (paw open on a kit agent) still dials without the
-server name. Sandboxed and kit seats: next section.
-
-Tests: `check:broker-tunnel` (record rules, flag pairing, mode check, generated config, redaction; then a fake
-wireproxy + a fake TLS broker: start, adopt, kill → restart, config change → restart, 3 dead ticks → restart, sweep
-restarts a dead loop, busy port, bad mode, no binary, stop). `scripts/e2e-broker-tunnel.ts` (`E2E_WG_CONFIG=…
-E2E_WG_TARGET=… E2E_TLS_SERVERNAME=…`): a real peer and broker, isolated home and test space — no creds there, so it
-proves the transport: verified TLS 10/10, a wrong name refused, doctor's rows, SIGKILL → restarted. It refuses to run while
-ANY wireproxy of this user runs (once a live space is tunneled on that peer, it would degrade it), and SIGINT/SIGTERM/
-SIGHUP, a closed stdout or a crash still stop its tunnel.
-
-## Sandboxed and kit seats
-
-A tunneled space runs every kind of seat (2026-12-16, the follow-up to #189, which refused both):
-
-**Sandboxed seats (claude and kit in a VM).** The tunnel's local end is the HOST's 127.0.0.1:<P>; a VM's 127.0.0.1 is its
-own, and nothing forwarded host loopback into a VM (bin/paw-sandbox-forward.mjs only goes the other way). The one host
-address every VM reaches is the vmnet gateway (`container network inspect default` → `status.ipv4Gateway`, 192.168.64.1
-by default). Two relays, nothing rewritten — the seat keeps dialing the record's `tls://127.0.0.1:<P>` (the material's
-`servers`, the `PAW_TLS_SERVERNAME` key, kit's `--server`) and verifies the broker's certificate end to end; the relays
-only move ciphertext:
-- **Gateway relay** (bin/paw-tunnel-gateway.mjs) — one per tunneled space, under the same supervisor loop as wireproxy
-  (`paw-tunnel-gateway`, signature `--gateway-for <the tunnel's wireproxy.conf>`, output in tunnel.log), started and
-  adopted with the tunnel (ensure, restartManager, the keeper sweep restarts a missing one — under the space's
-  start.lock, like ensure's start), stopped with it; adopted only on the tunnel's `--port` (one left on an old port is
-  stopped and started fresh). `paw mesh rm` refuses while it runs. Only on a machine with Apple's `container`. Listens
-  on `<gateway>:<P>`, never a wildcard (it checks its listener's own address and refuses to serve otherwise); pipes to
-  `127.0.0.1:<P>`; drops any
-  source outside the VM subnet (`status.ipv4Subnet`; the host forwards IP, so a LAN peer could route to the gateway
-  address), logged once per source. The bridge exists only while some VM runs and vmnet may move: it binds when the
-  gateway address is on an interface, closes when it leaves, re-reads the network while it is missing, never exits for
-  it. State in `broker-tunnel/gateway.json`; doctor `broker.tunnel.gateway` (listening / waiting for the bridge = ✓ /
-  not running or failing = ✕).
-- **VM loopback relay** (bin/paw-vm-loopback.mjs, copied into the launch's read-only `/paw/seat`) — the seat's shell
-  (src/sandbox.ts `sandboxSeatSh`, claude AND kit: a tunneled kit seat now runs through `/bin/sh -c` too) starts it
-  detached under the image's `/usr/local/bin/node` before it execs the seat, inside a POSIX-sh keeper loop
-  (`loopbackKeeperSh`) that respawns it whenever it exits (an agent's `pkill node`) with backoff 1s doubling to 30s
-  (reset after a 30s life), one line per respawn in `/tmp/paw-vm-loopback.log`; it listens on the VM's 127.0.0.1:<P>
-  and pipes to the VM's default gateway (from `/proc/net/route`). The shell waits ≤10s for it and REFUSES to start the
-  seat without it (its log on stderr) — never a seat that can't reach its broker. `paw sleep` reads the relay and its
-  keeper as plumbing (`vmPlumbing`), never the agent's detached work.
-- **The forwarder never takes <P>** (`--no-forward <P>` on the launcher): the VM's relay listens on it, and forwarding it
-  back to the host's 127.0.0.1:<P> while wireproxy restarts would loop the tunnel's end into the VM and keep wireproxy
-  off its own port — every host seat dark.
-Untunneled spaces are unchanged (same seat shell, kit still runs directly). Rejected: a second wireproxy BindAddress on
-the gateway (a missing bridge or a moved IP fails the bind and kills the tunnel for every seat; no source ACL; an IP
-change means a wireproxy restart); the tunnel inside each VM (a peer per VM, a private key in the VM); rewriting the
-seat's dial address to `<gateway>:<P>` (copies and rewrites the material — control token included — the pin key and
-kit's argv).
-
-**kit seats (host and VM).** kit's NATS client (cotal-go) verified the dialed host only. cotal-go `Config.TLSServerName`
-(needs a `tls://` server; `nats.Secure` with that ServerName, system roots + SSL_CERT_FILE/DIR unchanged) and kit
-`run --tls-servername` (also `bridge`) carry it; paw passes the record's `tlsServername` as `--tls-servername`
-(src/kit.ts — paw's to set, refused in `kitArgs:`). A kit that predates the flag is refused at launch, naming the
-rebuild: the host kit by its `run -h`, the linux kit (it can't run on the Mac) by the flag's name in the static binary.
-`paw mesh add --tls-servername` lists those personas (`tlsStrandedPersonas`).
-
-**Switching a live space** (team2027): the tunnel flip is a full restart, which relaunches every seat onto the new
-record — so everything it needs must already be in place:
-1. merge cotal-go `TLSServerName`, then kit `--tls-servername` (kit builds against `../cotal-go`);
-2. rebuild BOTH kits from that kit commit: the host one (`$PAW_HOME/bin/kit`, the `~/.local/bin/kit` target) and the
-   linux one (`$PAW_HOME/bin/linux-arm64/kit`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build`) — `paw mesh add
-   --tls-servername …` must then list nobody;
-3. `paw release` this paw (the manager builds the launches and runs the launcher);
-4. the `paw mesh add … --wg-config … --wg-target … --force` flip, then `paw restart --full --space <space>`; doctor:
-   `broker.tunnel` answers, `broker.tunnel.gateway` listening on the vmnet gateway.
-
-Tests: `check:tunnel-seats` (the relays: network parse, subnet ACL, bind/close/rebind with the bridge, the VM relay's
-gateway, the forwarder's exclusion, sleep's plumbing), `check:sandbox` / `check:sandbox-kit` (the seat shell, the relay in
-the seat dir, `--no-forward`, the shell refusing a seat whose relay never listened — run for real on the host),
-`check:kit` (`--tls-servername`, the flag probes), `check:broker-tunnel` (B12/B13: the gateway relay supervised beside
-the tunnel, restarted by the sweep, stopped with it). `scripts/e2e-tunnel-seats.ts`: part A, a real VM and manager on a
-full-auth throwaway broker whose cert names only `broker.test` (+ its gateway IP), through a stand-in wireproxy: a
-sandboxed kit seat answers DMs over the relays (its VM connection goes to `<gateway>:<P>`, never the broker), TLS inside
-the VM verified as broker.test and refused as another name, forwards.json never lists <P>, a killed tunnel client is
-restarted and the seat answers again; part B (`E2E_WG_CONFIG=… E2E_WG_TARGET=… E2E_TLS_SERVERNAME=…`), the real
-WireGuard tunnel to the real broker: the host kit and the linux kit in a VM get the broker's AUTHORIZATION refusal (no
-creds) — TLS verified as its hostname — and an x509 refusal as another name; node in the VM gets INFO + an authorized
-TLS handshake through its 127.0.0.1:<P>. Not exercised end to end: a source outside the VM subnet (unit-tested), a
-bridge torn down and recreated (unit-tested; live VMs kept it up), a sandboxed CLAUDE seat over the relays (same seat
-shell; its mesh dial is unchanged since #187).
 ## Broker link probe
 
 Is the network path to a remote broker healthy? Before this, a guess: on 2026-12-16 a hand-run soak (1726 handshakes,
@@ -362,7 +240,7 @@ the number.
 **One probe** (src/link-probe-broker.ts — not src/link-probe.ts, which is chat's PING on an open connection): DNS,
 TCP, the broker's plaintext NATS `INFO` line, the TLS upgrade verified as the record's `tlsServername` else the URL host,
 close. No CONNECT, no credentials. Raw node sockets, never nats.js, so the broker guard neither counts nor trips on
-it. A tunneled space probes `tls://127.0.0.1:<port>` — what its seats dial. A private CA comes from
+it. A private CA comes from
 `NODE_EXTRA_CA_CERTS` (or `SSL_CERT_FILE`); the keeper is a launchd job, so `paw launchd install` bakes the shell's
 values into every job's env (src/commands/launchd.ts `jobEnv`) — reinstall after setting one, else the keeper's probes
 read `cert rejected` while the seats work. Hard ceiling 10s for the whole probe. The ms is the handshake's; the probe
@@ -373,7 +251,7 @@ every probe, the very line a real Fly EOF leaves. Outcome: `ok` + ms, or one of
 ceiling) · `no route` · `dns failed` · `cert rejected` (verification refused the cert: wrong name, untrusted CA) ·
 `not a broker` (no INFO, or a broker that offers no TLS); the raw step + code stays in the detail.
 
-**The keeper** (src/broker-link.ts `linkProbeSweep`, on the `paw global` tick: started right after the tunnels and
+**The keeper** (src/broker-link.ts `linkProbeSweep`, on the `paw global` tick: started first and
 awaited at the very end, so no other duty waits on it): every REMOTE space whose manager or mailbox of THIS home runs
 here (doctor's row uses the same test) gets 3 probes 2s apart; spaces in parallel; a probe whose 10s ceiling doesn't
 fit before the sweep's 40s cap is never started, so a dead broker can't stretch the tick. At most one sweep per space

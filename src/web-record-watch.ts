@@ -1,13 +1,12 @@
 /**
  * `paw web` follows its space's remote record. The process reads the record's dial facts ONCE — the TLS server-name
  * pins in src/broker-guard-nats.ts at import, the server and the signer root (its creds) in web() — so after
- * `paw mesh add <space> … --force` (a switch to or from a tailnet IP, a WireGuard tunnel, another signer root, a
- * rollback) every `paw web` of that space kept dialing the old server until someone kickstarted its launchd job, and
- * nothing said so.
+ * `paw mesh add <space> … --force` (a switch to or from a tailnet IP, another signer root, a rollback) every `paw web`
+ * of that space kept dialing the old server until someone kickstarted its launchd job, and nothing said so.
  *
  * The baseline is the record broker-guard-nats read at import (the same read the pins came from; a change between that
  * and web() reads as a change). Then a cheap stat of the record every {@link RECORD_POLL_MS} (re-parsed only when its
- * inode/mtime/size move) compares the DIAL facts — server, tlsServername, tunnel, root; local ⇔ remote. Other fields
+ * inode/mtime/size move) compares the DIAL facts — server, tlsServername, root; local ⇔ remote. Other fields
  * (human, flyApp, ts) never trigger. On a change:
  *  - under launchd (XPC_SERVICE_NAME is the web job's label, `dev.cotal.paw-web[.<space>]`, KeepAlive): ONE log line,
  *    then exit — launchd starts it again on the new record;
@@ -29,7 +28,6 @@ export function factsOf(r: RemoteMesh | undefined): string {
   return JSON.stringify({
     server: r.server,
     tlsServername: r.tlsServername ?? null,
-    tunnel: r.tunnel ? { wgConfig: r.tunnel.wgConfig, target: r.tunnel.target } : null,
     root: r.root,
   });
 }
@@ -115,6 +113,6 @@ export function followDialRecord(space: string, o: FollowOpts = {}): () => void 
 
 function describe(facts: string): string {
   if (facts === "local") return "local broker";
-  const f = JSON.parse(facts) as { server: string; tlsServername: string | null; tunnel: { target: string } | null; root: string };
-  return [f.server, f.tlsServername && `as ${f.tlsServername}`, f.tunnel && `via tunnel to ${f.tunnel.target}`, `signer root ${f.root}`].filter(Boolean).join(" ");
+  const f = JSON.parse(facts) as { server: string; tlsServername: string | null; root: string };
+  return [f.server, f.tlsServername && `as ${f.tlsServername}`, `signer root ${f.root}`].filter(Boolean).join(" ");
 }
