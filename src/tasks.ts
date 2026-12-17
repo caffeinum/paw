@@ -233,12 +233,7 @@ export async function listTasks(): Promise<Task[]> {
   const since = new Date(Date.now() - CLOSED_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
   const gen = writes;
   const open = parseTasks(await bdRead(["list", "--json", "-n", "0"]));
-  let closed: Task[] = [];
-  try {
-    closed = parseTasks(await bdRead(["list", "--json", "-n", "0", "--status", "closed", "--closed-after", since]));
-  } catch {
-    /* an older bd without --closed-after: the open list is still the list */
-  }
+  const closed = await listClosedSince(since);
   const tasks = sortTasks([...open, ...closed]);
   // Enrich blocker IDS for the few tasks that have dependencies: `bd list` carries only the COUNT,
   // and a count can't say WHICH open task stands in the way — the one thing the operator needs when
@@ -273,6 +268,49 @@ export async function listTasks(): Promise<Task[]> {
   );
   if (gen === writes) cache = { at: Date.now(), tasks }; // a paw write landed mid-read: these rows may predate it
   return tasks;
+}
+
+/**
+ * The beads closed on or after `since` (YYYY-MM-DD). Only an older bd that has no `--closed-after`
+ * gets [] — a dolt lock or a timeout THROWS: an empty closed list reads as "nothing got done".
+ */
+async function listClosedSince(since: string, opts: { timeoutMs?: number } = {}): Promise<Task[]> {
+  try {
+    return parseTasks(await bdRead(["list", "--json", "-n", "0", "--status", "closed", "--closed-after", since], opts));
+  } catch (e) {
+    if (/unknown flag:? --closed-after/.test((e as Error).message)) return [];
+    throw e;
+  }
+}
+
+/** Each bd read the phone's feed makes gives up here, so a dolt lock surfaces before the phone's own
+ *  45s timeout instead of leaving it waiting on an answer nobody will read. */
+export const FEED_READ_TIMEOUT_MS = 20_000;
+let feedCache: { at: number; gen: number; tasks: Task[] } | undefined;
+let feedLoading: Promise<Task[]> | undefined;
+
+/**
+ * The phone's beads feed list (`GET /api/beads`): open + the closed window, and nothing else — no
+ * blocker `bd show`s, no PR lookups (the feed reads `waitsOn` straight off `bd list`), so a cold read
+ * is two bd calls, not two plus one per dependent bead. Single-flight: two phones polling share one
+ * read. Fresh listTasks rows (a superset) are reused; a failure is thrown, never [].
+ */
+export async function listFeedTasks(): Promise<Task[]> {
+  if (cache && Date.now() - cache.at < TASKS_TTL_MS) return cache.tasks;
+  if (feedCache && feedCache.gen === writes && Date.now() - feedCache.at < TASKS_TTL_MS) return feedCache.tasks;
+  feedLoading ??= (async () => {
+    const gen = writes;
+    const since = new Date(Date.now() - CLOSED_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
+    try {
+      const [open, closed] = await Promise.all([bdRead(["list", "--json", "-n", "0"], { timeoutMs: FEED_READ_TIMEOUT_MS }), listClosedSince(since, { timeoutMs: FEED_READ_TIMEOUT_MS })]);
+      const tasks = sortTasks([...parseTasks(open), ...closed]);
+      if (gen === writes) feedCache = { at: Date.now(), gen, tasks };
+      return tasks;
+    } finally {
+      feedLoading = undefined;
+    }
+  })();
+  return feedLoading;
 }
 
 /**

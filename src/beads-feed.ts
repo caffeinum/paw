@@ -68,10 +68,18 @@ const ms = (iso: string | undefined): number => {
   return Number.isFinite(t) ? t : -Infinity;
 };
 
+/** The bead's own time (updated_at, else created_at) — a time the phone can't read throws here, as a
+ *  502 naming the bead, instead of crashing the phone's render. */
+function stampOf(id: string, updatedAt: string | undefined, createdAt: string | undefined): string {
+  const at = updatedAt ?? createdAt;
+  if (!at) throw new Error(`bead ${id}: bd gave neither updated_at nor created_at`);
+  if (!Number.isFinite(Date.parse(at))) throw new Error(`bead ${id}: bd gave an unreadable time "${at}"`);
+  return at;
+}
+
 function activityOf(t: Task, comments: TaskComment[]): string {
-  let best = t.updatedAt ?? t.createdAt;
+  let best = stampOf(t.id, t.updatedAt, t.createdAt);
   for (const c of comments) if (ms(c.createdAt) > ms(best)) best = c.createdAt;
-  if (!best) throw new Error(`bead ${t.id}: bd gave neither updated_at nor created_at`);
   return best;
 }
 
@@ -211,9 +219,8 @@ export function beadCard(shownJson: string, comments: TaskComment[]): BeadCard {
   const thread = [...comments].sort((a, b) => ms(a.createdAt) - ms(b.createdAt)).map((c) => ({ by: c.author, at: c.createdAt, text: c.text }));
   const updatedAt = str(r.updated_at);
   const createdAt = str(r.created_at);
-  let activityAt = updatedAt ?? createdAt;
+  let activityAt = stampOf(r.id, updatedAt, createdAt);
   for (const c of thread) if (ms(c.at) > ms(activityAt)) activityAt = c.at;
-  if (!activityAt) throw new Error(`bead ${r.id}: bd gave neither updated_at nor created_at`);
   return {
     id: r.id,
     title: r.title,

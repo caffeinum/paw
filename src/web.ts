@@ -102,7 +102,7 @@ import { dropSharedManagerControl, sharedManagerControl } from "./control.ts";
 import { companyService, HttpError, type CompanyService } from "./company-service.ts";
 import { SLUG_RE, operatorName } from "./company.ts";
 import { DialogTail, dialogChannel, dialogDms, namesFrom, type DialogEntry, type RawMessage } from "./dialog.ts";
-import { allComments, closeTask, commentTask, createTaskGetId, listComments, listTasks, showTaskJson, taskPrRows, updateTask } from "./tasks.ts";
+import { allComments, closeTask, commentTask, createTaskGetId, listComments, listFeedTasks, listTasks, showTaskJson, taskPrRows, updateTask } from "./tasks.ts";
 import { homedir } from "node:os";
 import { BEAD_ID, beadCard, buildFeed } from "./beads-feed.ts";
 import { beadsDir } from "./beads-dir.ts";
@@ -364,6 +364,17 @@ export function gate(headers: Record<string, string | string[] | undefined>, por
 const TAILNET_API = new Set(["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe", "/api/beads"]);
 /** `/api/beads/<id>` — one bead for the card. Read-only like /api/beads (GET, else 405). */
 const TAILNET_API_PREFIX = "/api/beads/";
+
+/** How long `/api/beads*` waits on bd before answering 502 — under the phone's 45s (m.js BEADS_TIMEOUT_MS),
+ *  so the phone shows bd's lock as an error instead of timing out on its own. The read runs on (single-flight). */
+export const BEADS_DEADLINE_MS = 40_000;
+function beadsDeadline<T>(read: Promise<T>, what: string, ms = BEADS_DEADLINE_MS): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`paw: bd did not answer for ${what} within ${ms / 1000}s (a dolt lock?)`)), ms);
+  });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
 
 /** Why a tailnet request for `path` is refused, or undefined when the phone may use it. */
 export function tailnetRefusal(path: string): string | undefined {
@@ -1391,18 +1402,12 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           return sendJson(res, 200, { name, pr: prInfo(folder) ?? null });
         }
 
-        // Every open PR across the agents that are actually RUNNING. One endpoint, asked for rarely:
-        // each entry is a `gh` network call, so this leans entirely on git.ts's 60s cache (which caches
-        // MISSES too — the common case is an agent whose branch has no PR, and re-asking GitHub about
-        // those on every sweep is exactly the traffic worth avoiding).
-        //
-        // LIVE agents only, which is what "active agents' cwds" means: a stopped agent's branch is not
-        // work in progress, and including 40 of them would turn a decoration into a rate limit.
         // The phone's beads feed + one bead's card (src/beads-feed.ts). READ-ONLY on every path: no
         // method but GET is answered, so nothing over the tailnet can write to bd. A bd failure is a
-        // 502 with bd's own words — never an empty feed that reads as "nothing needs you". listTasks,
+        // 502 with bd's own words — never an empty feed that reads as "nothing needs you". listFeedTasks,
         // not listTasksSWR: the SWR read swallows a failed refresh and would hand out a 5-minute-old
-        // list stamped with this request's updatedAt.
+        // list stamped with this request's updatedAt. Every bd wait is capped below the phone's own
+        // timeout (BEADS_DEADLINE_MS), so a dolt lock answers as an error the phone can show.
         if (path === "/api/beads" || path.startsWith("/api/beads/")) {
           if (req.method !== "GET") {
             res.setHeader("allow", "GET");
@@ -1410,7 +1415,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           }
           if (path === "/api/beads") {
             try {
-              const [tasks, comments] = await Promise.all([listTasks(), allComments()]);
+              const [tasks, comments] = await beadsDeadline(Promise.all([listFeedTasks(), allComments()]), "the beads feed");
               const home = homedir();
               const dir = beadsDir();
               const workspace = dir === home || dir.startsWith(home + "/") ? "~" + dir.slice(home.length) : dir;
@@ -1427,7 +1432,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           }
           if (!BEAD_ID.test(id)) return sendJson(res, 400, { error: `paw: "${id}" is not a bead id` });
           try {
-            const [shown, comments] = await Promise.all([showTaskJson(id), listComments(id)]);
+            const [shown, comments] = await beadsDeadline(Promise.all([showTaskJson(id), listComments(id)]), `bead ${id}`);
             return sendJson(res, 200, beadCard(shown, comments));
           } catch (e) {
             return sendJson(res, 502, { error: (e as Error).message });
@@ -1560,6 +1565,13 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           }
         }
 
+        // Every open PR across the agents that are actually RUNNING. One endpoint, asked for rarely:
+        // each entry is a `gh` network call, so this leans entirely on git.ts's 60s cache (which caches
+        // MISSES too — the common case is an agent whose branch has no PR, and re-asking GitHub about
+        // those on every sweep is exactly the traffic worth avoiding).
+        //
+        // LIVE agents only, which is what "active agents' cwds" means: a stopped agent's branch is not
+        // work in progress, and including 40 of them would turn a decoration into a rate limit.
         if (path === "/api/prs") {
           const rows = ((await deps.status()).rows as AgentStatus[]).filter((r) => r.live && !!r.folder);
           // EVERY worktree of each live agent's repo, not just the folder the agent sits in (operator's

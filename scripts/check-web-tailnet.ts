@@ -268,7 +268,7 @@ for (const [method, path, body] of [
   const now = new Date().toISOString();
   const list = JSON.stringify([
     { id: "beads-ask1", title: "Approve: 3 runs", status: "open", priority: 2, issue_type: "task", assignee: "aleks", created_by: "qa", created_at: now, updated_at: now, comment_count: 1 },
-    { id: "beads-work", title: "Build it", status: "in_progress", priority: 2, issue_type: "task", assignee: "ux", created_by: "ux", created_at: now, updated_at: now },
+    { id: "beads-work", title: "Build it", status: "in_progress", priority: 2, issue_type: "task", assignee: "ux", created_by: "ux", created_at: now, updated_at: now, dependency_count: 1, dependencies: [{ issue_id: "beads-work", depends_on_id: "beads-ask1", type: "related" }] },
   ]);
   const exportLine = JSON.stringify({ id: "beads-ask1", comments: [{ author: "qa", text: "please", created_at: now }] });
   const show = JSON.stringify([{ id: "beads-ask1", title: "Approve: 3 runs", status: "open", priority: 2, issue_type: "task", assignee: "aleks", created_by: "qa", created_at: now, updated_at: now, description: "d" }]);
@@ -279,7 +279,7 @@ for (const [method, path, body] of [
   writeFileSync(join(bdBin, "comments.json"), comments);
   writeFileSync(
     join(bdBin, "bd"),
-    `#!/bin/sh\nd="$(dirname "$0")"\necho "$*" >> "$d/argv.log"\nif [ -e "$d/fail" ]; then echo "database is locked (dolt)" >&2; exit 1; fi\ncase "$1" in\n  list) case "$*" in *closed*) echo '[]';; *) cat "$d/list.json";; esac;;\n  export) cat "$d/export.jsonl";;\n  show) cat "$d/show.json";;\n  comments) cat "$d/comments.json";;\n  *) echo "stub bd: unexpected $1" >&2; exit 2;;\nesac\n`,
+    `#!/bin/sh\nd="$(dirname "$0")"\necho "$*" >> "$d/argv.log"\nif [ -e "$d/fail" ]; then echo "database is locked (dolt)" >&2; exit 1; fi\ncase "$*" in *closed-after*) if [ -e "$d/failclosed" ]; then echo "database is locked (dolt)" >&2; exit 1; fi; if [ -e "$d/oldbd" ]; then echo "Error: unknown flag: --closed-after" >&2; exit 1; fi;; esac\ncase "$1" in\n  list) case "$*" in *closed*) echo '[]';; *) cat "$d/list.json";; esac;;\n  export) cat "$d/export.jsonl";;\n  show) cat "$d/show.json";;\n  comments) cat "$d/comments.json";;\n  *) echo "stub bd: unexpected $1" >&2; exit 2;;\nesac\n`,
     { mode: 0o755 },
   );
   writeFileSync(failFlag, "");
@@ -296,6 +296,16 @@ for (const [method, path, body] of [
     const failedCard = await http(port, "GET", "/api/beads/beads-ask1", T);
     assert(failedCard.status >= 500 && /locked/.test(failedCard.body), `tailnet: bd failing on the card → ${failedCard.status} with an error`);
     rmSync(failFlag);
+    // Only the CLOSED read failing (a dolt lock mid-feed) is still a failure — never a 200 with an empty Done.
+    writeFileSync(join(bdBin, "failclosed"), "");
+    const lockedClosed = await http(port, "GET", "/api/beads", T);
+    assert(lockedClosed.status >= 500 && /locked/.test(lockedClosed.body) && !/doneTotal/.test(lockedClosed.body), `tailnet: the closed-beads read failing → ${lockedClosed.status} with bd's words, not "Done today 0"`);
+    rmSync(join(bdBin, "failclosed"));
+    // …while a bd too old for --closed-after is the one case where "no closed list" is the honest answer.
+    writeFileSync(join(bdBin, "oldbd"), "");
+    const old = await http(port, "GET", "/api/beads", T);
+    assert(old.status === 200 && (JSON.parse(old.body) as { doneTotal?: number }).doneTotal === 0, `tailnet: a bd without --closed-after → 200, Done empty (${old.status})`);
+    rmSync(join(bdBin, "oldbd"));
 
     const r = await http(port, "GET", "/api/beads", T);
     const feed = JSON.parse(r.body) as { needsYou?: Array<{ id: string; verb?: string; latest?: { text: string } }>; active?: Array<{ id: string }>; workspace?: string };
@@ -317,6 +327,7 @@ for (const [method, path, body] of [
     assert((await http(port, "GET", "/api/tasks", T)).status === 403, "tailnet: GET /api/tasks stays loopback-only");
     assert((await http(port, "POST", "/api/tasks", { ...T, ...json }, JSON.stringify({ op: "close", id: "beads-ask1" }))).status === 403, "tailnet: POST /api/tasks stays loopback-only");
     const argv = readFileSync(argvLog, "utf8").trim().split("\n");
+    assert(argv.filter((a) => a.startsWith("show ")).every((a) => a.startsWith("show beads-ask1 ")), `the feed runs no per-bead bd show (only the card does): ${argv.filter((a) => a.startsWith("show ")).join(" | ")}`);
     const writes = argv.filter((a) => /^(create|update|close|comment|delete|reopen|dep|label|edit)\b/.test(a));
     assert(argv.length > 0 && writes.length === 0, `the stub bd saw only reads (${[...new Set(argv.map((a) => a.split(" ")[0]))].join(", ")})${writes.length ? ` — WRITES: ${writes.join(" | ")}` : ""}`);
   } finally {

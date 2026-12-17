@@ -278,16 +278,27 @@ export function previewOf(row) {
   return row.description ? { by: undefined, text: oneLine(row.description) } : undefined;
 }
 
-/** Seen-state is `{ [id]: { at: activityAt, n: commentCount } }` (localStorage on the phone). */
+/** "just now" / "5m ago" — {@link relTime} in a sentence. */
+export function ago(iso, now = Date.now()) {
+  const r = relTime(iso, now);
+  return r === "now" ? "just now" : `${r} ago`;
+}
+
+/**
+ * Seen-state (localStorage on the phone): `{ since, beads: { [id]: { at: activityAt, n: commentCount } } }`.
+ * `since` is the first feed's time — a bead with no entry counts as seen up to it. The feed sends only
+ * the newest 200 needs-you rows of maybe 500, so the rest have no entry; without `since`, each one that
+ * slid into the 200 when a newer bead closed would read as new.
+ */
 export function isUnseen(row, seen) {
-  const s = seen?.[row.id];
-  return !s || Date.parse(row.activityAt) > Date.parse(s.at);
+  const at = seen?.beads?.[row.id]?.at ?? seen?.since;
+  return !at || Date.parse(row.activityAt) > Date.parse(at);
 }
 
 /** The red count on an unseen row: comments since you last opened it (a new bead with none = 1). */
 export function unseenCount(row, seen) {
   if (!isUnseen(row, seen)) return 0;
-  const before = seen?.[row.id]?.n ?? 0;
+  const before = seen?.beads?.[row.id]?.n ?? 0;
   return Math.max(1, row.commentCount - before);
 }
 
@@ -296,17 +307,40 @@ export function beadsBadge(feed, seen) {
   return (feed?.needsYou ?? []).filter((r) => isUnseen(r, seen)).length;
 }
 
-/** Opening a bead marks what it showed as seen. Returns a new object. */
+/** Opening a bead marks what it showed as seen (`row` = a feed row or the card: id, activityAt,
+ *  commentCount). Never moves an entry back in time. Returns a new object. */
 export function markSeen(seen, row) {
-  return { ...seen, [row.id]: { at: row.activityAt, n: row.commentCount } };
+  const had = seen?.beads?.[row.id];
+  if (had && Date.parse(had.at) >= Date.parse(row.activityAt) && had.n >= row.commentCount) return seen;
+  const at = had && Date.parse(had.at) > Date.parse(row.activityAt) ? had.at : row.activityAt;
+  return { ...seen, beads: { ...seen?.beads, [row.id]: { at, n: Math.max(row.commentCount, had?.n ?? 0) } } };
 }
 
-/** The first feed this phone ever loads is the baseline: everything on it counts as seen, so the badge
- *  starts at what is NEW, not at every ask ever filed. */
+/** The first feed this phone ever loads is the baseline: everything on it — and everything older than
+ *  it that it left out — counts as seen, so the badge starts at what is NEW, not at every ask ever filed. */
 export function baselineSeen(feed) {
-  let seen = {};
+  let seen = { since: feed.updatedAt, beads: {} };
   for (const r of [...(feed?.needsYou ?? []), ...(feed?.active ?? [])]) seen = markSeen(seen, r);
   return seen;
+}
+
+/** Entries kept for beads the feed no longer carries (closed, or past the 200 cut). */
+export const SEEN_KEEP = 1000;
+
+/**
+ * Seen-state without dead weight: an entry for a bead the feed doesn't carry goes once `since` already
+ * says the same (its time ≤ since); past {@link SEEN_KEEP} such entries, the oldest go. Entries for
+ * beads on the feed always stay. Returns `seen` itself when nothing changed.
+ */
+export function pruneSeen(seen, feed) {
+  const on = new Set([...(feed?.needsYou ?? []), ...(feed?.active ?? []), ...(feed?.done ?? [])].map((r) => r.id));
+  const since = Date.parse(seen.since);
+  const off = Object.entries(seen.beads ?? {}).filter(([id]) => !on.has(id));
+  const keep = off.filter(([, s]) => !(Date.parse(s.at) <= since)).sort((a, b) => Date.parse(b[1].at) - Date.parse(a[1].at)).slice(0, SEEN_KEEP);
+  if (keep.length === off.length) return seen;
+  const drop = new Set(off.map(([id]) => id));
+  for (const [id] of keep) drop.delete(id);
+  return { ...seen, beads: Object.fromEntries(Object.entries(seen.beads).filter(([id]) => !drop.has(id))) };
 }
 
 /** Beads closed today (local day of `now`). */

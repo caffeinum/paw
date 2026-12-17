@@ -7,7 +7,7 @@ import { md } from "./md.js";
 import { loadRead, saveRead, messageKey, safeCursor } from "./read-state.js";
 import { priorEcho, survivingPending } from "./pending.js";
 import { chatWith, composeWithImages, listTime, mergeEntry, peelAttachments, plainError, runPositions, stampLabel, statusOf, threads, groupStarts } from "./m-model.js";
-import { agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, idPrefixOf, isUnseen, markSeen, previewOf, relTime, shortId, statusWord, unseenCount } from "./m-model.js";
+import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, idPrefixOf, isUnseen, markSeen, previewOf, pruneSeen, relTime, shortId, statusWord, unseenCount } from "./m-model.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -65,7 +65,7 @@ const state = {
   feedFetching: undefined,
   feedAt: 0,
   /** Seen-state for the unseen badges; undefined until the first feed sets the baseline. */
-  seen: readJson(SEEN),
+  seen: seenFrom(readJson(SEEN)),
   /** id → { data } | { error } for the bead card. */
   cards: new Map(),
   needsOpen: false,
@@ -74,6 +74,15 @@ const state = {
   agentFilter: "",
   beadsScroll: 0,
 };
+
+/** A stored seen-state, or undefined (→ the next feed is a new baseline) when it predates `since`. */
+function seenFrom(stored) {
+  if (stored === undefined) return undefined;
+  if (typeof stored?.since === "string" && stored.beads && typeof stored.beads === "object") return stored;
+  console.error("m: stored beads seen-state has no baseline time — starting a new baseline");
+  localStorage.removeItem(SEEN);
+  return undefined;
+}
 
 function readJson(key) {
   const raw = localStorage.getItem(key);
@@ -138,6 +147,7 @@ function fetchFeed() {
       state.feedError = "";
       localStorage.setItem(FEED_CACHE, JSON.stringify(feed));
       if (!state.seen) saveSeen(baselineSeen(feed));
+      else if (pruneSeen(state.seen, feed) !== state.seen) saveSeen(pruneSeen(state.seen, feed));
     } catch (e) {
       state.feedError = e.message;
     } finally {
@@ -391,7 +401,7 @@ const titleRest = (r) => (r.verb && r.verb !== "Asks" ? r.title.replace(VERB_PRE
 
 function presenceOf(name) {
   const st = statusOf(state.rows.find((r) => r.name === name));
-  return `<span class="pr ${st}">${STATUS_WORD[st]}</span>`;
+  return `<span class="pr ${st}"><span>${STATUS_WORD[st]}</span></span>`;
 }
 
 function who(name, prefix, bold) {
@@ -434,20 +444,25 @@ function doneRow(r, now, prefix) {
   const agent = agentOf(r, state.feed.me);
   return `<button type="button" class="sr" data-bead="${esc(r.id)}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx">
     <span class="t clamp2">${esc(r.title)}</span>
-    <span class="s">${agent ? `${who(agent, prefix)}<span>·</span>` : ""}<span>done ${esc(relTime(r.closedAt, now))} ago</span></span></span>${CHEVRON}</span></button>`;
+    <span class="s">${agent ? `${who(agent, prefix)}<span>·</span>` : ""}<span>done ${esc(ago(r.closedAt, now))}</span></span></span>${CHEVRON}</span></button>`;
 }
 
-/** The feed's beads in screen order, folded sections unfolded — the card's up/down arrows walk them. */
+/** What the Beads tab shows, section by section, as folded/filtered right now. */
+function shownSections(f, now) {
+  const all = f.active.filter((r) => !state.agentFilter || agentOf(r, f.me) === state.agentFilter);
+  return {
+    needs: state.needsOpen ? f.needsYou : f.needsYou.slice(0, NEEDS_FOLDED),
+    active: state.activeOpen || state.agentFilter ? all : all.slice(0, ACTIVE_FOLDED),
+    today: doneToday(f, now),
+  };
+}
+
+/** The beads on screen, in screen order — the card's up/down arrows walk exactly these. */
 function visibleBeads() {
   const f = state.feed;
   if (!f) return [];
-  const active = f.active.filter((r) => !state.agentFilter || agentOf(r, f.me) === state.agentFilter);
-  return [...f.needsYou, ...active, ...f.done];
-}
-
-function shownActive(f) {
-  const all = f.active.filter((r) => !state.agentFilter || agentOf(r, f.me) === state.agentFilter);
-  return state.activeOpen || state.agentFilter ? all : all.slice(0, ACTIVE_FOLDED);
+  const { needs, active, today } = shownSections(f, Date.now());
+  return [...needs, ...active, ...(state.doneOpen ? today : [])];
 }
 
 let beadsHtml = "";
@@ -455,21 +470,19 @@ function renderBeads() {
   const f = state.feed;
   const now = Date.now();
   const err = state.feedError
-    ? `<div class="gerr" title="${esc(state.feedError)}">Couldn't load beads — ${esc(plainError(state.feedError))}${f ? `. Showing the list from ${relTime(f.updatedAt, now) === "now" ? "just now" : `${esc(relTime(f.updatedAt, now))} ago`}.` : ""}</div>`
+    ? `<div class="gerr" title="${esc(state.feedError)}">Couldn't load beads — ${esc(plainError(state.feedError))}${f ? `. Showing the list from ${esc(ago(f.updatedAt, now))}.` : ""}</div>`
     : "";
   let html;
   if (!f) html = err || `<div class="gempty">Loading beads…</div>`;
   else {
     const prefix = idPrefixOf(f);
     const unseen = f.needsYou.filter((r) => isUnseen(r, state.seen)).length;
-    const needs = state.needsOpen ? f.needsYou : f.needsYou.slice(0, NEEDS_FOLDED);
     const more = f.needsYouTotal > NEEDS_FOLDED ? `<button type="button" class="m" data-needs>${state.needsOpen ? "Show less" : `See all ${f.needsYouTotal}`}</button>` : "";
     const agents = agentsIn(f.active, f.me);
     if (state.agentFilter && !agents.includes(state.agentFilter)) state.agentFilter = "";
-    const active = shownActive(f);
+    const { needs, active, today } = shownSections(f, now);
     const foldable = !state.agentFilter && f.active.length > ACTIVE_FOLDED;
     const filter = `<span class="m">${state.agentFilter ? esc(agentLabel(state.agentFilter, prefix)) : "All agents"} ${UPDOWN}<select data-agent aria-label="Filter by agent"><option value="">All agents</option>${agents.map((a) => `<option value="${esc(a)}"${a === state.agentFilter ? " selected" : ""}>${esc(agentLabel(a, prefix))}</option>`).join("")}</select></span>`;
-    const today = doneToday(f, now);
     const activeCount = state.agentFilter ? active.length : f.activeTotal;
     html =
       err +
@@ -479,7 +492,9 @@ function renderBeads() {
       `<div class="gh"><span>Active now · ${activeCount} · 72h</span>${agents.length ? filter : ""}</div>` +
       (active.length ? `<div class="grid">${active.map((r) => tile(r, now, prefix)).join("")}</div>` : `<div class="gs"><div class="gempty">Nothing in progress in the last 72 hours.</div></div>`) +
       (foldable ? `<div class="gf"><button type="button" class="more" data-active>${state.activeOpen ? "Show fewer" : `Show all ${f.active.length}`}</button></div>` : "") +
-      `<div class="gs last"><button type="button" class="sr one" data-done aria-expanded="${state.doneOpen}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx"><span class="t">Done today</span></span><span class="val">${today.length}</span>${state.doneOpen ? CHEVRON.replace('class="chev"', 'class="chev" style="transform:rotate(90deg)"') : CHEVRON}</span></button>${state.doneOpen ? today.map((r) => doneRow(r, now, prefix)).join("") : ""}</div>` +
+      (today.length
+        ? `<div class="gs last"><button type="button" class="sr one" data-done aria-expanded="${state.doneOpen}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx"><span class="t">Done today</span></span><span class="val">${today.length}</span>${state.doneOpen ? CHEVRON.replace('class="chev"', 'class="chev" style="transform:rotate(90deg)"') : CHEVRON}</span></button>${state.doneOpen ? today.map((r) => doneRow(r, now, prefix)).join("") : ""}</div>`
+        : `<div class="gs last"><div class="sr one"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx"><span class="t">Done today</span></span><span class="val">0</span></span></div></div>`) +
       `<div class="gf">${esc(f.workspace)} · ${f.total} beads · updated ${esc(listTime(Date.parse(f.updatedAt), now))}</div>`;
   }
   if (html !== beadsHtml) $("beads").innerHTML = beadsHtml = html;
@@ -494,6 +509,8 @@ async function loadCard(id) {
   try {
     const data = await api(`/api/beads/${encodeURIComponent(id)}`, {}, BEADS_TIMEOUT_MS);
     state.cards.set(id, { data });
+    // What the card showed is newer than the feed row it was opened from (up to a poll old).
+    if (state.bead === id && state.seen) saveSeen(markSeen(state.seen, { id, activityAt: data.activityAt, commentCount: data.comments.length }));
   } catch (e) {
     state.cards.set(id, { error: e.message });
   }
@@ -526,7 +543,7 @@ function renderBead() {
       : [];
     html =
       `<div class="subj"><h2>${verb ? `<span class="v" style="color:${vcolor}">${esc(verb)}:</span> ${esc(titleRest({ ...b, verb }))}` : esc(b.title)}</h2>` +
-      `<div class="meta"><span class="st" style="color:${scolor}">${esc(statusWord(b.status))}</span>${agent ? `<span>·</span><span class="ag">${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>·</span><span>${esc(relTime(b.activityAt, now))} ago</span></div>` +
+      `<div class="meta"><span class="st" style="color:${scolor}">${esc(statusWord(b.status))}</span>${agent ? `<span>·</span><span class="ag">${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>·</span><span>${esc(ago(b.activityAt, now))}</span></div>` +
       `<div class="sub">${facts}</div>${links.map((l) => `<div class="sub">${l}</div>`).join("")}</div>`;
     if (d)
       html += cardMessages(d)
