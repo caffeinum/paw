@@ -61,6 +61,7 @@ awk -v t="$timeout" '
 
 [ "$(grep -cx "  timeout: $timeout" "$tmp")" -eq 1 ] || fail "the derived config does not carry exactly one 'timeout: $timeout'"
 "$bundled" -t -c "$tmp" >&2 || fail "nats-server rejected the derived config (from $conf)"
+[ ! -d "$derived" ] || fail "$derived is a directory, expected the derived config file"
 mv -f "$tmp" "$derived"
 trap - EXIT
 
