@@ -511,6 +511,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   login gets in, a proxied request can never pass as loopback, and an ALLOWLIST of routes applies — `/api/bash`
   stays off there, as does anything that runs commands, changes agents' lifecycle or reads files beyond your own
   attachments. `check:web-tailnet`. → [web.md#paw-web](docs/notes/web.md#paw-web), [web.md#phone-tailnet](docs/notes/web.md#phone-tailnet)
+- `src/beads-feed.ts` + `/m`'s Beads tab — `GET /api/beads` (needs you / active 72h / done 7d, activity-sorted) and
+  `GET /api/beads/<id>` (every comment, ascending), on the tailnet GET-only (else 405); bd failure = 502, never an empty
+  feed; seen baseline = first feed. → [web.md#beads-tab-2026-12-17](docs/notes/web.md#beads-tab-2026-12-17)
 - `src/push.ts` + `web/app/sw.js` — Web Push for `/m`, hand-rolled (RFC 8291 aes128gcm + VAPID on node:crypto): keys +
   subscriptions 0600 in `spaces/<s>/push/` (wrong mode refused), only the `--tailnet-host` daemon sends, live tap only,
   inbound DMs only, suppressed while a phone reports that chat visible (<40s), 404/410 prune; endpoints only on known push

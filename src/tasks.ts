@@ -491,6 +491,11 @@ export async function listComments(id: string): Promise<TaskComment[]> {
   return parseComments(await bdRead(["comments", id, "--json"], { urgent: true }));
 }
 
+/** `bd show <id> --json` verbatim, on the read lane and urgent (the phone's bead card is waiting). */
+export async function showTaskJson(id: string): Promise<string> {
+  return bdRead(["show", id, "--json"], { urgent: true });
+}
+
 /** `--force`: every paw close is the operator's deliberate call, and bd ≥1.3.1 refuses to close a bead
  *  assigned to anyone but the actor. It also overrides bd's open-blocker, pinned and gate refusals. */
 export async function closeTask(id: string, reason?: string, actor?: string): Promise<void> {

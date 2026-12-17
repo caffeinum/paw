@@ -7,6 +7,7 @@ import { md } from "./md.js";
 import { loadRead, saveRead, messageKey, safeCursor } from "./read-state.js";
 import { priorEcho, survivingPending } from "./pending.js";
 import { chatWith, composeWithImages, listTime, mergeEntry, peelAttachments, plainError, runPositions, stampLabel, statusOf, threads, groupStarts } from "./m-model.js";
+import { agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, idPrefixOf, isUnseen, markSeen, previewOf, relTime, shortId, statusWord, unseenCount } from "./m-model.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -22,6 +23,15 @@ const PONG_MS = 10_000;
 const RESUME_RECONNECT_MS = 5_000;
 const PUSH_DISMISSED = "paw.m.push-dismissed";
 const DRAFT = (name) => `paw.m.draft.${name}`;
+const FEED_CACHE = "paw.m.beads.feed";
+const SEEN = "paw.m.beads.seen";
+/** bd can sit on a dolt lock for seconds; the feed waits longer than a chat call. */
+const BEADS_TIMEOUT_MS = 45_000;
+const FEED_EVERY_MS = 60_000;
+/** Rows shown in Needs you before "See all". */
+const NEEDS_FOLDED = 3;
+/** Tiles shown in Active now before "Show all" (an agent filter shows all of that agent's). */
+const ACTIVE_FOLDED = 4;
 
 const state = {
   space: undefined,
@@ -46,7 +56,36 @@ const state = {
   fetchedAt: 0,
   listScroll: 0,
   pushError: "",
+  /** "chats" | "beads" — the list screen's segment (#/beads). */
+  tab: "chats",
+  /** The bead on screen (#/b/<id>). */
+  bead: undefined,
+  feed: readJson(FEED_CACHE),
+  feedError: "",
+  feedFetching: undefined,
+  feedAt: 0,
+  /** Seen-state for the unseen badges; undefined until the first feed sets the baseline. */
+  seen: readJson(SEEN),
+  /** id → { data } | { error } for the bead card. */
+  cards: new Map(),
+  needsOpen: false,
+  activeOpen: false,
+  doneOpen: false,
+  agentFilter: "",
+  beadsScroll: 0,
 };
+
+function readJson(key) {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    console.error(`m: dropping unreadable ${key}:`, e);
+    localStorage.removeItem(key);
+    return undefined;
+  }
+}
 
 /* ── data ─────────────────────────────────────────────────────────────────────────────────────── */
 
@@ -87,6 +126,32 @@ function refetch() {
     markRead();
   })();
   return state.fetching;
+}
+
+/** The beads feed: one read at a time. A failure is kept on screen beside the last good feed (marked
+ *  with its age), never turned into an empty list. */
+function fetchFeed() {
+  state.feedFetching ??= (async () => {
+    try {
+      const feed = await api("/api/beads", {}, BEADS_TIMEOUT_MS);
+      state.feed = feed;
+      state.feedError = "";
+      localStorage.setItem(FEED_CACHE, JSON.stringify(feed));
+      if (!state.seen) saveSeen(baselineSeen(feed));
+    } catch (e) {
+      state.feedError = e.message;
+    } finally {
+      state.feedFetching = undefined;
+      state.feedAt = Date.now();
+    }
+    render();
+  })();
+  return state.feedFetching;
+}
+
+function saveSeen(seen) {
+  state.seen = seen;
+  localStorage.setItem(SEEN, JSON.stringify(seen));
 }
 
 function sendFrame(frame) {
@@ -172,6 +237,7 @@ function wake() {
   connect();
   sendPresence();
   if (!state.fetching && Date.now() - state.fetchedAt > 1000) void refetch();
+  if (Date.now() - state.feedAt > 15_000) void fetchFeed();
 }
 
 /** Opening a chat reads its inbound messages; the shared cursor only moves as far as is safe for
@@ -288,7 +354,202 @@ function renderList() {
       (!state.loaded ? `<div class="empty">${state.error ? esc(plainError(state.error)) : "Loading…"}</div>` : `<div class="empty">No agents yet.</div>`));
   // Rebuilding on every 10s status frame would eat a tap that straddles the swap.
   if (html !== listHtml) $("threads").innerHTML = listHtml = html;
+  const beads = state.tab === "beads";
+  $("list").classList.toggle("beads", beads);
+  $("threads").hidden = beads;
+  $("beads").hidden = !beads;
+  $("tabChats").classList.toggle("on", !beads);
+  $("tabBeads").classList.toggle("on", beads);
+  $("tabChats").setAttribute("aria-selected", String(!beads));
+  $("tabBeads").setAttribute("aria-selected", String(beads));
+  const badge = state.feed && state.seen ? beadsBadge(state.feed, state.seen) : 0;
+  $("beadsBadge").textContent = badge ? String(badge) : "";
+  if (beads) renderBeads();
   renderConn();
+}
+
+/* ── beads ────────────────────────────────────────────────────────────────────────────────────── */
+
+const ICON = {
+  hand: '<path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4a1.5 1.5 0 0 1 3 0v7M14 10.5V5.5a1.5 1.5 0 0 1 3 0V14c0 3.5-2.5 6-6 6s-4.5-1.6-6-4l-2-3.3a1.4 1.4 0 0 1 2.3-1.6L8 14"/>',
+  bolt: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  block: '<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/>',
+  dots: '<circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/>',
+  flag: '<path d="M6 21V4M6 4h11l-2.5 4.5L17 13H6"/>',
+  reply: '<path d="M10 5 4 11l6 6M4 11h10a6 6 0 0 1 6 6v2"/>',
+};
+const ic = (name, style = "") => `<svg class="i" viewBox="0 0 24 24"${style ? ` style="${style}"` : ""}>${ICON[name]}</svg>`;
+const BUBBLE = '<svg class="i" viewBox="0 0 16 16"><path d="M8 2.2c3.4 0 6 2.2 6 5s-2.6 5-6 5c-.7 0-1.4-.1-2-.3L2.8 13.3l.9-2.6C2.6 9.8 2 8.6 2 7.2c0-2.8 2.6-5 6-5Z"/></svg>';
+const CHEVRON = '<svg class="chev" viewBox="0 0 8 13"><path d="M1.5 1.5 6.5 6.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const UPDOWN = '<svg class="i" viewBox="0 0 12 16" style="width:9px;height:12px"><path d="M3 5.5 6 2.5l3 3M3 10.5l3 3 3-3"/></svg>';
+const VERB_STYLE = { Asks: ["var(--ios-blue)", "hand"], Decide: ["var(--ios-orange)", "flag"], Approve: ["var(--ios-green)", "check"] };
+const STATUS_STYLE = { in_progress: ["var(--ios-orange)", "bolt"], blocked: ["var(--ios-red)", "block"], closed: ["var(--ios-green)", "check"] };
+const statusStyle = (status) => STATUS_STYLE[status] ?? ["var(--ios-gray)", "dots"];
+const VERB_PREFIX = /^(Decide|Approve)\b\s*:?\s*/;
+const titleRest = (r) => (r.verb && r.verb !== "Asks" ? r.title.replace(VERB_PREFIX, "") : r.title);
+
+function presenceOf(name) {
+  const st = statusOf(state.rows.find((r) => r.name === name));
+  return `<span class="pr ${st}">${STATUS_WORD[st]}</span>`;
+}
+
+function who(name, prefix, bold) {
+  if (!name) return "";
+  const label = esc(agentLabel(name, prefix));
+  return (bold ? `<b>${label}</b>` : `<span style="color:var(--lbl)">${label}</span>`) + presenceOf(name);
+}
+
+function previewHtml(r, prefix) {
+  const mine = r.waitsOnYou?.length ? `<span class="wt">waits on your ${r.waitsOnYou.map((id) => esc(shortId(id))).join(", ")}</span>` : "";
+  const other = !mine && r.waitsOn?.length ? `<span class="wt">waits on ${r.waitsOn.map((id) => esc(shortId(id))).join(", ")}</span>` : "";
+  const pv = previewOf(r);
+  const text = pv ? (pv.by ? `${esc(agentLabel(pv.by, prefix))}: ` : "") + esc(pv.text) : "";
+  return [mine || other, text].filter(Boolean).join(" · ");
+}
+
+function needRow(r, now, prefix) {
+  const [color, icon] = VERB_STYLE[r.verb] ?? VERB_STYLE.Asks;
+  const n = unseenCount(r, state.seen);
+  const [scolor] = statusStyle(r.status);
+  const cm = r.commentCount ? `<span class="cm">${BUBBLE}${r.commentCount}</span>` : "";
+  return `<button type="button" class="sr" data-bead="${esc(r.id)}"><span class="sq" style="background:${color}">${ic(icon)}</span><span class="in"><span class="tx">
+    <span class="t clamp2"><span class="v">${esc(r.verb)}: </span>${esc(titleRest(r))}</span>
+    <span class="s"><span style="color:${scolor}">${esc(statusWord(r.status))}</span>${agentOf(r, state.feed.me) ? `<span>·</span>${who(agentOf(r, state.feed.me), prefix)}` : ""}${cm}<span>· ${esc(relTime(r.activityAt, now))}</span></span>
+    <span class="p clamp1">${previewHtml(r, prefix)}</span></span>${n ? `<span class="bdg">${n}</span>` : ""}${CHEVRON}</span></button>`;
+}
+
+function tile(r, now, prefix) {
+  const [color, icon] = statusStyle(r.status);
+  const agent = agentOf(r, state.feed.me);
+  const cm = r.commentCount ? `<span class="cm">${BUBBLE}${r.commentCount}</span>` : "";
+  return `<button type="button" class="tl ${esc(r.status)}" data-bead="${esc(r.id)}">
+    <span class="top"><span class="sg" style="background:${color}">${ic(icon)}</span><span style="color:${color};font-weight:600">${esc(statusWord(r.status))}</span><span class="w">${esc(relTime(r.activityAt, now))}</span></span>
+    <span class="t">${esc(r.title)}</span>
+    <span class="ag">${who(agent, prefix, true)}${cm}</span>
+    <span class="p clamp1">${previewHtml(r, prefix)}</span></button>`;
+}
+
+function doneRow(r, now, prefix) {
+  const agent = agentOf(r, state.feed.me);
+  return `<button type="button" class="sr" data-bead="${esc(r.id)}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx">
+    <span class="t clamp2">${esc(r.title)}</span>
+    <span class="s">${agent ? `${who(agent, prefix)}<span>·</span>` : ""}<span>done ${esc(relTime(r.closedAt, now))} ago</span></span></span>${CHEVRON}</span></button>`;
+}
+
+/** The feed's beads in screen order, folded sections unfolded — the card's up/down arrows walk them. */
+function visibleBeads() {
+  const f = state.feed;
+  if (!f) return [];
+  const active = f.active.filter((r) => !state.agentFilter || agentOf(r, f.me) === state.agentFilter);
+  return [...f.needsYou, ...active, ...f.done];
+}
+
+function shownActive(f) {
+  const all = f.active.filter((r) => !state.agentFilter || agentOf(r, f.me) === state.agentFilter);
+  return state.activeOpen || state.agentFilter ? all : all.slice(0, ACTIVE_FOLDED);
+}
+
+let beadsHtml = "";
+function renderBeads() {
+  const f = state.feed;
+  const now = Date.now();
+  const err = state.feedError
+    ? `<div class="gerr" title="${esc(state.feedError)}">Couldn't load beads — ${esc(plainError(state.feedError))}${f ? `. Showing the list from ${relTime(f.updatedAt, now) === "now" ? "just now" : `${esc(relTime(f.updatedAt, now))} ago`}.` : ""}</div>`
+    : "";
+  let html;
+  if (!f) html = err || `<div class="gempty">Loading beads…</div>`;
+  else {
+    const prefix = idPrefixOf(f);
+    const unseen = f.needsYou.filter((r) => isUnseen(r, state.seen)).length;
+    const needs = state.needsOpen ? f.needsYou : f.needsYou.slice(0, NEEDS_FOLDED);
+    const more = f.needsYouTotal > NEEDS_FOLDED ? `<button type="button" class="m" data-needs>${state.needsOpen ? "Show less" : `See all ${f.needsYouTotal}`}</button>` : "";
+    const agents = agentsIn(f.active, f.me);
+    if (state.agentFilter && !agents.includes(state.agentFilter)) state.agentFilter = "";
+    const active = shownActive(f);
+    const foldable = !state.agentFilter && f.active.length > ACTIVE_FOLDED;
+    const filter = `<span class="m">${state.agentFilter ? esc(agentLabel(state.agentFilter, prefix)) : "All agents"} ${UPDOWN}<select data-agent aria-label="Filter by agent"><option value="">All agents</option>${agents.map((a) => `<option value="${esc(a)}"${a === state.agentFilter ? " selected" : ""}>${esc(agentLabel(a, prefix))}</option>`).join("")}</select></span>`;
+    const today = doneToday(f, now);
+    const activeCount = state.agentFilter ? active.length : f.activeTotal;
+    html =
+      err +
+      `<div class="gh"><span>Needs you${unseen ? ` · ${unseen} unseen` : ` · ${f.needsYouTotal}`}</span>${more}</div>` +
+      `<div class="gs">${needs.map((r) => needRow(r, now, prefix)).join("") || `<div class="gempty">Nothing needs you.</div>`}</div>` +
+      (state.needsOpen && f.needsYouTotal > f.needsYou.length ? `<div class="gf">The newest ${f.needsYou.length} of ${f.needsYouTotal}.</div>` : "") +
+      `<div class="gh"><span>Active now · ${activeCount} · 72h</span>${agents.length ? filter : ""}</div>` +
+      (active.length ? `<div class="grid">${active.map((r) => tile(r, now, prefix)).join("")}</div>` : `<div class="gs"><div class="gempty">Nothing in progress in the last 72 hours.</div></div>`) +
+      (foldable ? `<div class="gf"><button type="button" class="more" data-active>${state.activeOpen ? "Show fewer" : `Show all ${f.active.length}`}</button></div>` : "") +
+      `<div class="gs last"><button type="button" class="sr one" data-done aria-expanded="${state.doneOpen}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx"><span class="t">Done today</span></span><span class="val">${today.length}</span>${state.doneOpen ? CHEVRON.replace('class="chev"', 'class="chev" style="transform:rotate(90deg)"') : CHEVRON}</span></button>${state.doneOpen ? today.map((r) => doneRow(r, now, prefix)).join("") : ""}</div>` +
+      `<div class="gf">${esc(f.workspace)} · ${f.total} beads · updated ${esc(listTime(Date.parse(f.updatedAt), now))}</div>`;
+  }
+  if (html !== beadsHtml) $("beads").innerHTML = beadsHtml = html;
+}
+
+function feedRow(id) {
+  const f = state.feed;
+  return f && [...f.needsYou, ...f.active, ...f.done].find((r) => r.id === id);
+}
+
+async function loadCard(id) {
+  try {
+    const data = await api(`/api/beads/${encodeURIComponent(id)}`, {}, BEADS_TIMEOUT_MS);
+    state.cards.set(id, { data });
+  } catch (e) {
+    state.cards.set(id, { error: e.message });
+  }
+  if (state.bead === id) renderBead();
+}
+
+function renderBead() {
+  const id = state.bead;
+  const row = feedRow(id);
+  const got = state.cards.get(id);
+  const b = got?.data ?? row;
+  const now = Date.now();
+  const me = state.feed?.me;
+  const prefix = state.feed ? idPrefixOf(state.feed) : id.slice(0, id.indexOf("-") + 1);
+  let html = "";
+  if (b) {
+    const verb = row?.verb;
+    const [vcolor] = VERB_STYLE[verb] ?? [];
+    const [scolor] = statusStyle(b.status);
+    const agent = agentOf({ ...b, verb }, me);
+    const count = got?.data ? got.data.comments.length : row.commentCount;
+    const facts = [esc(shortId(b.id)), b.priority !== undefined ? `P${b.priority}` : "", b.type && b.type !== "task" ? esc(b.type) : "", `${count} comment${count === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
+    const d = got?.data;
+    const links = d
+      ? [
+          d.deps.length ? `waits on ${d.deps.map((x) => esc(shortId(x.id)) + (x.status && x.status !== "open" ? ` (${esc(statusWord(x.status))})` : "")).join(", ")}` : "",
+          d.externalRef ? (/^https:\/\//.test(d.externalRef) ? `<a href="${esc(d.externalRef)}" target="_blank" rel="noopener">${esc(d.externalRef.replace(/^https:\/\/(www\.)?github\.com\//, ""))}</a>` : esc(d.externalRef)) : "",
+          d.labels.length ? d.labels.map(esc).join(", ") : "",
+        ].filter(Boolean)
+      : [];
+    html =
+      `<div class="subj"><h2>${verb ? `<span class="v" style="color:${vcolor}">${esc(verb)}:</span> ${esc(titleRest({ ...b, verb }))}` : esc(b.title)}</h2>` +
+      `<div class="meta"><span class="st" style="color:${scolor}">${esc(statusWord(b.status))}</span>${agent ? `<span>·</span><span class="ag">${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>·</span><span>${esc(relTime(b.activityAt, now))} ago</span></div>` +
+      `<div class="sub">${facts}</div>${links.map((l) => `<div class="sub">${l}</div>`).join("")}</div>`;
+    if (d)
+      html += cardMessages(d)
+        .map(
+          (m) =>
+            `<div class="msg"><div class="hd"><span class="mav">${esc((agentLabel(m.author ?? "?", prefix)[0] ?? "?").toUpperCase())}</span><div class="mwho"><b>${esc(m.author ? agentLabel(m.author, prefix) : "?")}</b><span>${esc(m.sub)}</span></div>${m.at ? `<span class="tm">${esc(stampLabel(Date.parse(m.at), now))}</span>` : ""}</div><div class="body">${mdOnce(m.text)}</div></div>`,
+        )
+        .join("") || `<div class="msg note">No description or comments yet.</div>`;
+  }
+  if (got?.error) html += `<div class="msg err" title="${esc(got.error)}">Couldn't load this bead — ${esc(plainError(got.error))}</div>`;
+  else if (!got) html += `<div class="msg note">Loading…</div>`;
+  if ($("beadScroll").innerHTML !== html) $("beadScroll").innerHTML = html;
+  const agent = b ? agentOf({ ...b, verb: row?.verb }, me) : undefined;
+  $("beadBar").hidden = !agent || agent === me;
+  if (agent) {
+    const label = `${ic("reply", "width:20px;height:20px;stroke-width:2.2")}Message ${esc(agentLabel(agent, prefix))}`;
+    if ($("beadMsg").innerHTML !== label) $("beadMsg").innerHTML = label;
+    $("beadMsg").dataset.agent = agent;
+  }
+  const ids = visibleBeads().map((r) => r.id);
+  const at = ids.indexOf(id);
+  $("beadPrev").disabled = at <= 0;
+  $("beadNext").disabled = at < 0 || at >= ids.length - 1;
 }
 
 const mdCache = new Map();
@@ -383,10 +644,13 @@ function renderChat() {
 
 function render() {
   const inChat = !!state.open;
-  $("list").hidden = inChat;
+  const inBead = !inChat && !!state.bead;
+  $("list").hidden = inChat || inBead;
   $("chat").hidden = !inChat;
+  $("bead").hidden = !inBead;
   renderList();
   if (inChat) renderChat();
+  if (inBead) renderBead();
 }
 
 /* ── navigation ───────────────────────────────────────────────────────────────────────────────── */
@@ -403,12 +667,26 @@ function safeDecode(s) {
 function route() {
   const m = location.hash.match(/^#\/c\/(.+)$/);
   const next = m ? safeDecode(m[1]) : undefined;
+  const bm = location.hash.match(/^#\/b\/(.+)$/);
+  const bead = bm ? safeDecode(bm[1]) : undefined;
+  if (bead !== state.bead) {
+    if (!state.bead && !state.open) state.beadsScroll = $("beads").scrollTop;
+    state.bead = bead;
+    if (bead) {
+      state.tab = "beads";
+      const row = feedRow(bead);
+      if (row && state.seen) saveSeen(markSeen(state.seen, row));
+      void loadCard(bead);
+      requestAnimationFrame(() => ($("beadScroll").scrollTop = 0));
+    } else requestAnimationFrame(() => ($("beads").scrollTop = state.beadsScroll));
+  }
+  if (!bead && !next) state.tab = location.hash === "#/beads" ? "beads" : "chats";
   const changed = next !== state.open;
   if (changed) {
     if (state.open) {
       if (state.staged.length) state.stagedBy.set(state.open, state.staged);
       else state.stagedBy.delete(state.open);
-    } else state.listScroll = $("threads").scrollTop;
+    } else if (!state.bead) state.listScroll = $("threads").scrollTop;
     state.open = next;
     state.stuckToBottom = true;
     state.staged = (next && state.stagedBy.get(next)) || [];
@@ -426,6 +704,12 @@ function route() {
 function goBack() {
   if (history.length > 1 && location.hash) history.back();
   else location.hash = "";
+}
+
+/** Back from a bead lands on the Beads tab even when the card was opened straight from a link. */
+function beadBack() {
+  if (history.length > 1 && history.state?.fromBeads) history.back();
+  else location.replace("#/beads");
 }
 
 /* ── sending ──────────────────────────────────────────────────────────────────────────────────── */
@@ -559,6 +843,40 @@ $("threads").addEventListener("click", (e) => {
   if (row) location.hash = `#/c/${encodeURIComponent(row.dataset.open)}`;
 });
 $("back").addEventListener("click", goBack);
+for (const tab of ["chats", "beads"]) {
+  $(tab === "chats" ? "tabChats" : "tabBeads").addEventListener("click", () => {
+    if (state.tab === tab) return;
+    location.replace(tab === "beads" ? "#/beads" : "#");
+    if (tab === "beads" && Date.now() - state.feedAt > 15_000) void fetchFeed();
+  });
+}
+$("beads").addEventListener("click", (e) => {
+  if (e.target.closest("[data-needs]")) return ((state.needsOpen = !state.needsOpen), renderBeads());
+  if (e.target.closest("[data-active]")) return ((state.activeOpen = !state.activeOpen), renderBeads());
+  if (e.target.closest("[data-done]")) return ((state.doneOpen = !state.doneOpen), renderBeads());
+  const row = e.target.closest("[data-bead]");
+  if (!row) return;
+  location.hash = `#/b/${encodeURIComponent(row.dataset.bead)}`;
+  history.replaceState({ fromBeads: true }, "");
+});
+$("beads").addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-agent]");
+  if (sel) ((state.agentFilter = sel.value), renderBeads());
+});
+$("beadBack").addEventListener("click", beadBack);
+for (const [btn, step] of [["beadPrev", -1], ["beadNext", 1]]) {
+  $(btn).addEventListener("click", () => {
+    const ids = visibleBeads().map((r) => r.id);
+    const to = ids[ids.indexOf(state.bead) + step];
+    if (!to) return;
+    location.replace(`#/b/${encodeURIComponent(to)}`);
+    history.replaceState({ fromBeads: true }, "");
+  });
+}
+$("beadMsg").addEventListener("click", () => {
+  const agent = $("beadMsg").dataset.agent;
+  if (agent) location.hash = `#/c/${encodeURIComponent(agent)}`;
+});
 $("composer").addEventListener("submit", (e) => {
   e.preventDefault();
   void send();
@@ -598,12 +916,12 @@ $("scroller").addEventListener("scroll", () => {
   state.stuckToBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
 });
 // A standalone app has no browser back gesture: a swipe from the left edge goes back, as in Messages.
-{
+for (const [screen, back] of [["chat", goBack], ["bead", beadBack]]) {
   let start;
-  $("chat").addEventListener("touchstart", (e) => (start = e.touches.length === 1 && e.touches[0].clientX < 24 ? e.touches[0] : undefined), { passive: true });
-  $("chat").addEventListener("touchend", (e) => {
+  $(screen).addEventListener("touchstart", (e) => (start = e.touches.length === 1 && e.touches[0].clientX < 24 ? e.touches[0] : undefined), { passive: true });
+  $(screen).addEventListener("touchend", (e) => {
     const t = e.changedTouches[0];
-    if (start && t && t.clientX - start.clientX > 80 && Math.abs(t.clientY - start.clientY) < (t.clientX - start.clientX) / 2) goBack();
+    if (start && t && t.clientX - start.clientX > 80 && Math.abs(t.clientY - start.clientY) < (t.clientX - start.clientX) / 2) back();
     start = undefined;
   });
 }
@@ -614,6 +932,7 @@ window.addEventListener("pageshow", wake);
 window.visualViewport?.addEventListener("resize", syncViewport);
 window.visualViewport?.addEventListener("scroll", syncViewport);
 setInterval(ping, PING_MS);
+setInterval(() => document.visibilityState === "visible" && Date.now() - state.feedAt >= FEED_EVERY_MS && void fetchFeed(), 5_000);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch((e) => console.error("service worker:", e));
@@ -630,4 +949,5 @@ syncViewport();
 route();
 connect();
 void refetch();
+void fetchFeed();
 void syncPush();

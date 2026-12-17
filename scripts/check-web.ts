@@ -1942,6 +1942,129 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   console.log("✓ idle parking");
 }
 
+// ---- the phone's beads feed (src/beads-feed.ts + web/app/m-model.js) ----
+{
+  const { buildFeed, beadCard, askVerb, BEAD_ID } = await import("../src/beads-feed.ts");
+  const { parseTasks } = await import("../src/tasks.ts");
+  const MM = await import("../web/app/m-model.js");
+  const NOW = Date.parse("2026-12-17T12:00:00Z");
+  const h = (n: number): string => new Date(NOW - n * 3_600_000).toISOString();
+  const bead = (id: string, o: Record<string, unknown>) => ({ id, title: `title ${id}`, status: "open", priority: 2, issue_type: "task", created_by: "qa", created_at: h(200), updated_at: h(100), ...o });
+  const blocks = (on: string) => ({ dependencies: [{ issue_id: "x", depends_on_id: on, type: "blocks" }] });
+  const tasks = parseTasks(
+    JSON.stringify([
+      bead("b-mine", { assignee: "aleks", updated_at: h(5) }),
+      bead("b-old-commented", { assignee: "aleks", updated_at: h(50), comment_count: 2 }),
+      bead("b-new-uncommented", { assignee: "aleks", updated_at: h(3) }),
+      bead("b-decide", { title: "Decide: ship it or not", assignee: "canary", status: "in_progress", updated_at: h(30) }),
+      bead("b-blocked", { assignee: "infra", status: "blocked", updated_at: h(40) }),
+      bead("b-blocked-on-agent", { assignee: "infra", status: "blocked", updated_at: h(6), ...blocks("b-work") }),
+      bead("b-waits-on-ask", { assignee: "emulate", status: "blocked", updated_at: h(7), ...blocks("b-mine") }),
+      bead("b-work", { assignee: "ux", status: "in_progress", updated_at: h(2) }),
+      bead("b-stale-work", { assignee: "ux", status: "in_progress", updated_at: h(100) }),
+      bead("b-open-other", { assignee: "qa", updated_at: h(1) }),
+      bead("b-deferred", { assignee: "aleks", status: "deferred", updated_at: h(1) }),
+      bead("b-done-recent", { assignee: "qa", status: "closed", closed_at: h(2), updated_at: h(2) }),
+      bead("b-done-old", { assignee: "qa", status: "closed", closed_at: h(24 * 8), updated_at: h(24 * 8) }),
+    ]),
+  );
+  const comments = new Map([
+    [
+      "b-old-commented",
+      [
+        { author: "evals-intern", text: "first", createdAt: h(4) },
+        { author: "qa", text: "qa 12-17: second, newest", createdAt: h(1) },
+      ],
+    ],
+  ]);
+  const feed = buildFeed(tasks, comments, "aleks", { now: NOW, workspace: "~/.beads" });
+  const ids = (rows: Array<{ id: string }>): string => rows.map((r) => r.id).join(",");
+  const needs = new Set(feed.needsYou.map((r) => r.id));
+
+  assert(feed.needsYou[0]?.id === "b-old-commented", `activity sort: an older updated_at with a newer comment sorts first (got ${ids(feed.needsYou)})`);
+  assert(feed.needsYou[0]?.activityAt === h(1), "activityAt = the newest comment when it beats updated_at");
+  assert(ids(feed.needsYou).indexOf("b-new-uncommented") < ids(feed.needsYou).indexOf("b-mine"), "activity sort holds for plain updated_at too");
+  assert(needs.has("b-mine") && needs.has("b-new-uncommented"), "needs you: assigned to the operator");
+  assert(needs.has("b-decide") && feed.needsYou.find((r) => r.id === "b-decide")?.verb === "Decide", "needs you: a 'Decide:' title, verb carried");
+  assert(needs.has("b-blocked"), "needs you: blocked with nothing in bd in its way (a person blocks it)");
+  assert(!needs.has("b-blocked-on-agent"), "not needs you: blocked on another agent's open bead");
+  assert(needs.has("b-waits-on-ask") && feed.needsYou.find((r) => r.id === "b-waits-on-ask")?.waitsOnYou?.[0] === "b-mine", "needs you: waits on the operator's own open ask (named)");
+  assert(!needs.has("b-deferred") && !needs.has("b-open-other") && !needs.has("b-done-recent"), "not needs you: deferred, someone else's open bead, closed");
+  assert(feed.needsYou.find((r) => r.id === "b-mine")?.verb === "Asks", "a plain ask reads 'Asks'");
+  assert(ids(feed.active) === "b-work,b-blocked-on-agent", `active: in progress / blocked within 72h, by activity (got ${ids(feed.active)})`);
+  assert(ids(feed.done) === "b-done-recent", `done: closed rows only within 7 days (got ${ids(feed.done)})`);
+  assert(feed.needsYouTotal === feed.needsYou.length && feed.total === tasks.length && feed.workspace === "~/.beads" && feed.me === "aleks", "totals, workspace and me ride along");
+  {
+    const r = feed.needsYou[0];
+    const keys = ["id", "title", "status", "priority", "type", "assignee", "createdBy", "activityAt", "commentCount", "latest"] as const;
+    assert(keys.every((k) => r[k] !== undefined), `row fields present (${keys.filter((k) => r[k] === undefined).join(",") || "all"})`);
+    assert(r.latest?.by === "qa" && r.latest.text.startsWith("qa 12-17") && r.commentCount === 2, "row latest = the newest comment, count from the thread");
+  }
+  {
+    let threw = false;
+    try {
+      buildFeed(tasks, comments, "", { now: NOW, workspace: "x" });
+    } catch {
+      threw = true;
+    }
+    assert(threw, "buildFeed with no operator name throws (never guesses who 'you' is)");
+  }
+  assert(askVerb("Approve: 4 more runs").verb === "Approve" && askVerb("Approve: 4 more runs").rest === "4 more runs" && askVerb("Decidedly not").verb === "Asks", "askVerb: Decide/Approve prefixes only, whole word");
+  assert(BEAD_ID.test("beads-55ibv.2") && !BEAD_ID.test("--json") && !BEAD_ID.test("a/b") && !BEAD_ID.test(""), "BEAD_ID: a bead id, never a flag or a path");
+
+  // The card: EVERY comment, ascending — bd's order can't be trusted to be time order.
+  const thread = Array.from({ length: 8 }, (_, i) => ({ author: i % 2 ? "qa" : "canary", text: `c${i}`, createdAt: h(20 - i) }));
+  const shuffled = [thread[3], thread[0], thread[7], thread[1], thread[5], thread[2], thread[6], thread[4]];
+  const shown = JSON.stringify([
+    {
+      ...bead("beads-55ibv.2", { assignee: "canary", status: "in_progress", description: "the proposal", labels: ["cf:x", "company:2027"], external_ref: "https://github.com/a/b/pull/1" }),
+      dependencies: [
+        { id: "beads-55ibv", title: "parent", status: "open", dependency_type: "parent-child" },
+        { id: "beads-ubouq", title: "ask", status: "open", dependency_type: "blocks" },
+      ],
+    },
+  ]);
+  const card = beadCard(shown, shuffled);
+  assert(card.comments.length === 8, `card: every comment (${card.comments.length}/8)`);
+  assert(card.comments.map((c) => c.text).join(",") === "c0,c1,c2,c3,c4,c5,c6,c7", `card: comments ascending (got ${card.comments.map((c) => c.text).join(",")})`);
+  assert(card.parent === "beads-55ibv" && card.deps.length === 1 && card.deps[0].id === "beads-ubouq" && card.deps[0].kind === "blocks", "card: parent split from the deps");
+  assert(card.labels.join(",") === "company:2027" && card.externalRef === "https://github.com/a/b/pull/1" && card.description === "the proposal", "card: labels without cf:*, external ref, description");
+  assert(card.activityAt === h(13), "card: activityAt = the newest comment");
+  {
+    let threw = false;
+    try {
+      beadCard(JSON.stringify([{ nope: 1 }]), []);
+    } catch {
+      threw = true;
+    }
+    assert(threw, "card: a bd show answer without a bead throws");
+  }
+  const msgs = MM.cardMessages(card);
+  assert(msgs.length === 9 && msgs[0].sub === "filed the bead" && msgs[0].author === "qa" && msgs[8].text === "c7", "cardMessages: the description first, then every comment in order");
+
+  // m-model: the seen-state and the segment badge.
+  const seen = MM.baselineSeen(feed);
+  assert(MM.beadsBadge(feed, seen) === 0, "badge: the first feed is the baseline (0 unseen)");
+  const later = buildFeed(
+    tasks,
+    new Map([...comments, ["b-mine", [{ author: "emulate", text: "ping", createdAt: h(0.5) }]], ["b-work", [{ author: "ux", text: "progress", createdAt: h(0.4) }]]]),
+    "aleks",
+    { now: NOW, workspace: "~/.beads" },
+  );
+  assert(MM.beadsBadge(later, seen) === 1, `badge: counts only unseen NEEDS-YOU rows — a new comment on an active row does not (got ${MM.beadsBadge(later, seen)})`);
+  const mine = later.needsYou.find((r: { id: string }) => r.id === "b-mine");
+  assert(MM.isUnseen(mine, seen) && MM.unseenCount(mine, seen) === 1, "the commented ask is unseen with 1 new comment");
+  const after = MM.markSeen(seen, mine);
+  assert(MM.beadsBadge(later, after) === 0 && !MM.isUnseen(mine, after), "opening it marks it seen");
+  assert(MM.beadsBadge(later, {}) === later.needsYou.length, "a row never seen is unseen");
+  assert(MM.relTime(h(0.4), NOW) === "24m" && MM.relTime(h(3), NOW) === "3h" && MM.relTime(h(50), NOW) === "2d" && MM.relTime(new Date(NOW).toISOString(), NOW) === "now", "relTime: m / h / d / now");
+  assert(MM.shortId("beads-55ibv.2") === "55ibv.2" && MM.agentLabel("beads-ptzn5", "beads-") === "ptzn5" && MM.agentLabel("evals-intern", "beads-") === "evals-intern", "short ids; a hired agent named after its bead reads short");
+  assert(MM.stripAuthor("qa", "qa 12-17: done") === "done" && MM.stripAuthor("qa", "qa: done") === "done" && MM.stripAuthor("qa", "quality: x") === "quality: x", "stripAuthor drops only the author's own signature");
+  assert(MM.agentOf({ verb: "Asks", assignee: "aleks", createdBy: "qa" }, "aleks") === "qa" && MM.agentOf({ verb: "Decide", assignee: "canary", createdBy: "qa" }, "aleks") === "canary" && MM.agentOf({ assignee: "ux", createdBy: "qa" }, "aleks") === "ux", "agentOf: an ask names who asks; work names its assignee");
+  assert(MM.doneToday({ done: [{ closedAt: new Date(NOW - 60_000).toISOString() }, { closedAt: h(48) }] }, NOW).length === 1, "doneToday: only today's");
+  console.log("✓ beads feed");
+}
+
 await server.close();
 assert((await fetch(`${base}/api/status`, { headers: ORIGIN }).then(() => false).catch(() => true)) === true, "close() actually stops answering");
 

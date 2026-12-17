@@ -102,7 +102,10 @@ import { dropSharedManagerControl, sharedManagerControl } from "./control.ts";
 import { companyService, HttpError, type CompanyService } from "./company-service.ts";
 import { SLUG_RE, operatorName } from "./company.ts";
 import { DialogTail, dialogChannel, dialogDms, namesFrom, type DialogEntry, type RawMessage } from "./dialog.ts";
-import { closeTask, commentTask, createTaskGetId, listComments, listTasks, taskPrRows, updateTask } from "./tasks.ts";
+import { allComments, closeTask, commentTask, createTaskGetId, listComments, listTasks, showTaskJson, taskPrRows, updateTask } from "./tasks.ts";
+import { homedir } from "node:os";
+import { BEAD_ID, beadCard, buildFeed } from "./beads-feed.ts";
+import { beadsDir } from "./beads-dir.ts";
 import { gitToplevel, listWorktrees } from "./worktree.ts";
 import type { Block } from "./transcript.ts";
 import { randomBytes } from "node:crypto";
@@ -358,14 +361,17 @@ export function gate(headers: Record<string, string | string[] | undefined>, por
  * What the phone may reach. An ALLOWLIST, so a route added later is off on the tailnet until someone
  * decides otherwise — the per-route reasoning is in docs/notes/web.md "Phone (tailnet)".
  */
-const TAILNET_API = new Set(["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe"]);
+const TAILNET_API = new Set(["/api/status", "/api/inbox", "/api/dm", "/api/read", "/api/upload", "/api/file", "/api/push/key", "/api/push/subscribe", "/api/push/unsubscribe", "/api/beads"]);
+/** `/api/beads/<id>` — one bead for the card. Read-only like /api/beads (GET, else 405). */
+const TAILNET_API_PREFIX = "/api/beads/";
 
 /** Why a tailnet request for `path` is refused, or undefined when the phone may use it. */
 export function tailnetRefusal(path: string): string | undefined {
   if (!path.startsWith("/api/")) return undefined;
   if (path === "/api/bash") return "paw: !cmd (/api/bash) is off over the tailnet — it runs shell commands; run it from paw web on the machine itself";
   if (TAILNET_API.has(path)) return undefined;
-  return `paw: ${path} is not available over the tailnet — the phone chat gets status, inbox, dm, read, upload, file and push only`;
+  if (path.startsWith(TAILNET_API_PREFIX) && path.length > TAILNET_API_PREFIX.length && !path.slice(TAILNET_API_PREFIX.length).includes("/")) return undefined;
+  return `paw: ${path} is not available over the tailnet — the phone chat gets status, inbox, dm, read, upload, file, push and the beads feed only`;
 }
 
 /* ── the conversation ─────────────────────────────────────────────────────────────────────────── */
@@ -1392,6 +1398,42 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
         //
         // LIVE agents only, which is what "active agents' cwds" means: a stopped agent's branch is not
         // work in progress, and including 40 of them would turn a decoration into a rate limit.
+        // The phone's beads feed + one bead's card (src/beads-feed.ts). READ-ONLY on every path: no
+        // method but GET is answered, so nothing over the tailnet can write to bd. A bd failure is a
+        // 502 with bd's own words — never an empty feed that reads as "nothing needs you". listTasks,
+        // not listTasksSWR: the SWR read swallows a failed refresh and would hand out a 5-minute-old
+        // list stamped with this request's updatedAt.
+        if (path === "/api/beads" || path.startsWith("/api/beads/")) {
+          if (req.method !== "GET") {
+            res.setHeader("allow", "GET");
+            return sendJson(res, 405, { error: `paw: ${path} is read-only (GET)` });
+          }
+          if (path === "/api/beads") {
+            try {
+              const [tasks, comments] = await Promise.all([listTasks(), allComments()]);
+              const home = homedir();
+              const dir = beadsDir();
+              const workspace = dir === home || dir.startsWith(home + "/") ? "~" + dir.slice(home.length) : dir;
+              return sendJson(res, 200, buildFeed(tasks, comments, operatorName(), { now: Date.now(), workspace }));
+            } catch (e) {
+              return sendJson(res, 502, { error: (e as Error).message });
+            }
+          }
+          let id: string;
+          try {
+            id = decodeURIComponent(path.slice("/api/beads/".length));
+          } catch {
+            return sendJson(res, 400, { error: "paw: undecodable bead id" });
+          }
+          if (!BEAD_ID.test(id)) return sendJson(res, 400, { error: `paw: "${id}" is not a bead id` });
+          try {
+            const [shown, comments] = await Promise.all([showTaskJson(id), listComments(id)]);
+            return sendJson(res, 200, beadCard(shown, comments));
+          } catch (e) {
+            return sendJson(res, 502, { error: (e as Error).message });
+          }
+        }
+
         if (path === "/api/tasks") {
           // The fleet's shared task list (bd's machine-wide db — the same one every agent's BEADS_DIR
           // pins). GET lists open work; POST files a task from the composer. Errors pass through
