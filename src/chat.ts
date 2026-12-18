@@ -30,7 +30,7 @@ import {
 import {
   agentNamesForFolder,
   applyAgentType,
-  checkAgentSpec,
+  preflightAgentType,
   assertUnambiguousTarget,
   canonicalDir,
   cliRestartConsent,
@@ -483,7 +483,6 @@ async function chat(argv: string[]): Promise<void> {
   if (provider !== undefined && agentFlag === undefined) throw new Error("paw: --provider picks kit's or hermes' model provider — pass it with --agent kit|hermes");
   if (agentFlag !== undefined && all) throw new Error("paw: --agent creates or targets ONE agent at a folder — it can't combine with --all");
   const agentSpec = agentFlag !== undefined ? { agent: agentFlag, provider, model } : undefined;
-  if (agentSpec) checkAgentSpec(agentSpec); // before any name is registered for it
   const rawTarget = chatTargetArg(givenTarget, all);
   // The sigil decides the MODE; the rest of setup then sees a plain target and behaves exactly as
   // before, so `@name` reuses the same spawn/resume path a bare name has always taken.
@@ -495,6 +494,7 @@ async function chat(argv: string[]): Promise<void> {
   /** Where a plain line broadcasts when there's no sticky target — the channel you opened, else #general. */
   const room = addressed.mode === "channel" ? addressed.target! : ROOM;
   const space = spaceArg ?? resolveSpace();
+  if (agentSpec) preflightAgentType(space, agentSpec);
   const server = serverArg ?? pawServer(space);
   const remoteSpace = isRemoteSpace(space);
   // A name renamed BEFORE this chat began (a non-tty `paw hire` printed `paw chat @hire-… --only`, and the hire

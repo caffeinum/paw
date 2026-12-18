@@ -726,6 +726,15 @@ export function checkAgentSpec(spec: AgentTypeSpec): { agent: string; provider?:
   return { agent, provider };
 }
 
+/** Check the selected manager and local prerequisites before reserving a name. */
+export function preflightAgentType(space: string, spec: AgentTypeSpec): void {
+  const { agent } = checkAgentSpec(spec);
+  if (agent === NODECODE_AGENT) {
+    assertManagerFeature(space, agent, "--agent nodecode");
+    nodecodeBin();
+  }
+}
+
 /** A born persona: it exists with a body (registration alone writes only frontmatter). */
 function personaBorn(file: string): boolean {
   if (!existsSync(file)) return false;
@@ -768,7 +777,6 @@ export function applyAgentType(space: string, name: string, spec: AgentTypeSpec,
       `paw: an acp agent needs its command first — write ${file} with \`agent: acp\` and ` +
         `\`acpCommand: '["/abs/path/fx","acp"]'\` (quoted JSON), then \`paw dm ${name} …\``,
     );
-  if (agent === NODECODE_AGENT) assertManagerFeature(space, NODECODE_AGENT, `nodecode agent "${name}"`);
   const model = agent === "claude" || isAcpHarness(agent) ? undefined : spec.model?.trim() || undefined;
   // kit has no MCP client; Hermes' tools come from its own cotal plugin, not shared MCP servers.
   // acp: the plugin serves the cotal tools itself and refuses shared servers (v1).

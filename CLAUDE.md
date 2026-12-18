@@ -247,9 +247,9 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
   (`$PAW_HOME/hermes/profiles/<space>-<name>`), one OAuth login per profile, `hermesHome:` adopts one. → [agents.md#hermes](docs/notes/agents.md#hermes)
 - `agent: nodecode` — `pawNodecodeConnector` in `src/acp.ts` uses the bundled node ACP host; `bin/paw-nodecode.mjs`
   runs the seat's cotal shim because nodecode 0.1.23 ignores ACP `mcpServers`. Test with `scripts/e2e-acp.ts --nodecode`
-  (scripted CLI, isolated mesh); never point a test seat at the operator's nodecode home. → [agents.md#nodecode](docs/notes/agents.md#nodecode)
-- `src/acp.ts` — `agent: acp`
-: any ACP agent via the vendored `cotal-connector-acp` plugin; paw adds brief,
+  (scripted CLI, isolated mesh); never point a test seat at the operator's nodecode home. Keep `preflightAgentType`
+  before chat/hire registration so an unsupported manager or missing binary can't reserve a name. → [agents.md#nodecode](docs/notes/agents.md#nodecode)
+- `src/acp.ts` — `agent: acp`: any ACP agent via the vendored `cotal-connector-acp` plugin; paw adds brief,
   beads, nice, `acpPermission: allow` default; seat host = Rust `$PAW_HOME/bin/cotal-acp-host-<rev>` built
   from the SAME plugin commit as the vendored tgz (`ACP_HOST_REV`; `paw acp-host install` = git archive +
   cargo --locked, never the working tree; missing → fail loud, `acpHost: ts` = node host); re-vendor = bump

@@ -113,6 +113,7 @@ assert(!/run `paw rename/.test(namedBrief) && /no `paw rename`/.test(namedBrief)
     const deps = {
       ensure: async (space: string) => void calls.push(["ensure", space]),
       isTaken: (_s: string, n: string) => (calls.push(["isTaken", n]), o.taken === true),
+      preflight: () => void calls.push(["preflight"]),
       register: (space: string, folder: string, n: string) => (calls.push(["register", space, folder, n]), n),
       applyType: (_s: string, n: string, spec: unknown) => void calls.push(["applyType", n, spec]),
       spawn: async (_s: string, n: string, folder: string) => void calls.push(["spawn", n, folder]),
@@ -237,6 +238,7 @@ assert(!/run `paw rename/.test(namedBrief) && /no `paw rename`/.test(namedBrief)
   const name = await hireIn("hs", "/w/app", got, "claude", {
     ensure: async () => undefined,
     isTaken: () => false,
+    preflight: () => undefined,
     register: (_s, _f, n) => n,
     applyType: () => undefined,
     spawn: async () => undefined,

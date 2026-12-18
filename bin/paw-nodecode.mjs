@@ -9,12 +9,21 @@ import { createInterface } from "node:readline";
 const dir = mkdtempSync("/tmp/paw-nc-"); // 0700; short enough for Darwin's sockaddr_un
 const socket = `${dir}/tools.sock`;
 const children = new Set();
+let stopping = false;
 function stop(error) {
+  if (stopping) return;
+  stopping = true;
   if (error) console.error(`[paw-nodecode] ${error.message}`);
-  process.exit(error ? 1 : 0);
+  process.exitCode = error ? 1 : 0;
+  if (!children.size) process.exit();
+  for (const child of children) child.kill();
+  // The host cancels its 500ms process-group kill as soon as we exit.
+  setTimeout(() => {
+    for (const child of children) child.kill("SIGKILL");
+  }, 250);
 }
 process.on("exit", () => {
-  for (const child of children) child.kill();
+  for (const child of children) child.kill("SIGKILL");
   rmSync(dir, { recursive: true, force: true });
 });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => stop());
@@ -26,9 +35,12 @@ function start(command, args, env) {
   children.add(child);
   child.on("error", stop);
   child.stdin.on("error", stop);
-  child.on("exit", (code, signal) => {
+  child.stdout.on("error", stop);
+  child.stdout.on("end", () => stop(new Error(`${command} closed stdout`)));
+  child.on("close", (code, signal) => {
     children.delete(child);
-    stop(new Error(`${command} exited (${signal ?? code})`));
+    if (!stopping) stop(new Error(`${command} exited (${signal ?? code})`));
+    if (!children.size) process.exit();
   });
   return child;
 }

@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { registry, type Command } from "@cotal-ai/core";
-import { agentRecord, applyAgentType, canonicalDir, ensureAgentSpawned, registerInstance, type AgentTypeSpec } from "./addressing.ts";
+import { agentRecord, applyAgentType, canonicalDir, ensureAgentSpawned, preflightAgentType, registerInstance, type AgentTypeSpec } from "./addressing.ts";
 import { sendAsYou } from "./dm.ts";
 import { ensure, withEnsuredManager } from "./lifecycle.ts";
 import { spaceWasChosen } from "./space.ts";
@@ -80,11 +80,10 @@ export function parseHireArgs(argv: string[]): HireArgs {
   return { ...(prompt !== undefined ? { prompt } : {}), ...(name !== undefined ? { name } : {}), agent, ...(space !== undefined ? { space } : {}) };
 }
 
-/** The new hire's first message: the preamble, then the operator's words untouched. With `name` the operator
- *  already named it — no self-rename step. */
+/** The new hire's first message: the preamble, then the operator's words untouched. With a fixed `name`, skip the self-rename step. */
 export function hireBrief(prompt: string, name?: string): string {
   if (name !== undefined)
-    return [`You were just hired with \`paw hire\` as "${name}" — the operator named you, so keep that name (no \`paw rename\`).`, "", "The task, in the operator's words:", "", prompt].join("\n");
+    return [`You were just hired with \`paw hire\` as "${name}" — keep that name (no \`paw rename\`).`, "", "The task, in the operator's words:", "", prompt].join("\n");
   return [
     "You were just hired with `paw hire`. Before anything else:",
     "1. Pick a really short name for yourself that matches the task below: 1–2 words, lowercase, kebab-case (e.g. `login-redirect`). Reuse the operator's own words from the task verbatim wherever you can.",
@@ -108,6 +107,7 @@ export const HIRE_USAGE = `hire [@name] ["<task>"] [--agent ${HIRE_AGENTS.join("
 export interface HireDeps {
   ensure: (space: string) => Promise<void>;
   isTaken: (space: string, name: string) => boolean;
+  preflight: typeof preflightAgentType;
   register: (space: string, folder: string, name: string) => string;
   applyType: (space: string, name: string, spec: AgentTypeSpec) => void;
   spawn: (space: string, name: string, folder: string) => Promise<void>;
@@ -142,6 +142,7 @@ const realDeps: HireDeps = {
     await ensure({ needMesh: true, needManager: true, space });
   },
   isTaken: (space, name) => agentRecord(space, name) !== undefined,
+  preflight: preflightAgentType,
   register: registerInstance,
   applyType: applyAgentType,
   spawn: (space, name, folder) => withEnsuredManager(space, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd: folder })).then(() => undefined),
@@ -167,11 +168,12 @@ export async function hireIn(space: string, folder: string, prompt: string, agen
   // Taken is a fact on disk: refused before anything boots.
   if (named !== undefined && d.isTaken(space, named)) throw new Error(`paw: the name "${named}" is already used in space ${space} — pick another (\`paw status --space ${space}\` lists them)`);
   // Up only once the argv is known good: a typo must not boot daemons (the mailbox too — the DM below sends as you).
+  const spec = HIRE_HARNESS[agent];
+  if (spec) d.preflight(space, spec);
   await d.ensure(space);
   const temp = named ?? tempName();
   if (named === undefined && d.isTaken(space, temp)) throw new Error(`paw: the temporary name "${temp}" is taken in space ${space} — run hire again`);
   const name = d.register(space, folder, temp);
-  const spec = HIRE_HARNESS[agent];
   if (spec) d.applyType(space, name, spec);
   await d.spawn(space, name, folder);
   // A shared nodecode process has no per-seat caller env for `paw rename` and ACP cannot resume the task.
