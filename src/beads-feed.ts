@@ -9,6 +9,8 @@ import { CLOSED_WINDOW_DAYS, isOpen, type Task, type TaskComment } from "./tasks
 export const FEED_CAP = 200;
 /** "Active now" = in progress or blocked, touched within this window. */
 export const ACTIVE_WINDOW_HOURS = 72;
+/** Needs you shows only asks with activity in this window; an older one stays in bd, off the phone. */
+export const NEEDS_WINDOW_DAYS = 7;
 
 export type AskVerb = "Asks" | "Decide" | "Approve";
 
@@ -97,7 +99,7 @@ function newest(comments: TaskComment[]): TaskComment | undefined {
  *  - it is blocked and nothing in bd stands in its way — a person does, and the person a blocked
  *    bead escalates to is the operator,
  *  - or it waits on one of the operator's own open asks.
- * Closed and deferred beads never do.
+ * Closed and deferred beads never do. buildFeed also drops one with no activity in NEEDS_WINDOW_DAYS.
  */
 export function needsYou(t: Task, me: string, openAsks: ReadonlySet<string>, openIds: ReadonlySet<string>): boolean {
   if (!isOpen(t) || t.status === "deferred") return false;
@@ -123,6 +125,7 @@ export function buildFeed(tasks: Task[], comments: ReadonlyMap<string, TaskComme
   const done: FeedRow[] = [];
   const activeSince = opts.now - ACTIVE_WINDOW_HOURS * 3_600_000;
   const closedSince = opts.now - CLOSED_WINDOW_DAYS * 86_400_000;
+  const needsSince = opts.now - NEEDS_WINDOW_DAYS * 86_400_000;
   for (const t of tasks) {
     const cs = comments.get(t.id) ?? [];
     const last = newest(cs);
@@ -147,6 +150,7 @@ export function buildFeed(tasks: Task[], comments: ReadonlyMap<string, TaskComme
     if (!isOpen(t)) {
       if (ms(t.closedAt) >= closedSince) done.push(row);
     } else if (needsYou(t, me, openAsks, openIds)) {
+      if (ms(row.activityAt) < needsSince) continue;
       needs.push({ ...row, verb: t.type === "decision" && askVerb(t.title).verb === "Asks" ? "Decide" : askVerb(t.title).verb });
     } else if ((t.status === "in_progress" || t.status === "blocked") && ms(row.activityAt) >= activeSince) {
       active.push(row);

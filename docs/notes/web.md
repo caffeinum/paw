@@ -553,7 +553,7 @@ has a Chats | Beads segment (`#/beads`); the Beads badge = unseen needs-you rows
   updated_at/created_at is a 502 naming the bead, not a crashed render. activityAt =
   max(updated_at, newest comment). Needs you = open, not deferred, and (assigned to the operator
   (`operatorName()`), or a `decision` type / "Decide:"/"Approve:" title, or blocked with no open bd blocker,
-  or waiting on one of the operator's open asks). Active now = in_progress/blocked, not needs-you, activity ≤72h.
+  or waiting on one of the operator's open asks), with activity ≤7 days (older asks stay in bd, off the phone). Active now = in_progress/blocked, not needs-you, activity ≤72h.
   Done = closed ≤7 days. Each list sorted by activity (done by closed_at), capped at 200, with real totals.
 - **Card** (`GET /api/beads/<id>`, `beadCard`): `bd show` + `listComments`; EVERY comment, ascending by time;
   labels without `cf:*`; parent split from the deps. Messages = description (filed the bead), each comment,
