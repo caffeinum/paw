@@ -9,6 +9,7 @@
  *   5 `paw start` revives it and a DM reaches the new session
  *   6 `acpHost: ts`: the plugin's node host comes up, gets a DM, stops
  *
+ *   Add --nodecode to test nodecode alone (skip the Rust install, same isolation env).
  *   PAW_HOME=$(mktemp -d /tmp/pw.XXXX) && COTAL_ACP_REPO=<cotal-connector-acp checkout> \
  *     node bin/paw.mjs acp-host install   # the pinned Rust host, into that PAW_HOME
  *   PAW_HOME=… PAW_SPACE=acp-test-$$ PAW_RELEASE=dev PAW_COTAL_ROOT=$(mktemp -d) PAW_BEADS_DIR=$(mktemp -d) \
@@ -29,7 +30,8 @@ const REPO = fileURLToPath(new URL("..", import.meta.url));
 
 const { acpHostBinPath, isExecutable } = await import("../src/acp-host.ts");
 const hostBin = acpHostBinPath();
-if (!isExecutable(hostBin)) throw new Error(`e2e:acp needs the pinned Rust host at ${hostBin} — run \`node bin/paw.mjs acp-host install\` with this PAW_HOME first`);
+const nodecode = process.argv.includes("--nodecode");
+if (!nodecode && !isExecutable(hostBin)) throw new Error(`e2e:acp needs the pinned Rust host at ${hostBin} — run \`node bin/paw.mjs acp-host install\` with this PAW_HOME first`);
 
 const freePort = () =>
   new Promise<number>((r) => {
@@ -42,20 +44,35 @@ const freePort = () =>
 const work = realpathSync(mkdtempSync(join(tmpdir(), "acp-e2e-")));
 /** The scripted ACP agent: records every message it receives to $FAKE_RECORD, ends each turn at once. */
 const FAKE_ACP = `#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+const nodecode = ${nodecode};
+if (nodecode && process.argv[2] !== "acp") throw new Error("expected nodecode acp");
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
-  appendFileSync(process.env.FAKE_RECORD, line + "\\n");
+  if (nodecode && line.includes("COTAL_ACP_MCP_TOKEN")) throw new Error("credential leaked");
+  if (nodecode && msg.method === "session/prompt") {
+    const prompt = msg.params.prompt.map(p => p.text).join(" ");
+    const socket = prompt.match(/--unix-socket (\\S+)/)[1];
+    const call = (...args) => execFileSync("curl", ["-fsS", "--unix-socket", socket, ...args]);
+    if (!JSON.parse(call("http://localhost/tools")).some(t => t.name === "cotal_dm")) throw new Error("missing dm tool");
+    if (prompt.includes("MARK-NC")) call("http://localhost/cotal_dm", "-d", JSON.stringify({ to: "prober", text: "NC-REPLY" }));
+  }
+  appendFileSync(nodecode ? ${JSON.stringify(join(work, "nc.ndjson"))} : process.env.FAKE_RECORD, line + "\\n");
   if (msg.id !== undefined && msg.method === undefined) return;
-  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true, sse: false } }, authMethods: [] } });
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: !nodecode, sse: false } }, authMethods: [] } });
   if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-" + process.pid } });
   if (msg.method === "session/prompt") return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
   if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no " + msg.method } });
 }).on("close", () => process.exit(0));
 `;
-const fakeAgent = join(work, "fake-acp.mjs");
+const fakeAgent = join(work, nodecode ? "nodecode" : "fake-acp.mjs");
+if (nodecode) {
+  process.env.HOME = mkdtempSync(join(tmpdir(), "acp-home-"));
+  process.env.PATH = `${work}:${process.env.PATH}`;
+}
 writeFileSync(fakeAgent, FAKE_ACP);
 chmodSync(fakeAgent, 0o755);
 
@@ -68,7 +85,7 @@ const nats = spawn("nats-server", ["-js", "-p", String(port), "-a", "127.0.0.1",
 const { CotalEndpoint } = await import("@cotal-ai/core");
 const { removeMesh } = await import("@cotal-ai/workspace");
 const { stop, managerProcs, mailboxProcs } = await import("../src/lifecycle.ts");
-const { ensurePersonaFile, setFolderName, setPersonaKeys } = await import("../src/addressing.ts");
+const { applyAgentType, ensurePersonaFile, setFolderName, setPersonaKeys } = await import("../src/addressing.ts");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let fails = 0;
@@ -101,7 +118,7 @@ const liveIdle = (name: string) => until(() => (statusRow(name)?.live && statusR
 /** `ps` lines naming `pattern` (a seat's launch-artifact watcher shell names it too, so callers pick by argv). */
 const procs = (pattern: string) => (spawnSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" }).stdout ?? "").split("\n").map((l) => l.trim()).filter((l) => l.includes(pattern));
 const argv0 = (line: string) => line.replace(/^\d+\s+/, "").split(" ")[0];
-type Rec = { method?: string; params?: { prompt?: Array<{ text?: string }> } };
+type Rec = { method?: string; params?: { mcpServers?: unknown[]; prompt?: Array<{ text?: string }> } };
 const records = (file: string): Rec[] => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec) : []);
 const promptText = (r: Rec) => (r.params?.prompt ?? []).map((p) => p.text ?? "").join("\n");
 
@@ -132,14 +149,48 @@ try {
   await until(() => spawnSync("nc", ["-z", "127.0.0.1", String(port)]).status === 0 || undefined, 10_000, 100);
   prober = new CotalEndpoint({ space, servers: process.env.PAW_SERVER!, channels: ["general"], consume: true, registerPresence: true, watchPresence: true, card: { name: "prober", kind: "endpoint", id: "prober" } });
   prober.on("error", () => {});
-  prober.on("message", (_m: unknown, d: { ack(): void }) => d.ack());
+  let replied = false;
+  prober.on("message", (m: { from: { name: string }; parts: Array<{ text?: string }> }, d: { ack(): void }) => {
+    if (m.from.name === "nc" && m.parts.some((p) => p.text === "NC-REPLY")) replied = true;
+    d.ack();
+  });
+  if (nodecode) {
+    const record = join(work, "nc.ndjson");
+    setFolderName(space, work, "nc");
+    applyAgentType(space, "nc", { agent: "nodecode" });
+    const st = paw("start", "nc");
+    if (st.code !== 0) throw new Error(`nodecode start: ${st.out} ${st.err}`);
+    await prober.start();
+    ok("nodecode live + idle", (await liveIdle("nc"))?.harness === "nodecode", JSON.stringify(statusRow("nc")));
+    const session = records(record).find((r) => r.method === "session/new");
+    if (!session) throw new Error("refusing to send: the scripted nodecode did not open the session");
+    ok("the agent receives no shim credentials", JSON.stringify(session.params?.mcpServers) === "[]");
+    const msg = await dm("nc", "MARK-NC", record);
+    const text = msg && promptText(msg);
+    const socket = text?.match(/--unix-socket (\S+)/)?.[1];
+    ok("DM carries paw brief and local tool path", !!socket && !!text?.includes('You are "nc", a paw agent'));
+    ok("prober receives the reply from nc", !!(await until(() => replied || undefined, 10_000)));
+    const sp = paw("stop", "nc");
+    ok("stop removes the private socket", sp.code === 0 && !!socket && !!(await until(() => !existsSync(socket) || undefined, 10_000)), tail(sp.out + sp.err));
+  } else await testAcp();
+} finally {
+  await prober?.stop().catch(() => {});
+  await stop({ space }).catch((e) => console.error("stop:", (e as Error).message));
+  await sleep(2000);
+  ok("down: manager + mailbox gone", managerProcs(space).length === 0 && mailboxProcs(space).length === 0);
+  removeMesh(space);
+  nats.kill("SIGTERM");
+}
+console.log(fails ? `\n${fails} FAILED` : "\ne2e passed");
+process.exit(fails ? 1 : 0);
 
+async function testAcp() {
   // ── 1-2 the Rust host ─────────────────────────────────────────────────────────────────────────
   const R = "acprs";
   const rRec = persona(R);
   const st = paw("start", R);
   ok("paw start of an agent: acp persona (default host)", st.code === 0, tail(st.out + st.err));
-  await prober.start();
+  await prober!.start();
   ok("…live + idle on the mesh, harness acp", (await liveIdle(R))?.harness === "acp", JSON.stringify(statusRow(R)));
   const rHost = procs(hostBin);
   ok("…the seat runs on the pinned Rust host", rHost.some((l) => argv0(l) === hostBin), rHost.join(" | "));
@@ -179,13 +230,4 @@ try {
   const sp3 = paw("stop", T);
   ok("paw stop of the node-hosted seat", sp3.code === 0 && !!(await until(() => (statusRow(T)?.live === false ? true : undefined), 60_000, 1000)), tail(sp3.out + sp3.err));
   ok("…and its node host is gone", !!(await until(() => (procs("cotal-connector-acp/dist/host.js").length === 0 ? true : undefined), 30_000, 500)));
-} finally {
-  await prober?.stop().catch(() => {});
-  await stop({ space }).catch((e) => console.error("stop:", (e as Error).message));
-  await sleep(2000);
-  ok("down: manager + mailbox gone", managerProcs(space).length === 0 && mailboxProcs(space).length === 0);
-  removeMesh(space);
-  nats.kill("SIGTERM");
 }
-console.log(fails ? `\n${fails} FAILED` : "\ne2e passed");
-process.exit(fails ? 1 : 0);

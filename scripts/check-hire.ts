@@ -113,6 +113,7 @@ assert(!/run `paw rename/.test(namedBrief) && /no `paw rename`/.test(namedBrief)
     const deps = {
       ensure: async (space: string) => void calls.push(["ensure", space]),
       isTaken: (_s: string, n: string) => (calls.push(["isTaken", n]), o.taken === true),
+      preflight: () => void calls.push(["preflight"]),
       register: (space: string, folder: string, n: string) => (calls.push(["register", space, folder, n]), n),
       applyType: (_s: string, n: string, spec: unknown) => void calls.push(["applyType", n, spec]),
       spawn: async (_s: string, n: string, folder: string) => void calls.push(["spawn", n, folder]),
@@ -137,7 +138,13 @@ assert(!/run `paw rename/.test(namedBrief) && /no `paw rename`/.test(namedBrief)
   assert(JSON.stringify(chatCall.slice(1)) === JSON.stringify([`@${got}`, "--only", "--space", "hs"]), `flow: drops into paw chat @<name> --only --space <s> (${chatCall.slice(1).join(" ")})`);
   assert(JSON.stringify(a.calls.find((c) => c[0] === "register")?.slice(1, 3)) === JSON.stringify(["hs", "/w/app"]), "flow: registers in this space at this folder");
 
+  const nc = fake({ tty: false });
+  const ncName = await hireIn("hs", "/w/app", task, "nodecode", nc.deps);
+  assert(JSON.stringify(nc.calls.find((c) => c[0] === "applyType")?.[2]) === '{"agent":"nodecode"}', "nodecode uses its own harness");
+  assert(nc.calls.find((c) => c[0] === "send")?.[2] === hireBrief(task, ncName), "nodecode starts immediately without a rename");
+
   const g = fake({ tty: true });
+
   await hireIn("hs", "/w/app", task, "grok", g.deps);
   const applied = g.calls.find((c) => c[0] === "applyType");
   assert(steps(g.calls).includes("register → applyType → spawn"), "flow (grok): the harness is set after register, before spawn");
@@ -231,6 +238,7 @@ assert(!/run `paw rename/.test(namedBrief) && /no `paw rename`/.test(namedBrief)
   const name = await hireIn("hs", "/w/app", got, "claude", {
     ensure: async () => undefined,
     isTaken: () => false,
+    preflight: () => undefined,
     register: (_s, _f, n) => n,
     applyType: () => undefined,
     spawn: async () => undefined,

@@ -775,7 +775,7 @@ telegram, kit/hermes/acp binaries, cron, foreground registry, live.json; pending
 
 ## paw hire
 
-`paw hire "<task>" [--agent claude|kit|grok|codex] [--space s]` (src/hire.ts, 2026-11-24) — a new agent for one
+`paw hire [@name] "<task>" [--agent claude|kit|grok|codex|nodecode] [--space s]` (src/hire.ts, 2026-11-24) — a new agent for one
 task in one command. The operator's ask: "it is the first prompt to the agent … the agent renames itself to some
 really short name that matches the task … use my words verbatim … then start working on it … we automatically
 drop into the chat with that agent in only mode".
@@ -786,6 +786,8 @@ drop into the chat with that agent in only mode".
   `provider: grok` + `model: grok-4.7`, `codex` = kit `provider: codex` with kit's default model (no pinned id to
   go stale). Not `paw chat --agent codex`, which is cotal's codex connector. Argv is checked BEFORE anything boots: hire is not in NEEDS_MANAGER, it `ensure()`s
   itself after parsing, so a typo never starts daemons.
+- **Nodecode.** `--agent nodecode` starts on the task immediately, keeping `@name` or the generated name.
+  It can't self-rename and resume: ACP starts a fresh session on restart. See [nodecode](agents.md#nodecode).
 - **First message.** Sent as a DM from you (`sendAsYou`, so kit — which takes no launch prompt — gets it the same
   way): a short preamble — pick a 1–2 word kebab-case name reusing the operator's own words, run `paw rename
   <name>`, END the turn — then the task verbatim as the last thing in the message (`hireBrief`).

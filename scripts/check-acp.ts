@@ -7,19 +7,21 @@
  *  - the host pin: binary named by ACP_HOST_REV, ACP_PLUGIN_INTEGRITY = the lock's tgz, install refuses a
  *    checkout without the pinned commit, `paw acp-host` agrees with the spawn gate on a non-executable
  */
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { LaunchOpts } from "@cotal-ai/core";
 
 const home = mkdtempSync(join(tmpdir(), "pawacp-"));
 process.env.PAW_HOME = home;
+process.env.PAW_RELEASE = "dev";
 const temps = [home];
 
 const { applyAgentType, checkAgentSpec, personaFilePath, setFolderName } = await import("../src/addressing.ts");
 const { personaValue, readAgentType } = await import("../src/session.ts");
-const { pawAcpConnector } = await import("../src/acp.ts");
+const { pawAcpConnector, pawNodecodeConnector } = await import("../src/acp.ts");
 
 let fails = 0;
 function ok(name: string, cond: boolean, detail?: string): void {
@@ -100,6 +102,45 @@ ok("host: a spawn host option wins over the persona", launched(opts(withHost("ts
 rmSync(hostBin);
 ok("host: acpHost: ts needs no Rust binary", launched(opts(withHost("ts"))).command === process.execPath);
 fakeExe(hostBin);
+
+ok("nodecode refuses --model", throws(() => checkAgentSpec({ agent: "nodecode", model: "x" }), /configure the model in nodecode/));
+ok("nodecode refuses --provider", throws(() => checkAgentSpec({ agent: "nodecode", provider: "x" }), /can't apply/));
+const ncFolder = mkdtempSync(join(tmpdir(), "pawnc-folder-"));
+temps.push(ncFolder);
+setFolderName("s1", ncFolder, "ncbot");
+const nc = applyAgentType("s1", "ncbot", { agent: "nodecode" });
+ok("nodecode birth: durable harness, no shared servers or pinned binary", readAgentType(nc) === "nodecode" && personaValue(nc, "shareTools") === "none" && personaValue(nc, "acpCommand") === undefined);
+const previous = process.env.PATH;
+process.env.PATH = home;
+const launchNodecode = () => pawNodecodeConnector.buildLaunch({ ...opts(nc), name: "ncbot" });
+ok("nodecode is required on the manager PATH", throws(launchNodecode, /nodecode on PATH/));
+const { releasePath } = await import("../src/release.ts");
+mkdirSync(releasePath("old"), { recursive: true });
+for (const [verb, args, release, error] of [
+  ["chat", [ncFolder, "--name", "chatbot"], "dev", /nodecode on PATH/],
+  ["hire", ["@hirebot", "test"], "old", /predates it/],
+] as const) {
+  const result = spawnSync(process.execPath, ["--import", "tsx", resolve(import.meta.dirname, "../bin/paw.ts"), verb, ...args, "--agent", "nodecode", "--space", "s1"], {
+    env: { ...process.env, PAW_RELEASE: release }, encoding: "utf8", timeout: 10_000,
+  });
+  ok(`${verb}: nodecode preflight leaves no registered name`, result.status === 1 && error.test(result.stderr) && !existsSync(personaFilePath("s1", `${verb}bot`)), result.stderr);
+}
+const bin = fakeExe(join(home, "nodecode"));
+
+const spec = launchNodecode();
+process.env.PATH = previous;
+const argv = JSON.parse(spec.env!.COTAL_ACP_COMMAND!);
+ok("nodecode uses the guarded bundled host and local bridge", pawNodecodeConnector.name === "nodecode" && seat(spec).args.join() === ts.args.join() && argv[0] === process.execPath && argv[1] === resolve(import.meta.dirname, "../bin/paw-nodecode.mjs") && argv[2] === bin);
+
+// Losing the agent's transport is fatal even if the child ignores SIGTERM and stays alive.
+writeFileSync(bin, "#!/bin/sh\ntrap '' TERM\necho pid=$$ >&2\nexec 1>&-\nexec /bin/sleep 8\n");
+const bridge = spawn(process.execPath, [argv[1], bin], { timeout: 4000, killSignal: "SIGKILL" });
+let log = "";
+bridge.stderr.on("data", (chunk) => { log += chunk; });
+const [code] = await once(bridge, "close");
+const pid = Number(log.match(/pid=(\d+)/)?.[1]);
+ok("nodecode: stdout EOF fails the bridge", code === 1 && log.includes("closed stdout"), log);
+ok("nodecode: reaps a stuck child", pid > 0 && throws(() => process.kill(pid, 0), /ESRCH/), log);
 
 const env = onDefault.env!;
 ok("launch: permission defaults to allow (paw is bypass)", env.COTAL_ACP_PERMISSION === "allow");

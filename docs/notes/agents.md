@@ -222,6 +222,24 @@ once the broker is back (cotal's `superviseConnection` → `reestablishLoop`, fo
 - Tests: `check:hermes` (hermetic), `scripts/e2e-hermes.ts` (isolated mesh, fake OpenAI-compatible model:
   start → status → DM reply → stop → start → DM reply → log refusal).
 
+## nodecode
+
+`paw chat --agent nodecode` creates or targets a nodecode agent here. To add one alongside an existing
+agent, use `paw hire @scout "review this folder" --agent nodecode`. Sign in and set the model in nodecode;
+paw refuses `--model` and `--provider`. Both the CLI and manager need `nodecode` on PATH. The manager must
+have the `nodecode` feature (release and restart an older manager). No `paw acp-host install` is needed.
+
+- The persona pins `agent: nodecode`, `shareTools: none`, not a binary path. `pawNodecodeConnector` uses
+  the bundled node ACP host, a fresh `nodecode acp` session per boot and presence for status. As for ACP,
+  permission requests default to allow. This runs with the operator's nodecode account, not a sandbox.
+- nodecode 0.1.23 accepts but ignores ACP `mcpServers`. `bin/paw-nodecode.mjs` starts the host's cotal
+  stdio shim instead, strips the server config before forwarding `session/new`, and adds a `curl` example
+  to each prompt. Plain text doesn't send a reply: the agent calls `cotal_dm` through the seat's Unix
+  socket. The socket is inside a private temporary directory, removed on stop. No per-agent env in a
+  shared nodecode process is required. This is not isolation from other processes running as the same user.
+- `check:acp` covers launch. `node scripts/e2e-acp.ts --nodecode` (same isolated env as the ACP test)
+  uses a scripted executable to check a DM round trip and shutdown without a model call.
+
 ## acp
 
 **cotal 0.192 (2026-12-03).** The vendored plugin is `cotal-connector-acp` 0.2.0, packed at 59fa156 (the squash merge

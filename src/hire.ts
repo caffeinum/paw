@@ -1,5 +1,5 @@
 /**
- * `paw hire "<task>" [--agent claude|kit|grok|codex]` — a new agent for one task, in one command. It
+ * `paw hire "<task>" [--agent claude|kit|grok|codex|nodecode]` — a new agent for one task, in one command. It
  * births an EXTRA agent at the current folder under a temporary name (`hire-<hex>`), DMs it the task
  * verbatim under a short preamble (pick a 1–2 word name from the operator's own words, `paw rename
  * <name>` yourself, end the turn; you are woken under the new name to do the task), then drops into
@@ -13,19 +13,20 @@
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { registry, type Command } from "@cotal-ai/core";
-import { agentRecord, applyAgentType, canonicalDir, ensureAgentSpawned, registerInstance, type AgentTypeSpec } from "./addressing.ts";
+import { agentRecord, applyAgentType, canonicalDir, ensureAgentSpawned, preflightAgentType, registerInstance, type AgentTypeSpec } from "./addressing.ts";
 import { sendAsYou } from "./dm.ts";
 import { ensure, withEnsuredManager } from "./lifecycle.ts";
 import { spaceWasChosen } from "./space.ts";
 import { renamedSince } from "./rename-trail.ts";
 import { pawServer } from "./server.ts";
 
-export const HIRE_AGENTS = ["claude", "kit", "grok", "codex"] as const;
+export const HIRE_AGENTS = ["claude", "kit", "grok", "codex", "nodecode"] as const;
 export type HireAgent = (typeof HIRE_AGENTS)[number];
 
 /** The harness each `--agent` word means. undefined = paw's default claude. */
 export const HIRE_HARNESS: Readonly<Record<HireAgent, AgentTypeSpec | undefined>> = {
   claude: undefined,
+  nodecode: { agent: "nodecode" },
   kit: { agent: "kit" },
   grok: { agent: "kit", provider: "grok", model: "grok-4.7" },
   codex: { agent: "kit", provider: "codex" },
@@ -79,11 +80,10 @@ export function parseHireArgs(argv: string[]): HireArgs {
   return { ...(prompt !== undefined ? { prompt } : {}), ...(name !== undefined ? { name } : {}), agent, ...(space !== undefined ? { space } : {}) };
 }
 
-/** The new hire's first message: the preamble, then the operator's words untouched. With `name` the operator
- *  already named it — no self-rename step. */
+/** The new hire's first message: the preamble, then the operator's words untouched. With a fixed `name`, skip the self-rename step. */
 export function hireBrief(prompt: string, name?: string): string {
   if (name !== undefined)
-    return [`You were just hired with \`paw hire\` as "${name}" — the operator named you, so keep that name (no \`paw rename\`).`, "", "The task, in the operator's words:", "", prompt].join("\n");
+    return [`You were just hired with \`paw hire\` as "${name}" — keep that name (no \`paw rename\`).`, "", "The task, in the operator's words:", "", prompt].join("\n");
   return [
     "You were just hired with `paw hire`. Before anything else:",
     "1. Pick a really short name for yourself that matches the task below: 1–2 words, lowercase, kebab-case (e.g. `login-redirect`). Reuse the operator's own words from the task verbatim wherever you can.",
@@ -101,12 +101,13 @@ function tempName(): string {
   return `hire-${randomBytes(3).toString("hex")}`;
 }
 
-export const HIRE_USAGE = `hire [@name] ["<task>"] [--agent ${HIRE_AGENTS.join("|")}] [--space s] [-- "<task>"]   (a new agent here for the task: @name names it, else it names itself from your words via \`paw rename\`, then works on it; you drop into \`paw chat @<it> --only\`, which follows the rename. no task on a terminal: type it at the prompt; grok = kit -m grok-4.7; codex = kit on its codex provider, kit's default model — not chat's --agent codex connector)`;
+export const HIRE_USAGE = `hire [@name] ["<task>"] [--agent ${HIRE_AGENTS.join("|")}] [--space s] [-- "<task>"]   (a new agent here for the task: @name names it, else it names itself from your words via \`paw rename\`, then works on it; you drop into \`paw chat @<it> --only\`, which follows the rename. no task on a terminal: type it at the prompt; grok = kit -m grok-4.7; codex = kit on its codex provider, kit's default model — not chat's --agent codex connector; nodecode keeps its generated name unless given @name)`;
 
 /** Everything hire reaches outside this module — real by default, stubbed by check:hire. */
 export interface HireDeps {
   ensure: (space: string) => Promise<void>;
   isTaken: (space: string, name: string) => boolean;
+  preflight: typeof preflightAgentType;
   register: (space: string, folder: string, name: string) => string;
   applyType: (space: string, name: string, spec: AgentTypeSpec) => void;
   spawn: (space: string, name: string, folder: string) => Promise<void>;
@@ -141,6 +142,7 @@ const realDeps: HireDeps = {
     await ensure({ needMesh: true, needManager: true, space });
   },
   isTaken: (space, name) => agentRecord(space, name) !== undefined,
+  preflight: preflightAgentType,
   register: registerInstance,
   applyType: applyAgentType,
   spawn: (space, name, folder) => withEnsuredManager(space, (ctl) => ensureAgentSpawned(ctl, { space, name, cwd: folder })).then(() => undefined),
@@ -166,21 +168,24 @@ export async function hireIn(space: string, folder: string, prompt: string, agen
   // Taken is a fact on disk: refused before anything boots.
   if (named !== undefined && d.isTaken(space, named)) throw new Error(`paw: the name "${named}" is already used in space ${space} — pick another (\`paw status --space ${space}\` lists them)`);
   // Up only once the argv is known good: a typo must not boot daemons (the mailbox too — the DM below sends as you).
+  const spec = HIRE_HARNESS[agent];
+  if (spec) d.preflight(space, spec);
   await d.ensure(space);
   const temp = named ?? tempName();
   if (named === undefined && d.isTaken(space, temp)) throw new Error(`paw: the temporary name "${temp}" is taken in space ${space} — run hire again`);
   const name = d.register(space, folder, temp);
-  const spec = HIRE_HARNESS[agent];
   if (spec) d.applyType(space, name, spec);
   await d.spawn(space, name, folder);
-  await d.send(space, name, hireBrief(prompt, named));
-  d.err(`paw: hired "${name}" (${agent}) in ${folder} — ${named !== undefined ? "it starts on the task" : "it renames itself from your words, then starts"}`);
+  // A shared nodecode process has no per-seat caller env for `paw rename` and ACP cannot resume the task.
+  const fixed = named !== undefined || agent === "nodecode";
+  await d.send(space, name, hireBrief(prompt, fixed ? name : undefined));
+  d.err(`paw: hired "${name}" (${agent}) in ${folder} — ${fixed ? "it starts on the task" : "it renames itself from your words, then starts"}`);
 
   // It may already have renamed itself while we sent: chat the name it has now.
   const current = d.renamedTo(space, name) ?? name;
   if (!d.tty()) {
     // The chat follows the whole rename trail for a name that is no longer registered, so this line stays good after the rename.
-    d.out(`hired ${current}#${space} — talk to it: paw chat @${current} --only --space ${space}${named !== undefined ? "" : "  (it renames itself shortly; the chat follows it to the new name)"}`);
+    d.out(`hired ${current}#${space} — talk to it: paw chat @${current} --only --space ${space}${fixed ? "" : "  (it renames itself shortly; the chat follows it to the new name)"}`);
     return current;
   }
   await d.chat([`@${current}`, "--only", "--space", space]);
@@ -213,7 +218,7 @@ const hireCommand: Command = {
   kind: "command",
   name: "hire",
   group: "Mesh",
-  summary: 'hire a new agent for a task: @name names it (else it names itself from your words), it starts, and you chat with it — hire [@name] "<task>" [--agent claude|kit|grok|codex]',
+  summary: 'hire a new agent for a task: @name names it (else it names itself from your words), it starts, and you chat with it — hire [@name] "<task>" [--agent claude|kit|grok|codex|nodecode]',
   usage: HIRE_USAGE,
   run: (a) => hire([...a.raw]),
 };

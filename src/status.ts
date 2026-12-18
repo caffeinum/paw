@@ -22,7 +22,7 @@ import { writeJson } from "./stdout.ts";
 import { liveSessionProcs, liveSessionProcsMany, nameForSession, readIndex as readSessionIndex, type LiveSessionProc } from "./named.ts";
 import { KIT_AGENT } from "./kit.ts";
 import { HERMES_AGENT } from "./hermes-profile.ts";
-import { ACP_AGENT } from "./acp-agent.ts";
+import { isAcpHarness } from "./acp-agent.ts";
 import { claudeProjectsRoot, isClaudeHarness, personaTranscriptRoots, readAgentType, readResumeId, transcriptPath, transcriptPaths, writesClaudeTranscript } from "./session.ts";
 import { lastFailure, lastUsage, transcriptHarness, type ContextUsage, type TranscriptHarness } from "./transcript.ts";
 import { tailRead, turnOfProcess, turnState, type PendingTool, type TurnState } from "./transcript.ts";
@@ -159,7 +159,7 @@ const BUSY_WINDOW_MS = 10_000;
  */
 export function liveTurn(t: Pick<TranscriptRead, "turn" | "mtimeMs"> | undefined, mesh: string, harness?: string, procStartedAt?: number): { busy: boolean; tool?: PendingTool; turnAt?: number } {
   // hermes/acp: presence alone too — their seats set working/idle per turn, and paw reads no transcript.
-  if (harness === KIT_AGENT || harness === HERMES_AGENT || harness === ACP_AGENT) {
+  if (harness === KIT_AGENT || harness === HERMES_AGENT || isAcpHarness(harness)) {
     const busy = mesh === "working" || mesh === "waiting";
     const state = busy ? turnOfProcess(t?.turn(), procStartedAt) : undefined;
     return { busy, tool: state?.inFlight ? state.tool : undefined, ...turnAtOf(state) };

@@ -12,7 +12,7 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { loadAgentFile } from "@cotal-ai/core";
 
 /**
@@ -47,6 +47,13 @@ export function isExecutable(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function nodecodeBin(path = process.env.PATH): string {
+  for (const dir of path?.split(delimiter) ?? []) {
+    if (isAbsolute(dir) && isExecutable(join(dir, "nodecode"))) return join(dir, "nodecode");
+  }
+  throw new Error("paw: --agent nodecode needs nodecode on PATH (including the manager's PATH) — install and sign in to nodecode first");
 }
 
 /** The host this persona runs on. Throws when it relies on the default binary and that is not installed. */

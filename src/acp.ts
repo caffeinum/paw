@@ -16,7 +16,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acpConnector } from "cotal-connector-acp";
 import { discardLaunchArtifacts, type Connector, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
-import { resolveAcpHost } from "./acp-host.ts";
+import { NODECODE_AGENT } from "./acp-agent.ts";
+import { nodecodeBin, resolveAcpHost } from "./acp-host.ts";
 import { beadsDir } from "./beads-dir.ts";
 import { CONN_ROLE_ENV } from "./broker-guard.ts";
 import { BROKER_GUARD_IMPORT } from "./broker-guard-seat.ts";
@@ -70,6 +71,10 @@ function launchOnHost(opts: LaunchOpts): LaunchSpec {
   const host = resolveAcpHost(opts.configPath);
   if (host.kind === "persona") return acpConnector.buildLaunch(opts);
   if (host.kind === "default") return acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: host.path } });
+  return launchOnNode(opts);
+}
+
+function launchOnNode(opts: LaunchOpts): LaunchSpec {
   const entry = tsHostEntry();
   const spec = acpConnector.buildLaunch({ ...opts, launchOptions: { ...opts.launchOptions, host: process.execPath } });
   if (spec.command !== process.execPath || (spec.args ?? []).length !== 0) {
@@ -79,15 +84,25 @@ function launchOnHost(opts: LaunchOpts): LaunchSpec {
   return { ...spec, env: { ...spec.env, [CONN_ROLE_ENV]: "seat-acp" }, args: ["--import", BROKER_GUARD_IMPORT, entry] };
 }
 
+// Read paw's additions before the plugin mints any launch artifacts.
+function pawLaunch(opts: LaunchOpts, launch: (opts: LaunchOpts) => LaunchSpec): LaunchSpec {
+  const pawEnv = { COTAL_ACP_INSTRUCTIONS: acpBrief(opts.name, briefWhere(opts.space)), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name };
+  const nice = readNice(opts.configPath);
+  const spec = launch(withPawPermission({ ...opts, ...remoteTlsEnv(opts) }));
+  return niced({ ...spec, env: { ...spec.env, ...pawEnv } }, nice);
+}
+
 export const pawAcpConnector: Connector = {
   ...acpConnector,
-  // Everything paw adds is read before the plugin mints the control socket dir and launch material, so a
-  // paw-side throw leaves no artifact behind; the spread keeps the plugin's control and artifacts.
-  buildLaunch(opts: LaunchOpts): LaunchSpec {
-    const pawEnv = { COTAL_ACP_INSTRUCTIONS: acpBrief(opts.name, briefWhere(opts.space)), BEADS_DIR: beadsDir(), BEADS_ACTOR: opts.name };
-    const nice = readNice(opts.configPath);
-    // A remote space on a private CA: the seat host must trust it too (the claude connector's same fix).
-    const spec = launchOnHost(withPawPermission({ ...opts, ...remoteTlsEnv(opts) }));
-    return niced({ ...spec, env: { ...spec.env, ...pawEnv } }, nice);
+  buildLaunch: (opts) => pawLaunch(opts, launchOnHost),
+};
+
+export const pawNodecodeConnector: Connector = {
+  ...acpConnector,
+  name: NODECODE_AGENT,
+  buildLaunch(opts) {
+    const bridge = fileURLToPath(new URL("../bin/paw-nodecode.mjs", import.meta.url));
+    const command = [process.execPath, bridge, nodecodeBin()];
+    return pawLaunch({ ...opts, launchOptions: { ...opts.launchOptions, command } }, launchOnNode);
   },
 };
