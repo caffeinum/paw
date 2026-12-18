@@ -137,7 +137,13 @@ assert(!/run `paw rename/.test(namedBrief) && /no `paw rename`/.test(namedBrief)
   assert(JSON.stringify(chatCall.slice(1)) === JSON.stringify([`@${got}`, "--only", "--space", "hs"]), `flow: drops into paw chat @<name> --only --space <s> (${chatCall.slice(1).join(" ")})`);
   assert(JSON.stringify(a.calls.find((c) => c[0] === "register")?.slice(1, 3)) === JSON.stringify(["hs", "/w/app"]), "flow: registers in this space at this folder");
 
+  const nc = fake({ tty: false });
+  const ncName = await hireIn("hs", "/w/app", task, "nodecode", nc.deps);
+  assert(JSON.stringify(nc.calls.find((c) => c[0] === "applyType")?.[2]) === '{"agent":"nodecode"}', "nodecode uses its own harness");
+  assert(nc.calls.find((c) => c[0] === "send")?.[2] === hireBrief(task, ncName), "nodecode starts immediately without a rename");
+
   const g = fake({ tty: true });
+
   await hireIn("hs", "/w/app", task, "grok", g.deps);
   const applied = g.calls.find((c) => c[0] === "applyType");
   assert(steps(g.calls).includes("register → applyType → spawn"), "flow (grok): the harness is set after register, before spawn");

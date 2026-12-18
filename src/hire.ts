@@ -1,5 +1,5 @@
 /**
- * `paw hire "<task>" [--agent claude|kit|grok|codex]` — a new agent for one task, in one command. It
+ * `paw hire "<task>" [--agent claude|kit|grok|codex|nodecode]` — a new agent for one task, in one command. It
  * births an EXTRA agent at the current folder under a temporary name (`hire-<hex>`), DMs it the task
  * verbatim under a short preamble (pick a 1–2 word name from the operator's own words, `paw rename
  * <name>` yourself, end the turn; you are woken under the new name to do the task), then drops into
@@ -20,12 +20,13 @@ import { spaceWasChosen } from "./space.ts";
 import { renamedSince } from "./rename-trail.ts";
 import { pawServer } from "./server.ts";
 
-export const HIRE_AGENTS = ["claude", "kit", "grok", "codex"] as const;
+export const HIRE_AGENTS = ["claude", "kit", "grok", "codex", "nodecode"] as const;
 export type HireAgent = (typeof HIRE_AGENTS)[number];
 
 /** The harness each `--agent` word means. undefined = paw's default claude. */
 export const HIRE_HARNESS: Readonly<Record<HireAgent, AgentTypeSpec | undefined>> = {
   claude: undefined,
+  nodecode: { agent: "nodecode" },
   kit: { agent: "kit" },
   grok: { agent: "kit", provider: "grok", model: "grok-4.7" },
   codex: { agent: "kit", provider: "codex" },
@@ -101,7 +102,7 @@ function tempName(): string {
   return `hire-${randomBytes(3).toString("hex")}`;
 }
 
-export const HIRE_USAGE = `hire [@name] ["<task>"] [--agent ${HIRE_AGENTS.join("|")}] [--space s] [-- "<task>"]   (a new agent here for the task: @name names it, else it names itself from your words via \`paw rename\`, then works on it; you drop into \`paw chat @<it> --only\`, which follows the rename. no task on a terminal: type it at the prompt; grok = kit -m grok-4.7; codex = kit on its codex provider, kit's default model — not chat's --agent codex connector)`;
+export const HIRE_USAGE = `hire [@name] ["<task>"] [--agent ${HIRE_AGENTS.join("|")}] [--space s] [-- "<task>"]   (a new agent here for the task: @name names it, else it names itself from your words via \`paw rename\`, then works on it; you drop into \`paw chat @<it> --only\`, which follows the rename. no task on a terminal: type it at the prompt; grok = kit -m grok-4.7; codex = kit on its codex provider, kit's default model — not chat's --agent codex connector; nodecode keeps its generated name unless given @name)`;
 
 /** Everything hire reaches outside this module — real by default, stubbed by check:hire. */
 export interface HireDeps {
@@ -173,14 +174,16 @@ export async function hireIn(space: string, folder: string, prompt: string, agen
   const spec = HIRE_HARNESS[agent];
   if (spec) d.applyType(space, name, spec);
   await d.spawn(space, name, folder);
-  await d.send(space, name, hireBrief(prompt, named));
-  d.err(`paw: hired "${name}" (${agent}) in ${folder} — ${named !== undefined ? "it starts on the task" : "it renames itself from your words, then starts"}`);
+  // A shared nodecode process has no per-seat caller env for `paw rename` and ACP cannot resume the task.
+  const fixed = named !== undefined || agent === "nodecode";
+  await d.send(space, name, hireBrief(prompt, fixed ? name : undefined));
+  d.err(`paw: hired "${name}" (${agent}) in ${folder} — ${fixed ? "it starts on the task" : "it renames itself from your words, then starts"}`);
 
   // It may already have renamed itself while we sent: chat the name it has now.
   const current = d.renamedTo(space, name) ?? name;
   if (!d.tty()) {
     // The chat follows the whole rename trail for a name that is no longer registered, so this line stays good after the rename.
-    d.out(`hired ${current}#${space} — talk to it: paw chat @${current} --only --space ${space}${named !== undefined ? "" : "  (it renames itself shortly; the chat follows it to the new name)"}`);
+    d.out(`hired ${current}#${space} — talk to it: paw chat @${current} --only --space ${space}${fixed ? "" : "  (it renames itself shortly; the chat follows it to the new name)"}`);
     return current;
   }
   await d.chat([`@${current}`, "--only", "--space", space]);
@@ -213,7 +216,7 @@ const hireCommand: Command = {
   kind: "command",
   name: "hire",
   group: "Mesh",
-  summary: 'hire a new agent for a task: @name names it (else it names itself from your words), it starts, and you chat with it — hire [@name] "<task>" [--agent claude|kit|grok|codex]',
+  summary: 'hire a new agent for a task: @name names it (else it names itself from your words), it starts, and you chat with it — hire [@name] "<task>" [--agent claude|kit|grok|codex|nodecode]',
   usage: HIRE_USAGE,
   run: (a) => hire([...a.raw]),
 };

@@ -47,8 +47,8 @@ import { spaceChoice } from "./space.ts";
 import type { Elsewhere } from "./hosted.ts";
 import { checkKitArgs, ensureKitBinary, isKitProvider, KIT_AGENT, preflightKitArgs, readKitPersona } from "./kit.ts";
 import { HERMES_AGENT } from "./hermes-profile.ts";
-import { ACP_AGENT } from "./acp-agent.ts";
-import { resolveAcpHost } from "./acp-host.ts";
+import { ACP_AGENT, NODECODE_AGENT, isAcpHarness } from "./acp-agent.ts";
+import { nodecodeBin, resolveAcpHost } from "./acp-host.ts";
 import { isClaudeHarness, personaTranscriptRoots, personaValue, readAgentType, readClaudeArgs, readCwd, readKitArgs, readResumeId, readSandbox, readSeatRuntime, readShareTools, transcriptMtime, unlessRefused } from "./session.ts";
 import { PERSONA_CWD_KEY, personaLockPath } from "./persona-cwd.ts";
 import { assertNotHeld } from "./persona-cwd-gate.ts";
@@ -689,8 +689,8 @@ export function ensurePersonaFile(space: string, name: string, opts?: { brief?: 
   return file;
 }
 
-/** The harnesses `--agent` can name: paw's claude, cotal's codex/opencode connectors, kit, and hermes. */
-export const AGENT_TYPES = ["claude", "codex", "opencode", KIT_AGENT, HERMES_AGENT, ACP_AGENT] as const;
+/** The harnesses `--agent` can name: paw's claude, cotal's codex/opencode connectors, kit, hermes and the ACP seats. */
+export const AGENT_TYPES = ["claude", "codex", "opencode", KIT_AGENT, HERMES_AGENT, ACP_AGENT, NODECODE_AGENT] as const;
 
 /** The harnesses paw spawns with `events: false` — no AG-UI event plane. kit and acp publish none (a spawn that armed
  *  one was refused before cotal 0.192 made an absent choice mean "only where supported"). hermes is paw's CHOICE:
@@ -698,7 +698,7 @@ export const AGENT_TYPES = ["claude", "codex", "opencode", KIT_AGENT, HERMES_AGE
  *  reads a hermes agent by its presence alone, and the hermes harness was proven (e2e-hermes) with the plane off — arming
  *  it is a change of its own, with a live run. */
 export function spawnsWithoutEvents(agentType: string | undefined): boolean {
-  return agentType === KIT_AGENT || agentType === HERMES_AGENT || agentType === ACP_AGENT;
+  return agentType === KIT_AGENT || agentType === HERMES_AGENT || isAcpHarness(agentType);
 }
 export type AgentTypeSpec = { agent: string; provider?: string; model?: string };
 
@@ -716,6 +716,8 @@ export function checkAgentSpec(spec: AgentTypeSpec): { agent: string; provider?:
     if (!provider) throw new Error("paw: --agent hermes needs --provider <Hermes provider id> (e.g. xai-oauth) and --model");
     return { agent, provider };
   }
+  if (agent === NODECODE_AGENT && spec.model !== undefined)
+    throw new Error("paw: --agent nodecode takes no --model — configure the model in nodecode");
   if (agent === ACP_AGENT && spec.model !== undefined)
     throw new Error(`paw: --agent acp takes no --model — put the model in the persona's acpCommand (e.g. '["fx","acp","--model","grok-4.7"]')`);
   if (spec.provider !== undefined && !kit) throw new Error(`paw: --provider is kit's (codex|grok) or hermes' — it can't apply to --agent ${agent}`);
@@ -766,10 +768,11 @@ export function applyAgentType(space: string, name: string, spec: AgentTypeSpec,
       `paw: an acp agent needs its command first — write ${file} with \`agent: acp\` and ` +
         `\`acpCommand: '["/abs/path/fx","acp"]'\` (quoted JSON), then \`paw dm ${name} …\``,
     );
-  const model = agent === "claude" || agent === ACP_AGENT ? undefined : spec.model?.trim() || undefined;
+  if (agent === NODECODE_AGENT) assertManagerFeature(space, NODECODE_AGENT, `nodecode agent "${name}"`);
+  const model = agent === "claude" || isAcpHarness(agent) ? undefined : spec.model?.trim() || undefined;
   // kit has no MCP client; Hermes' tools come from its own cotal plugin, not shared MCP servers.
   // acp: the plugin serves the cotal tools itself and refuses shared servers (v1).
-  const noMcp = kit || agent === HERMES_AGENT || agent === ACP_AGENT;
+  const noMcp = kit || agent === HERMES_AGENT || isAcpHarness(agent);
   setPersonaKeys(space, name, { agent: agent === "claude" ? undefined : agent, provider, model, shareTools: noMcp ? "none" : undefined });
   return ensurePersonaFile(space, name, persona);
 }
@@ -1381,7 +1384,7 @@ export async function ensureAgentSpawned(
     // previous incarnation's work ended — docs/notes/sandbox.md#the-supervise-refusal-cotal-0192-2026-12-04.
     const kit = agentType === KIT_AGENT;
     const hermes = agentType === HERMES_AGENT;
-    const acp = agentType === ACP_AGENT;
+    const acp = isAcpHarness(agentType);
     // explicit --model wins, else PAW_MODEL env default — a CLAUDE model name, so never for a kit or hermes
     // agent (its persona's `model:` names a codex/grok model; an explicit --model still applies).
     const model = kit || hermes || acp ? opts.model?.trim() || undefined : resolveModel(opts.model);
@@ -1439,7 +1442,15 @@ export async function ensureAgentSpawned(
     }
     // acp's model lives in the persona's acpCommand. Its default seat host is paw's Rust binary: a missing one fails
     // here, with the install command.
-    if (acp) resolveAcpHost(config);
+    if (agentType === ACP_AGENT) resolveAcpHost(config);
+    if (agentType === NODECODE_AGENT) {
+      assertManagerFeature(opts.space, NODECODE_AGENT, `nodecode agent "${opts.name}"`);
+      if (model || personaValue(config, "model") || personaValue(config, "provider"))
+        throw new Error(`paw: "${opts.name}" uses nodecode — configure the model and provider in nodecode, not paw`);
+      if (selection?.length) throw new Error(`paw: nodecode does not accept shared MCP servers — set shareTools: none in ${config}`);
+      nodecodeBin();
+      args.shareTools = [];
+    }
     // One re-drive, bounded: a spawn the manager ACCEPTED and then rolled back — it retired the very uid it
     // accepted without ever taking the seat into its table (no `seat reaped` for that uid) — gets one more
     // spawn. cotal does that when a broker operation of the spawn throws after the acceptance: vercel

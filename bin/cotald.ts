@@ -40,7 +40,7 @@ import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-ch
 import { withBrokerGuard } from "../src/broker-guard-seat.ts";
 import { setConnMachine } from "../src/broker-guard.ts";
 import { machineName } from "../src/host-stamp.ts";
-import { pawAcpConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
+import { pawAcpConnector, pawNodecodeConnector } from "../src/acp.ts"; // importing cotal-connector-acp self-registers the vanilla `acp`, replaced below
 
 // Replace the vanilla `claude` connector (just self-registered by the connector-claude-code import) with
 // paw's opinionated wrapper, so the manager's default agent type "claude" resolves to OURS. `register`
@@ -56,6 +56,7 @@ registry.register(pawHermesConnector);
 // `agent: acp` personas: any ACP agent (fx acp, codex-acp, …) via the cotal-connector-acp plugin (src/acp.ts).
 registry.unregister("connector", "acp");
 registry.register(pawAcpConnector);
+registry.register(pawNodecodeConnector);
 // codex's seat host and opencode's in-process plugin bundle their own nats.js; paw's patch hook in each installs the
 // broker guard when the seat env names it (src/broker-guard-seat.ts).
 for (const name of ["codex", "opencode"]) {

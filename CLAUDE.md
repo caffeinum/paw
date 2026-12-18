@@ -245,7 +245,11 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/swap.ts` — `paw restart <agent> --agent kit|claude [--model M] [-- <kit flags>]`: kit flags VERBATIM as JSON `kitArgs:` (kit's own `run -h` parse checks them), claude→kit sets `storage: claude`, prints writes + undo; kit spawns share no MCP (the silent `shareTools: none` timeout). → [kit.md#swapping-a-harness-paw-restart-agent---agent-kitclaude](docs/notes/kit.md#swapping-a-harness-paw-restart-agent---agent-kitclaude)
 - `src/hermes.ts` — `agent: hermes`: cotal's hermes connector in a durable paw-owned profile
   (`$PAW_HOME/hermes/profiles/<space>-<name>`), one OAuth login per profile, `hermesHome:` adopts one. → [agents.md#hermes](docs/notes/agents.md#hermes)
-- `src/acp.ts` — `agent: acp`: any ACP agent via the vendored `cotal-connector-acp` plugin; paw adds brief,
+- `agent: nodecode` — `pawNodecodeConnector` in `src/acp.ts` uses the bundled node ACP host; `bin/paw-nodecode.mjs`
+  runs the seat's cotal shim because nodecode 0.1.23 ignores ACP `mcpServers`. Test with `scripts/e2e-acp.ts --nodecode`
+  (scripted CLI, isolated mesh); never point a test seat at the operator's nodecode home. → [agents.md#nodecode](docs/notes/agents.md#nodecode)
+- `src/acp.ts` — `agent: acp`
+: any ACP agent via the vendored `cotal-connector-acp` plugin; paw adds brief,
   beads, nice, `acpPermission: allow` default; seat host = Rust `$PAW_HOME/bin/cotal-acp-host-<rev>` built
   from the SAME plugin commit as the vendored tgz (`ACP_HOST_REV`; `paw acp-host install` = git archive +
   cargo --locked, never the working tree; missing → fail loud, `acpHost: ts` = node host); re-vendor = bump

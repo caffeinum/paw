@@ -15,11 +15,12 @@ import type { LaunchOpts } from "@cotal-ai/core";
 
 const home = mkdtempSync(join(tmpdir(), "pawacp-"));
 process.env.PAW_HOME = home;
+process.env.PAW_RELEASE = "dev";
 const temps = [home];
 
 const { applyAgentType, checkAgentSpec, personaFilePath, setFolderName } = await import("../src/addressing.ts");
 const { personaValue, readAgentType } = await import("../src/session.ts");
-const { pawAcpConnector } = await import("../src/acp.ts");
+const { pawAcpConnector, pawNodecodeConnector } = await import("../src/acp.ts");
 
 let fails = 0;
 function ok(name: string, cond: boolean, detail?: string): void {
@@ -100,6 +101,23 @@ ok("host: a spawn host option wins over the persona", launched(opts(withHost("ts
 rmSync(hostBin);
 ok("host: acpHost: ts needs no Rust binary", launched(opts(withHost("ts"))).command === process.execPath);
 fakeExe(hostBin);
+
+ok("nodecode refuses --model", throws(() => checkAgentSpec({ agent: "nodecode", model: "x" }), /configure the model in nodecode/));
+ok("nodecode refuses --provider", throws(() => checkAgentSpec({ agent: "nodecode", provider: "x" }), /can't apply/));
+const ncFolder = mkdtempSync(join(tmpdir(), "pawnc-folder-"));
+temps.push(ncFolder);
+setFolderName("s1", ncFolder, "ncbot");
+const nc = applyAgentType("s1", "ncbot", { agent: "nodecode" });
+ok("nodecode birth: durable harness, no shared servers or pinned binary", readAgentType(nc) === "nodecode" && personaValue(nc, "shareTools") === "none" && personaValue(nc, "acpCommand") === undefined);
+const previous = process.env.PATH;
+process.env.PATH = home;
+const launchNodecode = () => pawNodecodeConnector.buildLaunch({ ...opts(nc), name: "ncbot" });
+ok("nodecode is required on the manager PATH", throws(launchNodecode, /nodecode on PATH/));
+const bin = fakeExe(join(home, "nodecode"));
+const spec = launchNodecode();
+process.env.PATH = previous;
+const argv = JSON.parse(spec.env!.COTAL_ACP_COMMAND!);
+ok("nodecode uses the guarded bundled host and local bridge", pawNodecodeConnector.name === "nodecode" && seat(spec).args.join() === ts.args.join() && argv[0] === process.execPath && argv[1] === resolve(import.meta.dirname, "../bin/paw-nodecode.mjs") && argv[2] === bin);
 
 const env = onDefault.env!;
 ok("launch: permission defaults to allow (paw is bypass)", env.COTAL_ACP_PERMISSION === "allow");
