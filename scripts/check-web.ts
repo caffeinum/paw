@@ -1968,6 +1968,8 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
       bead("b-done-recent", { assignee: "qa", status: "closed", closed_at: h(2), updated_at: h(2) }),
       bead("b-done-earlier", { assignee: "qa", status: "closed", closed_at: h(9), updated_at: h(1) }),
       bead("b-count-only", { assignee: "aleks", updated_at: h(60), comment_count: 5 }),
+      bead("b-stale-ask", { title: "Decide: an old question", assignee: "aleks", updated_at: h(24 * 8) }),
+      bead("b-waits-on-stale", { assignee: "emulate", status: "blocked", updated_at: h(9), ...blocks("b-stale-ask") }),
       bead("b-done-old", { assignee: "qa", status: "closed", closed_at: h(24 * 8), updated_at: h(24 * 8) }),
     ]),
   );
@@ -2004,6 +2006,8 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   assert(needs.has("b-waits-on-ask") && feed.needsYou.find((r) => r.id === "b-waits-on-ask")?.waitsOnYou?.[0] === "b-mine", "needs you: waits on the operator's own open ask (named)");
   assert(!needs.has("b-deferred") && !needs.has("b-open-other") && !needs.has("b-done-recent"), "not needs you: deferred, someone else's open bead, closed");
   assert(feed.needsYou.find((r) => r.id === "b-mine")?.verb === "Asks", "a plain ask reads 'Asks'");
+  assert(!needs.has("b-stale-ask") && !feed.active.some((r) => r.id === "b-stale-ask"), "not needs you: an ask with no activity in 7 days stays off the phone");
+  assert(needs.has("b-waits-on-stale"), "needs you: a fresh bead waiting on a stale open ask still counts");
   assert(ids(feed.active) === "b-work,b-blocked-on-agent", `active: in progress / blocked within 72h, by activity (got ${ids(feed.active)})`);
   assert(ids(feed.done) === "b-done-recent,b-done-earlier", `done: closed rows only within 7 days, newest close first (got ${ids(feed.done)})`);
   assert(needs.has("b-decision-type") && feed.needsYou.find((r) => r.id === "b-decision-type")?.verb === "Decide", "needs you: a bead of type decision, read as 'Decide'");
@@ -2076,7 +2080,7 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   {
     // Past the cap: 250 needs-you rows, the feed carries the newest FEED_CAP. Closing one of them slides
     // #201 in — untouched, so it must not count as new (the phantom unseen badge).
-    const many = Array.from({ length: 250 }, (_, i) => bead(`b-ask${String(i).padStart(3, "0")}`, { assignee: "aleks", updated_at: h(10 + i) }));
+    const many = Array.from({ length: 250 }, (_, i) => bead(`b-ask${String(i).padStart(3, "0")}`, { assignee: "aleks", updated_at: h(10 + i / 2) }));
     const big = buildFeed(parseTasks(JSON.stringify(many)), new Map(), "aleks", { now: NOW, workspace: "w" });
     assert(big.needsYou.length === FEED_CAP && big.needsYouTotal === 250, `cap: ${FEED_CAP} rows sent, the real total kept (${big.needsYou.length}/${big.needsYouTotal})`);
     const base = MM.baselineSeen(big);
