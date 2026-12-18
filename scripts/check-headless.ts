@@ -61,7 +61,17 @@ ok("drops confirmReady with it (cotal ≥0.85 refuses it without a confirm)", hl
 ok("drops confirmBlockers with it (cotal ≥0.109.14 refuses it without a confirm)", hl.confirmBlockers === undefined);
 ok("refuses an initial prompt", throws(() => headlessLaunch({ ...tui, args: ["hello", ...tui.args] }, "/d"), /initial prompt/));
 ok("refuses a claudeArgs -p", throws(() => headlessLaunch({ ...tui, args: [...tui.args, "-p"] }, "/d"), /sets -p itself/));
-ok("refuses a launch without the mesh marker", throws(() => headlessLaunch({ ...tui, args: ["--model", "x"] }, "/d"), /--channels plugin:cotal@cotal-mesh/));
+ok("refuses a launch without the mesh marker", throws(() => headlessLaunch({ ...tui, args: ["--model", "x"] }, "/d"), /lost its plugin:cotal@cotal-mesh channel flag/));
+// A personal plan loads cotal as a dev channel (channelAdmission) — that form is the mesh marker too.
+const devChannel = ["--dangerously-load-development-channels", "plugin:cotal@cotal-mesh", "--resume", "abc"];
+const keepsDevChannel = (() => {
+  try {
+    return headlessLaunch({ ...tui, args: devChannel }, "/d/a").args.slice(5).join(" ").includes(devChannel.join(" "));
+  } catch (e) {
+    return (console.log(`  ${(e as Error).message}`), false);
+  }
+})();
+ok("keeps the dev-channel form of the mesh marker", keepsDevChannel);
 
 // ── HEADLESS_SH for real (a fake claude: cat) ─────────────────────────────────────────────────
 {
