@@ -349,6 +349,43 @@ writes, so the daemon follows it whichever command changed it, with no process m
 processes — the job exits 75, the terminal one stays and says so — malformed, removed and EACCES records, the
 import-time baseline, and the hook sits before ensure()).
 
+## follows the code
+
+The launchd web job runs from the checkout, and `git pull` changes the checkout under it. The page is read from disk per
+request; the server's routes were loaded at start. A job up for 19 days (2026-12) therefore served the new client from the
+old server: `/m` fell through to the single-page fallback and showed the desktop page, and nothing said so.
+
+src/web-code-watch.ts (`followCode`, started in `web()` beside `followDialRecord`): the baseline is the checkout's commit
+read as the module loads. Every 5s it stats HEAD, its branch's loose ref and packed-refs, and re-reads them only when one
+moved (linked worktrees through `.git` → `commondir`; branch switches and detached HEADs included). It never spawns git per
+tick. When HEAD is on another commit:
+- it waits until HEAD has stood still for 5s with no rebase, merge, cherry-pick, revert or bisect unfinished (one that
+  holds it back for 10 min is said once);
+- ONE `git diff-tree` per new commit compares baseline and HEAD over `bin/ src/ web/ pnpm-lock.yaml`. Nothing there
+  changed (docs, scripts, raycast, package.json scripts) ⇒ nothing happens. Uncommitted edits never trigger;
+- **under the launchd web job** (`underWebJob`): ONE line `paw web: <checkout> moved <old> → <new> — exiting so launchd
+  restarts it on the new code`, exit 75;
+- **in a terminal:** one loud `✕ … still runs the OLD code; restart paw web`, not repeated per commit, and it keeps
+  serving (`✓ … is back to the code this process runs` when HEAD returns).
+
+**node_modules off the lockfile** (`treeProblem` in src/launcher.ts, the launcher's own rule): a restart now would bring up
+the current release, maybe older, or nothing. So it keeps serving, prints one line naming `pnpm install
+--frozen-lockfile`, and acts once the tree has been healthy for a settle.
+
+**No loop:** the relaunched process takes the commit it starts on as its baseline, so one move is at most one restart. A
+commit whose code can't start does take `paw web` down (launchd retries, the log says why).
+
+**A release is not followed.** With no `.git` at the code's root there is nothing to compare: a release is immutable, client
+and server from one snapshot, so the mismatch above can't happen. The cost: a web job the launcher started from a release
+(checkout broken at that moment) stays on it until it is restarted.
+
+**A git failure** (unreadable refs, a baseline commit git no longer has, no git on PATH) is one line per streak, never
+fatal; a failed diff is asked again every minute. An unreadable HEAD at start is said once and not followed.
+
+The module is imported by src/web.ts only, so it stays out of the manager fingerprint: changing it never restarts an agent.
+`check:web-code` (hermetic: real temp repos, a linked worktree, packed refs, held rebase, lockfile, git failures, real
+child processes, the fingerprint).
+
 ## participant credentials (#142)
 
 - `paw web` is cotal's `admin` observer, minted from the space signer (`observerEndpoint` →

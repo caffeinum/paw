@@ -28,6 +28,7 @@
     "check:web": "node scripts/check-web.ts",
     "check:web-tailnet": "node scripts/check-web-tailnet.ts",
     "check:web-record": "node scripts/check-web-record.ts",
+    "check:web-code": "node scripts/check-web-code.ts",
     "check:web-push": "node scripts/check-web-push.ts",
     "check:office": "node scripts/check-office.ts",
     "check:transcript": "node scripts/check-transcript.ts",

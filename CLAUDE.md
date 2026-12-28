@@ -526,6 +526,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/web-record-watch.ts` — `paw web` follows its space's remote record: a change to how it dials (server, tlsServername,
   signer root, local ⇔ remote; never human/flyApp; baseline = broker-guard-nats' import-time read) → under the launchd web job ONE line + exit 75 (KeepAlive restarts it), in a
   terminal a loud ✕ "restart `paw web`" and it keeps serving; an unreadable record = loud line (launchd: web down until fixed); one stat per 5s. `check:web-record`. → [web.md#follows-the-record](docs/notes/web.md#follows-the-record)
+- `src/web-code-watch.ts` — `paw web` follows the checkout it runs from: HEAD settled on a commit that changes `bin/ src/ web/ pnpm-lock.yaml` → launchd job exits 75, a terminal gets one loud ✕ line; node_modules off the lockfile = keeps serving + names the install; uncommitted edits, releases = nothing. `check:web-code`. → [web.md#follows-the-code](docs/notes/web.md#follows-the-code)
 - `src/tasks.ts` + `web/app/{tasks,taskspad,board,editlist}.js` — fleet task list on beads (`~/.beads`,
   bd calls serialized); verify UI by COMPUTED STYLE, not class flags. → [tasks.md](docs/notes/tasks.md)
 

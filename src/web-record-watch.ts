@@ -43,7 +43,8 @@ export function underWebJob(env: NodeJS.ProcessEnv = process.env): boolean {
   return label === WEB_LABEL || (label?.startsWith(`${WEB_LABEL}.`) ?? false);
 }
 
-function stamp(path: string): string {
+/** A file's identity for a cheap "did it move?" — or "absent". */
+export function stamp(path: string): string {
   try {
     const s = statSync(path);
     return `${s.ino}:${s.mtimeMs}:${s.size}`;
