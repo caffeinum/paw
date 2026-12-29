@@ -681,6 +681,13 @@ export class Channels {
     this.authors.set(channel, set);
   }
 
+  /** Authors and stamps from a channel's stored messages. */
+  noteBacklog(channel: string, raw: CotalMessage[]): void {
+    const msgs = raw.filter((m) => m && m.from);
+    this.noteAuthors(channel, msgs.map((m) => m.from.name));
+    this.noteStamps(channel, msgs.map((m) => m.ts));
+  }
+
   /** Record message timestamps for a channel (idempotent per stamp; kept sorted, capped). */
   noteStamps(channel: string, stamps: Iterable<number>): void {
     const cur = new Set(this.stamps.get(channel) ?? []);
@@ -724,22 +731,56 @@ export class Channels {
 }
 
 /**
- * Who has posted in each of `names`, and when, from ONE read over all of them. A read per channel cost ~12 broker
- * requests each: at 466 channels every start of `paw web` spent the broker guard's per-minute budget for minutes, and
- * the operator's own sends waited behind it (2026-12-28). `stored` = the messages those channels hold, so none is cut.
+ * Who has posted in each of `names`, and when, from ONE read of the newest {@link FETCH_CAP} messages over all of them.
+ * Bounded on purpose: cotal pulls history ~8 messages per broker request, so a read per channel (466 of them) or of the
+ * whole stream (39.6k messages, ~5000 requests) spends the broker guard's per-minute budget and the operator's own sends
+ * wait behind it (2026-12-28). What falls outside is noted when its channel is opened (see {@link channelMessages}).
  */
-export async function scanBacklogs(ep: Pick<CotalEndpoint, "multiChannelHistory">, channels: Channels, names: string[], stored: number): Promise<void> {
+export async function scanBacklogs(ep: Pick<CotalEndpoint, "multiChannelHistory">, channels: Channels, names: string[]): Promise<void> {
   if (!names.length) return;
   const by = new Map<string, CotalMessage[]>();
-  for (const { channel, msg } of await ep.multiChannelHistory(names, { limit: Math.max(FETCH_CAP, stored) })) {
-    if (!msg?.from) continue;
+  for (const { channel, msg } of await ep.multiChannelHistory(names, { limit: FETCH_CAP })) {
     const list = by.get(channel);
     if (list) list.push(msg);
     else by.set(channel, [msg]);
   }
-  for (const [channel, msgs] of by) {
-    channels.noteAuthors(channel, msgs.map((m) => m.from.name));
-    channels.noteStamps(channel, msgs.map((m) => m.ts));
+  for (const [channel, msgs] of by) channels.noteBacklog(channel, msgs);
+}
+
+/** After a failed backlog scan, how long before the next: a retry per roster tick would itself be the flood. */
+export const SCAN_RETRY_MS = 5 * 60_000;
+
+/**
+ * {@link scanBacklogs} for the roster tick: runs in the BACKGROUND (the tick and `/api/status` never wait on it), one at
+ * a time, each channel once. A failure is kept in `error` until a later scan succeeds.
+ */
+export class BacklogScan {
+  error: string | undefined;
+  private readonly done = new Set<string>();
+  private running: Promise<void> | undefined;
+  private notBefore = 0;
+  private readonly read: (names: string[]) => Promise<void>;
+  private readonly now: () => number;
+  constructor(read: (names: string[]) => Promise<void>, now: () => number = Date.now) {
+    this.read = read;
+    this.now = now;
+  }
+  tick(names: string[]): Promise<void> | undefined {
+    const todo = names.filter((n) => !this.done.has(n));
+    if (this.running || !todo.length || this.now() < this.notBefore) return this.running;
+    this.running = this.read(todo)
+      .then(
+        () => {
+          for (const n of todo) this.done.add(n);
+          this.error = undefined;
+        },
+        (e: Error) => {
+          this.error = `paw: couldn't scan ${todo.length} channel(s) for members (${e.message})`;
+          this.notBefore = this.now() + SCAN_RETRY_MS;
+        },
+      )
+      .finally(() => void (this.running = undefined));
+    return this.running;
   }
 }
 
@@ -804,6 +845,7 @@ export async function channelMessages(
   let historyError: string | undefined;
   try {
     const raw = await ep.channelHistory(channel, { limit: FETCH_CAP });
+    channels.noteBacklog(channel, raw);
     backfill = raw
       .filter((m) => Array.isArray(m.parts) && m.from)
       .map((m): ChannelEntry => ({ from: m.from.name, text: messageText(m), ts: m.ts, channel }));
@@ -2052,7 +2094,7 @@ async function web(argv: string[]): Promise<void> {
    *  neither is complete on its own. Sorted by traffic then name so the sidebar has a stable, useful
    *  order — the payload is a bare `string[]`, so the client cannot re-derive one. */
   let channelNames: string[] = [];
-  const authorsScanned = new Set<string>();
+  const scan = new BacklogScan((names) => scanBacklogs(ep, channels, names));
   const reconnect = new Backoff(STATUS_MS, RECONNECT_MAX_MS);
   /** Why the rows are stale, while they are — served with them until a refresh succeeds. */
   let staleNote: string | undefined;
@@ -2091,13 +2133,8 @@ async function web(argv: string[]): Promise<void> {
       // Seed each channel's author set from its backlog ONCE; the tap keeps it current after that. A
       // scan that fails is retried next tick rather than marked done — silence here would
       // render as "nobody is in this channel", which is a claim, not an absence of data.
-      const unscanned = channelNames.filter((name) => !authorsScanned.has(name));
-      try {
-        await scanBacklogs(ep, channels, unscanned, unscanned.reduce((n, name) => n + (ranked.get(name) ?? 0), 0));
-        for (const name of unscanned) authorsScanned.add(name);
-      } catch (e) {
-        errors = [...errors, `paw: couldn't scan ${unscanned.length} channel(s) for members (${(e as Error).message})`];
-      }
+      void scan.tick(channelNames);
+      if (scan.error) errors = [...errors, scan.error];
     } catch (e) {
       // A channel list paw could not read is reported, not silently emptied — the previous list stands.
       errors = [...errors, `paw: couldn't list channels (${(e as Error).message})`];

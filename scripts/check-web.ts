@@ -851,7 +851,7 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
 
 // ── one read for every channel's members; one DM per send id ─────────────────────────────────────
 {
-  const { scanBacklogs, SendOnce, Channels } = await import("../src/web.ts");
+  const { scanBacklogs, BacklogScan, SCAN_RETRY_MS, SendOnce, Channels } = await import("../src/web.ts");
   const calls: Array<{ names: string[]; limit?: number }> = [];
   const msg = (name: string, ts: number) => ({ from: { name }, ts, parts: [] }) as never;
   const ep = {
@@ -861,11 +861,29 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
     },
   };
   const ch = new Channels();
-  await scanBacklogs(ep, ch, ["a", "b", "quiet"], 50_000);
-  assert(calls.length === 1 && calls[0].names.length === 3 && calls[0].limit === 50_000, "scanBacklogs: ONE read for all channels, wide enough for all they hold");
+  await scanBacklogs(ep, ch, ["a", "b", "quiet"]);
+  assert(calls.length === 1 && calls[0].names.length === 3 && calls[0].limit === 10_000, "scanBacklogs: ONE bounded read for all channels, never the whole stream");
   assert(JSON.stringify(ch.members()) === JSON.stringify({ a: ["x", "z"], b: ["y"] }) && ch.activity({}).a.unread === 2, "scanBacklogs: authors and stamps land on their own channel");
-  await scanBacklogs(ep, ch, [], 0);
+  await scanBacklogs(ep, ch, []);
   assert(calls.length === 1, "scanBacklogs: nothing new to scan reads nothing");
+
+  let now = 1_000;
+  let reads = 0;
+  let fail = true;
+  const scan = new BacklogScan(async () => {
+    reads++;
+    if (fail) throw new Error("timeout");
+  }, () => now);
+  const running = scan.tick(["a"]);
+  assert(reads === 1 && scan.tick(["a"]) === running, "BacklogScan: a tick while one runs starts no second read");
+  await running;
+  void scan.tick(["a"]);
+  assert(reads === 1 && /timeout/.test(scan.error ?? ""), "BacklogScan: a failed scan is reported and NOT retried on the next roster tick (the flood)");
+  now += SCAN_RETRY_MS;
+  fail = false;
+  await scan.tick(["a"]);
+  await scan.tick(["a"]);
+  assert(reads === 2 && scan.error === undefined, "BacklogScan: retried after the wait, then each channel is read once");
 
   const once = new SendOnce<number>();
   let n = 0;

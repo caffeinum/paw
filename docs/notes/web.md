@@ -595,7 +595,10 @@ Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in 
 failed, and a failed row was never retired by its own echo. Now `/m` waits 45s, a timeout reads "No answer yet, it may
 have been sent", a failed DM whose echo arrives goes away (`after` keeps an earlier identical send from counting), and a
 retry carries the same `id`. The slowness: every start read 466 channels' backlogs one by one (~20 broker requests
-each, ~9300) and spent the broker guard's budget for minutes; `scanBacklogs` reads them in one call (365 requests).
+each, ~9300) and spent the broker guard's budget for minutes; `BacklogScan` now reads the newest
+10,000 messages over all channels in one background read, once, and waits 5 min after a failure. NOT the whole stream:
+cotal pulls ~8 messages per request, so 39.6k messages failed on the budget and restarted every tick (shipped for 5
+minutes the same day). A channel's older authors/unread are noted when it is opened.
 
 ### Beads tab (2026-12-17)
 
