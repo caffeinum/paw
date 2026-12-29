@@ -110,7 +110,9 @@ const freePort = (): Promise<number> =>
 type Res = { status: number; body: string; headers: Record<string, unknown> };
 function http(port: number, method: string, path: string, headers: Record<string, string>, body?: string | Buffer): Promise<Res> {
   return new Promise((resolve, reject) => {
-    const r = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+    // node sends no length for a DELETE body: the server then reads the body as a second, broken request.
+    const length = body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) };
+    const r = request({ host: "127.0.0.1", port, method, path, headers: { ...length, ...headers } }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8"), headers: res.headers }));
