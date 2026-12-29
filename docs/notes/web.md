@@ -541,8 +541,23 @@ Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in 
 
 ### Beads tab (2026-12-17)
 
-Design: tracepaper `paw-m-beads`, direction C (frames c1 feed light, c3 dark, c2 card). `/m`'s list screen
-has a Chats | Beads segment (`#/beads`); the Beads badge = unseen needs-you rows.
+Design (restyled 2026-12-28, Linear-like; the iOS inset lists and tiles are gone): one flat list on a quiet
+background, system type 14px (Inter when installed — no web font, the phone may be offline), hairlines, a 14px
+status ring per row (`ringOf`: dashed orange = needs you, half orange = in progress, indigo check = done, red with a
+bar = blocked, even under Needs you), indigo the only accent. The chats list, the bead card and the chat's palette
+share the tokens at the top of `m.html`. Columns stop at 960px. `/m`'s list screen has a Chats | Beads segment
+(`#/beads`); the Beads badge = unseen needs-you rows.
+
+- **Rows**: Needs you / In progress / Done today (folded), all `beadRow`: ring, one-line title, the agent as a
+  pill (hidden under 560px, where the opened row names it), age. `rowTitle` writes "Decide:" only when the title
+  lacks it, never "Asks". Unseen = an indigo dot.
+- **A tap opens the row in place** (`state.expanded`; button `aria-expanded`, the body is its sibling): the
+  description as one paragraph (`excerpt`, "Show all" = the full markdown), the newest 3 comments (`timeline`), open
+  blockers (`waitsFor`), an https external ref, Open (`#/b/<id>`) and Message (`#/c/<agent>`). Feed data shows at once,
+  `loadCard` fills in the rest. It marks the bead seen as opening the card does. A poll re-reads an opened row with newer
+  activity but does NOT mark it seen (it may be scrolled away): the dot stays until the next tap.
+- `patchBeads` morphs `#beads` in place (keyed by `data-k`) instead of replacing innerHTML: the 60s poll keeps focus,
+  the open agent picker and the scroll position (anchored on the first visible row, by hand: iOS has no scroll anchoring).
 
 - **Feed** (`GET /api/beads`, `src/beads-feed.ts` `buildFeed`, pure): `listFeedTasks()` (open + 7 days closed,
   two `bd list`s, NO per-bead `bd show`/PR enrichment — `listTasks()` ran ~45 shows per cold read; single-flight,
@@ -565,10 +580,10 @@ has a Chats | Beads segment (`#/beads`); the Beads badge = unseen needs-you rows
   new (the phantom badge). Opening a card marks it seen, then again at the card's own activityAt once it loads
   (never backwards). Entries for beads off the feed that `since` covers are pruned; at most 1000 others kept.
   The card's up/down arrows walk only the rows on screen (folded sections folded, Done only when open). A
-  failed read shows a red row naming bd's error above the last good feed and its age. Needs you folds to 3
-  ("See all N"), Active to 4 tiles ("Show all N"; the All agents select filters), Done today folds to a row.
+  failed read shows a red row naming bd's error above the last good feed and its age. Needs you folds to 5
+  ("See all N"), In progress to 5 ("Show all N"; the All agents select filters it), Done today folds to its header.
 - Checks: `check:web` (buildFeed sort/needs-you/7d/decision type/done order/cap + total/newest by time/bd's
-  count, card complete + ascending, m-model badge incl. the past-the-cap phantom, markSeen, pruneSeen, `ago`,
+  count, card complete + ascending, m-model rings, titles, excerpt, timeline, blockers, badge incl. the past-the-cap phantom, markSeen, pruneSeen, `ago`,
   bad time → throw), `check:web-tailnet` (stub `bd` on PATH: 502 on exit 1 and on the closed read alone, an
   old bd → 200 with Done empty, no `bd show` from the feed, GET only, argv log has no write verb, `/api/tasks`
   still 403). Each assertion was proven against a mutant (allowlist /api/tasks, POST accepted, catch → [],

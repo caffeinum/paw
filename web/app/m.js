@@ -7,7 +7,7 @@ import { md } from "./md.js";
 import { loadRead, saveRead, messageKey, safeCursor } from "./read-state.js";
 import { priorEcho, survivingPending } from "./pending.js";
 import { chatWith, composeWithImages, listTime, mergeEntry, peelAttachments, plainError, runPositions, stampLabel, statusOf, threads, groupStarts } from "./m-model.js";
-import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, idPrefixOf, isUnseen, markSeen, previewOf, pruneSeen, relTime, shortId, statusWord, unseenCount } from "./m-model.js";
+import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, excerpt, idPrefixOf, markSeen, pruneSeen, relTime, ringOf, rowTitle, shortId, statusWord, stripAuthor, timeline, unseenCount, waitsFor } from "./m-model.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -29,9 +29,9 @@ const SEEN = "paw.m.beads.seen";
 const BEADS_TIMEOUT_MS = 45_000;
 const FEED_EVERY_MS = 60_000;
 /** Rows shown in Needs you before "See all". */
-const NEEDS_FOLDED = 3;
-/** Tiles shown in Active now before "Show all" (an agent filter shows all of that agent's). */
-const ACTIVE_FOLDED = 4;
+const NEEDS_FOLDED = 5;
+/** Rows shown in In progress before "Show all" (an agent filter shows all of that agent's). */
+const ACTIVE_FOLDED = 5;
 
 const state = {
   space: undefined,
@@ -54,7 +54,8 @@ const state = {
   pongTimer: undefined,
   fetching: undefined,
   fetchedAt: 0,
-  listScroll: 0,
+  /** Where each list was left, for the way back from a chat or a card. */
+  scroll: { chats: 0, beads: 0 },
   pushError: "",
   /** "chats" | "beads" — the list screen's segment (#/beads). */
   tab: "chats",
@@ -66,13 +67,15 @@ const state = {
   feedAt: 0,
   /** Seen-state for the unseen badges; undefined until the first feed sets the baseline. */
   seen: seenFrom(readJson(SEEN)),
-  /** id → { data } | { error } for the bead card. */
+  /** id → { data?, error? } for the bead card and the opened rows (a failed re-read keeps the last data). */
   cards: new Map(),
+  /** Beads opened in place in the feed, and those of them showing their whole description. */
+  expanded: new Set(),
+  fullText: new Set(),
   needsOpen: false,
   activeOpen: false,
   doneOpen: false,
   agentFilter: "",
-  beadsScroll: 0,
 };
 
 /** A stored seen-state, or undefined (→ the next feed is a new baseline) when it predates `since`. */
@@ -148,6 +151,7 @@ function fetchFeed() {
       localStorage.setItem(FEED_CACHE, JSON.stringify(feed));
       if (!state.seen) saveSeen(baselineSeen(feed));
       else if (pruneSeen(state.seen, feed) !== state.seen) saveSeen(pruneSeen(state.seen, feed));
+      refreshExpanded();
     } catch (e) {
       state.feedError = e.message;
     } finally {
@@ -319,9 +323,9 @@ function syncBadge(unread) {
 
 /* ── render ───────────────────────────────────────────────────────────────────────────────────── */
 
-function avatar(t, small) {
+function avatar(t) {
   const glyph = t.emoji ? esc(t.emoji) : esc((t.name[0] ?? "?").toUpperCase());
-  return `<span class="av${small ? " sm" : ""}">${glyph}<span class="dot ${t.status}"></span></span>`;
+  return `<span class="av${t.emoji ? " e" : ""}">${glyph}<span class="dot ${t.status}"></span></span>`;
 }
 
 /** What the connection looks like right now, in one word ("" = fine). */
@@ -347,14 +351,14 @@ function renderList() {
     : "";
   const rows = list
     .map((t) => {
-      const pv = t.status === "busy" && !t.unread ? `<span class="working">working…</span>` : t.last ? (t.last.mine ? "You: " : "") + esc(t.last.text) : esc(STATUS_WORD[t.status]);
+      const pv = t.status === "busy" && !t.unread ? "working…" : t.last ? (t.last.mine ? "You: " : "") + esc(t.last.text) : esc(STATUS_WORD[t.status]);
       const draft = !t.unread && state.open !== t.name && localStorage.getItem(DRAFT(t.name));
       return `<button class="row${t.unread ? " unread" : ""}" data-open="${esc(t.name)}">
       ${avatar(t)}
-      <span class="mid">
-        <span class="top"><span class="nm">${esc(t.name)}</span><span class="when">${t.last ? esc(listTime(t.last.ts)) : ""}</span></span>
-        <span class="pv"><span class="txt">${draft ? `<span class="draft">Draft:</span> ${esc(draft)}` : pv}</span>${t.unread ? `<span class="badge">${t.unread}</span>` : ""}</span>
-      </span>
+      <span class="nm">${esc(t.name)}</span>
+      <span class="txt">${draft ? `<span class="draft">Draft:</span> ${esc(draft)}` : pv}</span>
+      ${t.unread ? `<span class="badge">${t.unread}</span>` : ""}
+      <span class="when">${t.last ? esc(listTime(t.last.ts)) : ""}</span>
     </button>`;
     })
     .join("");
@@ -365,7 +369,6 @@ function renderList() {
   // Rebuilding on every 10s status frame would eat a tap that straddles the swap.
   if (html !== listHtml) $("threads").innerHTML = listHtml = html;
   const beads = state.tab === "beads";
-  $("list").classList.toggle("beads", beads);
   $("threads").hidden = beads;
   $("beads").hidden = !beads;
   $("tabChats").classList.toggle("on", !beads);
@@ -380,71 +383,63 @@ function renderList() {
 
 /* ── beads ────────────────────────────────────────────────────────────────────────────────────── */
 
-const ICON = {
-  hand: '<path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4a1.5 1.5 0 0 1 3 0v7M14 10.5V5.5a1.5 1.5 0 0 1 3 0V14c0 3.5-2.5 6-6 6s-4.5-1.6-6-4l-2-3.3a1.4 1.4 0 0 1 2.3-1.6L8 14"/>',
-  bolt: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/>',
-  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
-  block: '<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/>',
-  dots: '<circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/>',
-  flag: '<path d="M6 21V4M6 4h11l-2.5 4.5L17 13H6"/>',
-  reply: '<path d="M10 5 4 11l6 6M4 11h10a6 6 0 0 1 6 6v2"/>',
-};
-const ic = (name, style = "") => `<svg class="i" viewBox="0 0 24 24"${style ? ` style="${style}"` : ""}>${ICON[name]}</svg>`;
-const BUBBLE = '<svg class="i" viewBox="0 0 16 16"><path d="M8 2.2c3.4 0 6 2.2 6 5s-2.6 5-6 5c-.7 0-1.4-.1-2-.3L2.8 13.3l.9-2.6C2.6 9.8 2 8.6 2 7.2c0-2.8 2.6-5 6-5Z"/></svg>';
-const CHEVRON = '<svg class="chev" viewBox="0 0 8 13"><path d="M1.5 1.5 6.5 6.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const UPDOWN = '<svg class="i" viewBox="0 0 12 16" style="width:9px;height:12px"><path d="M3 5.5 6 2.5l3 3M3 10.5l3 3 3-3"/></svg>';
-const VERB_STYLE = { Asks: ["var(--ios-blue)", "hand"], Decide: ["var(--ios-orange)", "flag"], Approve: ["var(--ios-green)", "check"] };
-const STATUS_STYLE = { in_progress: ["var(--ios-orange)", "bolt"], blocked: ["var(--ios-red)", "block"], closed: ["var(--ios-green)", "check"] };
-const statusStyle = (status) => STATUS_STYLE[status] ?? ["var(--ios-gray)", "dots"];
-const VERB_PREFIX = /^(Decide|Approve)\b\s*:?\s*/;
-const titleRest = (r) => (r.verb && r.verb !== "Asks" ? r.title.replace(VERB_PREFIX, "") : r.title);
+const CARET = '<svg class="car" viewBox="0 0 10 10" aria-hidden="true"><path d="m3.5 1.5 3.5 3.5-3.5 3.5"/></svg>';
+const ring = (kind) => `<i class="ring ${kind}" aria-hidden="true"></i>`;
 
 function presenceOf(name) {
   const st = statusOf(state.rows.find((r) => r.name === name));
-  return `<span class="pr ${st}"><span>${STATUS_WORD[st]}</span></span>`;
+  return `<span class="pr ${st}"><i aria-hidden="true"></i>${STATUS_WORD[st]}</span>`;
 }
 
-function who(name, prefix, bold) {
-  if (!name) return "";
-  const label = esc(agentLabel(name, prefix));
-  return (bold ? `<b>${label}</b>` : `<span style="color:var(--lbl)">${label}</span>`) + presenceOf(name);
+/** Whoever "Message …" writes to: the bead's agent, unless that is you. */
+function messageable(b) {
+  const agent = agentOf(b, state.feed?.me);
+  return agent && agent !== state.feed?.me ? agent : undefined;
 }
 
-function previewHtml(r, prefix) {
-  const mine = r.waitsOnYou?.length ? `<span class="wt">waits on your ${r.waitsOnYou.map((id) => esc(shortId(id))).join(", ")}</span>` : "";
-  const other = !mine && r.waitsOn?.length ? `<span class="wt">waits on ${r.waitsOn.map((id) => esc(shortId(id))).join(", ")}</span>` : "";
-  const pv = previewOf(r);
-  const text = pv ? (pv.by ? `${esc(agentLabel(pv.by, prefix))}: ` : "") + esc(pv.text) : "";
-  return [mine || other, text].filter(Boolean).join(" · ");
+/** The https link of a bead's external ref (a PR), or the ref as text; "" when it has none. */
+function refHtml(ref) {
+  if (!ref) return "";
+  if (!/^https:\/\//.test(ref)) return esc(ref);
+  return `<a href="${esc(ref)}" target="_blank" rel="noopener">${esc(ref.replace(/^https:\/\/(www\.)?github\.com\//, ""))}</a>`;
 }
 
-function needRow(r, now, prefix) {
-  const [color, icon] = VERB_STYLE[r.verb] ?? VERB_STYLE.Asks;
-  const n = unseenCount(r, state.seen);
-  const [scolor] = statusStyle(r.status);
-  const cm = r.commentCount ? `<span class="cm">${BUBBLE}${r.commentCount}</span>` : "";
-  return `<button type="button" class="sr" data-bead="${esc(r.id)}"><span class="sq" style="background:${color}">${ic(icon)}</span><span class="in"><span class="tx">
-    <span class="t clamp2"><span class="v">${esc(r.verb)}: </span>${esc(titleRest(r))}</span>
-    <span class="s"><span style="color:${scolor}">${esc(statusWord(r.status))}</span>${agentOf(r, state.feed.me) ? `<span>·</span>${who(agentOf(r, state.feed.me), prefix)}` : ""}${cm}<span>· ${esc(relTime(r.activityAt, now))}</span></span>
-    <span class="p clamp1">${previewHtml(r, prefix)}</span></span>${n ? `<span class="bdg">${n}</span>` : ""}${CHEVRON}</span></button>`;
-}
-
-function tile(r, now, prefix) {
-  const [color, icon] = statusStyle(r.status);
+function beadRow(r, now, prefix) {
   const agent = agentOf(r, state.feed.me);
-  const cm = r.commentCount ? `<span class="cm">${BUBBLE}${r.commentCount}</span>` : "";
-  return `<button type="button" class="tl ${esc(r.status)}" data-bead="${esc(r.id)}">
-    <span class="top"><span class="sg" style="background:${color}">${ic(icon)}</span><span style="color:${color};font-weight:600">${esc(statusWord(r.status))}</span><span class="w">${esc(relTime(r.activityAt, now))}</span></span>
-    <span class="t">${esc(r.title)}</span>
-    <span class="ag">${who(agent, prefix, true)}${cm}</span>
-    <span class="p clamp1">${previewHtml(r, prefix)}</span></button>`;
+  const fresh = r.verb ? unseenCount(r, state.seen) : 0;
+  const open = state.expanded.has(r.id);
+  return `<li data-k="${esc(r.id)}"><button type="button" class="r" data-bead="${esc(r.id)}" aria-expanded="${open}"${open ? ` aria-controls="x-${esc(r.id)}"` : ""}>
+    <span>${fresh ? '<i class="new" aria-hidden="true"></i>' : ""}${ring(ringOf(r))}<span class="vh">${esc(statusWord(r.status))}${fresh ? `, ${fresh} new` : ""}, </span></span>
+    <span class="t">${esc(rowTitle(r))}</span>
+    ${agent ? `<span class="pill"><span class="vh">, </span>${esc(agentLabel(agent, prefix))}</span>` : ""}
+    <span class="when"><span class="vh">, </span>${esc(relTime(r.closedAt ?? r.activityAt, now))}</span></button>${open ? rowBody(r, now, prefix) : ""}</li>`;
 }
 
-function doneRow(r, now, prefix) {
+/** A row opened in place. The feed's own data shows at once; the card (GET /api/beads/<id>) fills in the rest. */
+function rowBody(r, now, prefix) {
+  const got = state.cards.get(r.id);
+  const card = got?.data;
   const agent = agentOf(r, state.feed.me);
-  return `<button type="button" class="sr" data-bead="${esc(r.id)}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx">
-    <span class="t clamp2">${esc(r.title)}</span>
-    <span class="s">${agent ? `${who(agent, prefix)}<span>·</span>` : ""}<span>done ${esc(ago(r.closedAt, now))}</span></span></span>${CHEVRON}</span></button>`;
+  const to = messageable(r);
+  const id = esc(r.id);
+  const description = card ? card.description : r.description;
+  const short = excerpt(description);
+  const full = state.fullText.has(r.id);
+  const { items, earlier } = card ? timeline(card) : { items: r.latest ? [{ author: r.latest.by, at: r.latest.at, text: stripAuthor(r.latest.by, r.latest.text) }] : [], earlier: 0 };
+  const waits = waitsFor(r, card)
+    .map((w) => `${w.yours ? "your " : ""}${esc(shortId(w.id))}${w.title ? ` ${esc(w.title)}` : ""}`)
+    .join(", ");
+  const link = /^https:\/\//.test(card?.externalRef ?? "") ? refHtml(card.externalRef) : "";
+  return `<div class="x" id="x-${id}">
+    <div class="meta"><span>${esc(statusWord(r.status))}</span>${agent ? `<span>${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>${esc(shortId(r.id))}</span></div>
+    ${description ? `<div class="prose">${mdOnce(full ? description : short.text)}</div>` : ""}
+    ${description && short.more ? `<button type="button" class="more" data-full="${id}" aria-expanded="${full}">${full ? "Show less" : "Show all"}</button>` : ""}
+    ${items.length ? `<ol class="tl">${earlier ? `<li>${earlier} earlier</li>` : ""}${items.map((m) => `<li>${m.at ? `${esc(stampLabel(Date.parse(m.at), now))} ` : ""}${m.author ? `<b>${esc(agentLabel(m.author, prefix))}</b> ` : ""}${mdOnce(excerpt(m.text, 200).text)}</li>`).join("")}</ol>` : ""}
+    ${got ? "" : `<p class="fact" role="status">Loading…</p>`}
+    ${got?.error ? `<p class="fact bad" title="${esc(got.error)}">Couldn't load the rest — ${esc(plainError(got.error))}</p>` : ""}
+    ${waits ? `<p class="fact">Waits on ${waits}</p>` : ""}
+    ${link ? `<p class="fact">${link}</p>` : ""}
+    <div class="acts"><button type="button" data-card="${id}">Open</button>${to ? `<button type="button" data-msg="${esc(to)}">Message ${esc(agentLabel(to, prefix))}</button>` : ""}</div></div>`;
 }
 
 /** What the Beads tab shows, section by section, as folded/filtered right now. */
@@ -465,39 +460,126 @@ function visibleBeads() {
   return [...needs, ...active, ...(state.doneOpen ? today : [])];
 }
 
-let beadsHtml = "";
+const group = (key, kind, title, count, side, body) =>
+  `<section data-k="${key}"><div class="g"><h2>${ring(kind)}${title} <em>${count}</em></h2>${side}</div>${body}</section>`;
+const rowsHtml = (rows, now, prefix, empty) =>
+  rows.length ? `<ul class="rows">${rows.map((r) => beadRow(r, now, prefix)).join("")}</ul>` : `<div class="note-row">${empty}</div>`;
+
 function renderBeads() {
   const f = state.feed;
   const now = Date.now();
   const err = state.feedError
-    ? `<div class="gerr" title="${esc(state.feedError)}">Couldn't load beads — ${esc(plainError(state.feedError))}${f ? `. Showing the list from ${esc(ago(f.updatedAt, now))}.` : ""}</div>`
+    ? `<div class="gerr" data-k="err" role="status" title="${esc(state.feedError)}">Couldn't load beads — ${esc(plainError(state.feedError))}${f ? `. Showing the list from ${esc(ago(f.updatedAt, now))}.` : ""}</div>`
     : "";
-  let html;
-  if (!f) html = err || `<div class="gempty">Loading beads…</div>`;
-  else {
-    const prefix = idPrefixOf(f);
-    const unseen = f.needsYou.filter((r) => isUnseen(r, state.seen)).length;
-    const more = f.needsYouTotal > NEEDS_FOLDED ? `<button type="button" class="m" data-needs>${state.needsOpen ? "Show less" : `See all ${f.needsYouTotal}`}</button>` : "";
-    const agents = agentsIn(f.active, f.me);
-    if (state.agentFilter && !agents.includes(state.agentFilter)) state.agentFilter = "";
-    const { needs, active, today } = shownSections(f, now);
-    const foldable = !state.agentFilter && f.active.length > ACTIVE_FOLDED;
-    const filter = `<span class="m">${state.agentFilter ? esc(agentLabel(state.agentFilter, prefix)) : "All agents"} ${UPDOWN}<select data-agent aria-label="Filter by agent"><option value="">All agents</option>${agents.map((a) => `<option value="${esc(a)}"${a === state.agentFilter ? " selected" : ""}>${esc(agentLabel(a, prefix))}</option>`).join("")}</select></span>`;
-    const activeCount = state.agentFilter ? active.length : f.activeTotal;
-    html =
-      err +
-      `<div class="gh"><span>Needs you${unseen ? ` · ${unseen} unseen` : ` · ${f.needsYouTotal}`}</span>${more}</div>` +
-      `<div class="gs">${needs.map((r) => needRow(r, now, prefix)).join("") || `<div class="gempty">Nothing needs you.</div>`}</div>` +
-      (state.needsOpen && f.needsYouTotal > f.needsYou.length ? `<div class="gf">The newest ${f.needsYou.length} of ${f.needsYouTotal}.</div>` : "") +
-      `<div class="gh"><span>Active now · ${activeCount} · 72h</span>${agents.length ? filter : ""}</div>` +
-      (active.length ? `<div class="grid">${active.map((r) => tile(r, now, prefix)).join("")}</div>` : `<div class="gs"><div class="gempty">Nothing in progress in the last 72 hours.</div></div>`) +
-      (foldable ? `<div class="gf"><button type="button" class="more" data-active>${state.activeOpen ? "Show fewer" : `Show all ${f.active.length}`}</button></div>` : "") +
-      (today.length
-        ? `<div class="gs last"><button type="button" class="sr one" data-done aria-expanded="${state.doneOpen}"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx"><span class="t">Done today</span></span><span class="val">${today.length}</span>${state.doneOpen ? CHEVRON.replace('class="chev"', 'class="chev" style="transform:rotate(90deg)"') : CHEVRON}</span></button>${state.doneOpen ? today.map((r) => doneRow(r, now, prefix)).join("") : ""}</div>`
-        : `<div class="gs last"><div class="sr one"><span class="sq" style="background:var(--ios-green)">${ic("check")}</span><span class="in"><span class="tx"><span class="t">Done today</span></span><span class="val">0</span></span></div></div>`) +
-      `<div class="gf">${esc(f.workspace)} · ${f.total} beads · updated ${esc(listTime(Date.parse(f.updatedAt), now))}</div>`;
+  if (!f) return patchBeads(err || `<div class="empty" data-k="loading">Loading beads…</div>`);
+  const prefix = idPrefixOf(f);
+  const unseen = beadsBadge(f, state.seen);
+  const agents = agentsIn(f.active, f.me);
+  if (state.agentFilter && !agents.includes(state.agentFilter)) state.agentFilter = "";
+  const { needs, active, today } = shownSections(f, now);
+  const filter = agents.length
+    ? `<span class="filter">${state.agentFilter ? esc(agentLabel(state.agentFilter, prefix)) : "All agents"}${CARET}<select data-agent aria-label="Filter in progress by agent"><option value="">All agents</option>${agents.map((a) => `<option value="${esc(a)}">${esc(agentLabel(a, prefix))}</option>`).join("")}</select></span>`
+    : "";
+  const needsMore =
+    (state.needsOpen && f.needsYouTotal > f.needsYou.length ? `<div class="note-row">The newest ${f.needsYou.length} of ${f.needsYouTotal}.</div>` : "") +
+    (f.needsYou.length > NEEDS_FOLDED ? `<button type="button" class="note-row" data-needs aria-expanded="${state.needsOpen}">${state.needsOpen ? "Show less" : `See all ${f.needsYouTotal}`}</button>` : "");
+  const activeMore =
+    !state.agentFilter && f.active.length > ACTIVE_FOLDED
+      ? `<button type="button" class="note-row" data-active aria-expanded="${state.activeOpen}">${state.activeOpen ? "Show fewer" : `Show all ${f.active.length}`}</button>`
+      : "";
+  const doneHead = `${ring("done")}Done <em>${today.length} today</em>`;
+  patchBeads(
+    err +
+      group("needs", "need", "Needs you", `${f.needsYouTotal}${unseen ? ` · ${unseen} new` : ""}`, "", rowsHtml(needs, now, prefix, "Nothing needs you.") + needsMore) +
+      group("active", "prog", "In progress", state.agentFilter ? active.length : f.activeTotal, filter, rowsHtml(active, now, prefix, "Nothing in progress in the last 72 hours.") + activeMore) +
+      `<section data-k="done"><div class="g"><h2>${today.length ? `<button type="button" data-done aria-expanded="${state.doneOpen}">${doneHead}${CARET}</button>` : doneHead}</h2></div>${state.doneOpen && today.length ? rowsHtml(today, now, prefix, "") : ""}</section>` +
+      `<div class="foot" data-k="foot">${esc(f.workspace)} · ${f.total} beads · updated ${esc(listTime(Date.parse(f.updatedAt), now))}</div>`,
+  );
+  const sel = $("beads").querySelector("[data-agent]");
+  if (sel) sel.value = state.agentFilter;
+}
+
+let beadsHtml = "";
+/** Bring #beads to `html` in place: elements stay the same objects, so a poll keeps focus, an open picker, a
+ *  text selection and a tap in flight; what is on screen stays where it was when rows above it change. */
+function patchBeads(html) {
+  if (html === beadsHtml) return;
+  beadsHtml = html;
+  const box = $("beads");
+  const want = document.createElement("template");
+  want.innerHTML = html;
+  const focused = box.contains(document.activeElement) ? document.activeElement : undefined;
+  const focusedRow = focused?.closest("li[data-k]")?.dataset.k;
+  const top = box.getBoundingClientRect().top;
+  const anchor = box.scrollTop > 0 ? [...box.querySelectorAll("li[data-k]")].find((el) => el.getBoundingClientRect().bottom > top) : undefined;
+  const was = anchor?.getBoundingClientRect().top;
+  morphKids(box, want.content);
+  if (anchor?.isConnected) box.scrollTop += anchor.getBoundingClientRect().top - was;
+  if (!focused || document.activeElement === focused) return;
+  // Moved by a re-sort (same element), or its bead changed section (a new one).
+  const to = focused.isConnected ? focused : focusedRow && box.querySelector(`[data-bead="${CSS.escape(focusedRow)}"]`);
+  if (to) to.focus({ preventScroll: true });
+}
+
+/** Make `from`'s children read like `to`'s, reusing them by `data-k`, else by position and tag. */
+function morphKids(from, to) {
+  const keyOf = (n) => n.dataset?.k;
+  const keys = new Set([...to.children].map(keyOf).filter(Boolean));
+  const keyed = new Map();
+  for (const n of [...from.children]) if (keyOf(n)) keys.has(keyOf(n)) ? keyed.set(keyOf(n), n) : n.remove();
+  let at = from.firstChild;
+  for (const want of [...to.childNodes]) {
+    const key = keyOf(want);
+    const have = key ? keyed.get(key) : at && !keyOf(at) && at.nodeName === want.nodeName ? at : undefined;
+    if (!have) from.insertBefore(want, at);
+    else {
+      if (have === at) at = at.nextSibling;
+      else from.insertBefore(have, at);
+      morph(have, want);
+    }
   }
-  if (html !== beadsHtml) $("beads").innerHTML = beadsHtml = html;
+  while (at) {
+    const next = at.nextSibling;
+    at.remove();
+    at = next;
+  }
+}
+
+function morph(have, want) {
+  if (have.isEqualNode(want)) return;
+  if (have.nodeType !== Node.ELEMENT_NODE) return void (have.nodeValue = want.nodeValue);
+  for (const { name } of [...have.attributes]) if (!want.hasAttribute(name)) have.removeAttribute(name);
+  for (const { name, value } of want.attributes) if (have.getAttribute(name) !== value) have.setAttribute(name, value);
+  morphKids(have, want);
+}
+
+/** Open or close a row in place. Either way you have seen what the feed says about it. */
+function toggleRow(id) {
+  if (state.expanded.delete(id)) state.fullText.delete(id);
+  else {
+    state.expanded.add(id);
+    void loadCard(id);
+  }
+  const row = feedRow(id);
+  if (row && state.seen) saveSeen(markSeen(state.seen, row));
+  renderList();
+}
+
+/** After a feed read: drop opened rows that left the feed, re-read those with newer activity. That does not
+ *  mark them seen — the row may be scrolled away — so its dot shows until the next tap. */
+function refreshExpanded() {
+  for (const id of state.expanded) {
+    const row = feedRow(id);
+    const got = state.cards.get(id);
+    if (!row) (state.expanded.delete(id), state.fullText.delete(id));
+    else if (got && (got.error || Date.parse(row.activityAt) > Date.parse(got.data.activityAt))) void loadCard(id, { seen: false });
+  }
+}
+
+/** The full card, over the feed (its Back returns there). */
+function openCard(id) {
+  location.hash = `#/b/${encodeURIComponent(id)}`;
+  history.replaceState({ fromBeads: true }, "");
 }
 
 function feedRow(id) {
@@ -505,15 +587,16 @@ function feedRow(id) {
   return f && [...f.needsYou, ...f.active, ...f.done].find((r) => r.id === id);
 }
 
-async function loadCard(id) {
+async function loadCard(id, { seen = true } = {}) {
   try {
     const data = await api(`/api/beads/${encodeURIComponent(id)}`, {}, BEADS_TIMEOUT_MS);
     state.cards.set(id, { data });
     // What the card showed is newer than the feed row it was opened from (up to a poll old).
-    if (state.bead === id && state.seen) saveSeen(markSeen(state.seen, { id, activityAt: data.activityAt, commentCount: data.comments.length }));
+    if (seen && state.seen && (state.bead === id || state.expanded.has(id))) saveSeen(markSeen(state.seen, { id, activityAt: data.activityAt, commentCount: data.comments.length }));
   } catch (e) {
-    state.cards.set(id, { error: e.message });
+    state.cards.set(id, { data: state.cards.get(id)?.data, error: e.message });
   }
+  if (state.expanded.has(id)) renderList();
   if (state.bead === id) renderBead();
 }
 
@@ -527,41 +610,38 @@ function renderBead() {
   const prefix = state.feed ? idPrefixOf(state.feed) : id.slice(0, id.indexOf("-") + 1);
   let html = "";
   if (b) {
-    const verb = row?.verb;
-    const [vcolor] = VERB_STYLE[verb] ?? [];
-    const [scolor] = statusStyle(b.status);
-    const agent = agentOf({ ...b, verb }, me);
+    const shown = { ...b, verb: row?.verb };
+    const agent = agentOf(shown, me);
     const count = got?.data ? got.data.comments.length : row.commentCount;
-    const facts = [esc(shortId(b.id)), b.priority !== undefined ? `P${b.priority}` : "", b.type && b.type !== "task" ? esc(b.type) : "", `${count} comment${count === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
     const d = got?.data;
-    const links = d
+    const facts = d
       ? [
-          d.deps.length ? `waits on ${d.deps.map((x) => esc(shortId(x.id)) + (x.status && x.status !== "open" ? ` (${esc(statusWord(x.status))})` : "")).join(", ")}` : "",
-          d.externalRef ? (/^https:\/\//.test(d.externalRef) ? `<a href="${esc(d.externalRef)}" target="_blank" rel="noopener">${esc(d.externalRef.replace(/^https:\/\/(www\.)?github\.com\//, ""))}</a>` : esc(d.externalRef)) : "",
-          d.labels.length ? d.labels.map(esc).join(", ") : "",
+          d.deps.length ? `Waits on ${d.deps.map((x) => esc(shortId(x.id)) + (x.status && x.status !== "open" ? ` (${esc(statusWord(x.status))})` : "")).join(", ")}` : "",
+          refHtml(d.externalRef),
+          d.labels.map(esc).join(", "),
         ].filter(Boolean)
       : [];
     html =
-      `<div class="subj"><h2>${verb ? `<span class="v" style="color:${vcolor}">${esc(verb)}:</span> ${esc(titleRest({ ...b, verb }))}` : esc(b.title)}</h2>` +
-      `<div class="meta"><span class="st" style="color:${scolor}">${esc(statusWord(b.status))}</span>${agent ? `<span>·</span><span class="ag">${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>·</span><span>${esc(ago(b.activityAt, now))}</span></div>` +
-      `<div class="sub">${facts}</div>${links.map((l) => `<div class="sub">${l}</div>`).join("")}</div>`;
+      `<div class="subj"><h2>${esc(rowTitle(shown))}</h2>` +
+      `<div class="meta"><span>${ring(ringOf(shown))}${esc(statusWord(b.status))}</span>${agent ? `<span>${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>${esc(ago(b.activityAt, now))}</span>` +
+      `<span>${esc(shortId(b.id))}</span>${b.priority !== undefined ? `<span>P${esc(b.priority)}</span>` : ""}${b.type && b.type !== "task" ? `<span>${esc(b.type)}</span>` : ""}<span>${count} comment${count === 1 ? "" : "s"}</span></div>` +
+      `${facts.map((l) => `<p class="fact">${l}</p>`).join("")}</div>`;
     if (d)
       html += cardMessages(d)
         .map(
           (m) =>
-            `<div class="msg"><div class="hd"><span class="mav">${esc((agentLabel(m.author ?? "?", prefix)[0] ?? "?").toUpperCase())}</span><div class="mwho"><b>${esc(m.author ? agentLabel(m.author, prefix) : "?")}</b><span>${esc(m.sub)}</span></div>${m.at ? `<span class="tm">${esc(stampLabel(Date.parse(m.at), now))}</span>` : ""}</div><div class="body">${mdOnce(m.text)}</div></div>`,
+            `<div class="msg"><div class="hd"><b>${esc(m.author ? agentLabel(m.author, prefix) : "?")}</b><span>${esc(m.sub)}</span>${m.at ? `<span class="when">${esc(stampLabel(Date.parse(m.at), now))}</span>` : ""}</div><div class="prose">${mdOnce(m.text)}</div></div>`,
         )
         .join("") || `<div class="msg note">No description or comments yet.</div>`;
   }
   if (got?.error) html += `<div class="msg err" title="${esc(got.error)}">Couldn't load this bead — ${esc(plainError(got.error))}</div>`;
   else if (!got) html += `<div class="msg note">Loading…</div>`;
   if ($("beadScroll").innerHTML !== html) $("beadScroll").innerHTML = html;
-  const agent = b ? agentOf({ ...b, verb: row?.verb }, me) : undefined;
-  $("beadBar").hidden = !agent || agent === me;
-  if (agent) {
-    const label = `${ic("reply", "width:20px;height:20px;stroke-width:2.2")}Message ${esc(agentLabel(agent, prefix))}`;
-    if ($("beadMsg").innerHTML !== label) $("beadMsg").innerHTML = label;
-    $("beadMsg").dataset.agent = agent;
+  const to = b && messageable({ ...b, verb: row?.verb });
+  $("beadBar").hidden = !to;
+  if (to) {
+    $("beadMsg").textContent = `Message ${agentLabel(to, prefix)}`;
+    $("beadMsg").dataset.agent = to;
   }
   const ids = visibleBeads().map((r) => r.id);
   const at = ids.indexOf(id);
@@ -632,7 +712,7 @@ function renderChat() {
   const status = statusOf(row);
   const conn = connWord();
   const sub = conn ? `<div class="st${state.error ? " bad" : ""}">${conn}</div>` : `<div class="st">${status === "asleep" ? "asleep — your message wakes it" : esc(STATUS_WORD[status])}</div>`;
-  const who = `${avatar({ name, emoji: row?.emoji, status }, true)}<span><div class="nm">${esc(name)}</div>${sub}</span>`;
+  const who = `${avatar({ name, emoji: row?.emoji, status })}<span><div class="nm">${esc(name)}</div>${sub}</span>`;
   if ($("who").innerHTML !== who) $("who").innerHTML = who;
 
   const list = chatWith(state.messages, name);
@@ -686,8 +766,9 @@ function route() {
   const next = m ? safeDecode(m[1]) : undefined;
   const bm = location.hash.match(/^#\/b\/(.+)$/);
   const bead = bm ? safeDecode(bm[1]) : undefined;
+  const wasList = !state.bead && !state.open;
+  if (wasList) state.scroll[state.tab] = $(state.tab === "beads" ? "beads" : "threads").scrollTop;
   if (bead !== state.bead) {
-    if (!state.bead && !state.open) state.beadsScroll = $("beads").scrollTop;
     state.bead = bead;
     if (bead) {
       state.tab = "beads";
@@ -695,7 +776,7 @@ function route() {
       if (row && state.seen) saveSeen(markSeen(state.seen, row));
       void loadCard(bead);
       requestAnimationFrame(() => ($("beadScroll").scrollTop = 0));
-    } else requestAnimationFrame(() => ($("beads").scrollTop = state.beadsScroll));
+    }
   }
   if (!bead && !next) state.tab = location.hash === "#/beads" ? "beads" : "chats";
   const changed = next !== state.open;
@@ -703,7 +784,7 @@ function route() {
     if (state.open) {
       if (state.staged.length) state.stagedBy.set(state.open, state.staged);
       else state.stagedBy.delete(state.open);
-    } else if (!state.bead) state.listScroll = $("threads").scrollTop;
+    }
     state.open = next;
     state.stuckToBottom = true;
     state.staged = (next && state.stagedBy.get(next)) || [];
@@ -714,7 +795,7 @@ function route() {
   }
   render();
   if (changed && next) requestAnimationFrame(pinBottom); // a reopened chat lands on its newest message
-  if (changed && !next) $("threads").scrollTop = state.listScroll;
+  if (!wasList && !bead && !next) $(state.tab === "beads" ? "beads" : "threads").scrollTop = state.scroll[state.tab];
   markRead();
 }
 
@@ -871,10 +952,14 @@ $("beads").addEventListener("click", (e) => {
   if (e.target.closest("[data-needs]")) return ((state.needsOpen = !state.needsOpen), renderBeads());
   if (e.target.closest("[data-active]")) return ((state.activeOpen = !state.activeOpen), renderBeads());
   if (e.target.closest("[data-done]")) return ((state.doneOpen = !state.doneOpen), renderBeads());
+  const full = e.target.closest("[data-full]")?.dataset.full;
+  if (full) return (state.fullText.delete(full) || state.fullText.add(full), renderBeads());
+  const msg = e.target.closest("[data-msg]");
+  if (msg) return void (location.hash = `#/c/${encodeURIComponent(msg.dataset.msg)}`);
+  const card = e.target.closest("[data-card]");
+  if (card) return openCard(card.dataset.card);
   const row = e.target.closest("[data-bead]");
-  if (!row) return;
-  location.hash = `#/b/${encodeURIComponent(row.dataset.bead)}`;
-  history.replaceState({ fromBeads: true }, "");
+  if (row) toggleRow(row.dataset.bead);
 });
 $("beads").addEventListener("change", (e) => {
   const sel = e.target.closest("[data-agent]");

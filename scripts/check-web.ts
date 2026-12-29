@@ -2062,6 +2062,39 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   const msgs = MM.cardMessages(card);
   assert(msgs.length === 9 && msgs[0].sub === "filed the bead" && msgs[0].author === "qa" && msgs[8].text === "c7", "cardMessages: the description first, then every comment in order");
 
+  // m-model: the feed's rows and what a row opened in place shows.
+  assert(
+    MM.ringOf({ status: "open", verb: "Asks" }) === "need" && MM.ringOf({ status: "in_progress", verb: "Decide" }) === "need" && MM.ringOf({ status: "in_progress" }) === "prog" && MM.ringOf({ status: "closed" }) === "done" && MM.ringOf({ status: "open" }) === "open",
+    "ringOf: an ask is 'need' whatever its status, else in progress / done / open",
+  );
+  assert(MM.ringOf({ status: "blocked" }) === "block" && MM.ringOf({ status: "blocked", verb: "Asks" }) === "block", "ringOf: blocked keeps its own ring, on needs-you rows too");
+  assert(
+    MM.rowTitle({ verb: "Asks", title: "Swap the app" }) === "Swap the app" && MM.rowTitle({ verb: "Decide", title: "Which queue wins" }) === "Decide: Which queue wins" && MM.rowTitle({ verb: "Approve", title: "Approve prod run" }) === "Approve prod run" && MM.rowTitle({ title: "x" }) === "x",
+    "rowTitle: the verb only where the title lacks it, never 'Asks'",
+  );
+  {
+    const short = MM.excerpt("One `line` with SOME_KEY_NAME.");
+    assert(short.text === "One `line` with SOME_KEY_NAME." && !short.more, `excerpt: a short line is itself, with nothing more to show (got ${JSON.stringify(short)})`);
+    const list = MM.excerpt("Needs:\n- **one** thing\n- two\n## Then\nthree");
+    assert(list.text === "Needs: one thing two Then three" && list.more, `excerpt: lists and headings run into one paragraph, the layout behind 'Show all' (got ${JSON.stringify(list)})`);
+    const cut = MM.excerpt(`${"a".repeat(60)} first. ${"word ".repeat(30)}`, 100);
+    assert(cut.text === `${"a".repeat(60)} first. …` && cut.more, `excerpt: cut at a sentence end in the second half (got ${JSON.stringify(cut)})`);
+    const words = MM.excerpt("Hi. " + "word ".repeat(40), 100);
+    assert(words.text.length <= 102 && / word …$/.test(words.text), `excerpt: else between words, not at an early full stop (got ${JSON.stringify(words)})`);
+    assert(MM.excerpt("x".repeat(300), 100).text === `${"x".repeat(100)} …` && MM.excerpt(undefined).text === "" && !MM.excerpt(undefined).more, "excerpt: one unbroken run is cut at max; no text is empty");
+  }
+  {
+    const tl = MM.timeline(card);
+    assert(tl.items.map((m: { text: string }) => m.text).join(",") === "c5,c6,c7" && tl.earlier === 5, `timeline: the newest 3, oldest of them first, and how many came before (got ${JSON.stringify(tl)})`);
+    const closed = MM.timeline({ ...card, comments: card.comments.slice(0, 1), closeReason: "shipped", closedAt: h(1) });
+    assert(closed.items.map((m: { text: string }) => m.text).join(",") === "c0,shipped" && closed.earlier === 0, "timeline: the close reason is the last entry, the description never one");
+    const row = { waitsOn: ["b-a", "b-b"], waitsOnYou: ["b-b"] };
+    assert(JSON.stringify(MM.waitsFor(row).map((w: { id: string; yours: boolean }) => [w.id, w.yours])) === '[["b-a",false],["b-b",true]]', "waitsFor: the feed's ids before the card loads, your own asks marked");
+    const deps = [{ id: "b-b", title: "ask", status: "open", kind: "blocks" }, { id: "b-c", status: "closed", kind: "blocks" }, { id: "b-d", status: "open", kind: "related" }];
+    assert(JSON.stringify(MM.waitsFor(row, { ...card, deps })) === '[{"id":"b-b","title":"ask","yours":true}]', "waitsFor: from the card, only open blockers, with titles");
+    assert(MM.waitsFor({}).length === 0, "waitsFor: a bead that waits on nothing");
+  }
+
   // m-model: the seen-state and the segment badge.
   const seen = MM.baselineSeen(feed);
   assert(MM.beadsBadge(feed, seen) === 0, "badge: the first feed is the baseline (0 unseen)");

@@ -272,10 +272,51 @@ export function stripAuthor(author, text) {
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
-/** The row's last line: the newest comment as "author: text", else the description's start. */
-export function previewOf(row) {
-  if (row.latest) return { by: row.latest.by, text: oneLine(stripAuthor(row.latest.by, row.latest.text)) };
-  return row.description ? { by: undefined, text: oneLine(row.description) } : undefined;
+/** Which status ring a bead wears. `verb` is only on needs-you rows; blocked stays red even there. */
+export function ringOf(b) {
+  if (b.status === "closed") return "done";
+  if (b.status === "blocked") return "block";
+  if (b.verb) return "need";
+  return b.status === "in_progress" ? "prog" : "open";
+}
+
+/** The title as shown: a decision whose title doesn't say so gets "Decide: "; "Asks" is never written. */
+export function rowTitle(r) {
+  return r.verb && r.verb !== "Asks" && !new RegExp(`^${r.verb}\\b`).test(r.title) ? `${r.verb}: ${r.title}` : r.title;
+}
+
+/**
+ * `text` as one readable paragraph of at most ~`max` characters, cut at a sentence end when there is one
+ * in the second half, else between words. `more` = the full text says or shows more than this (cut, or it has
+ * lists, code or paragraphs that were run together). The result is still markdown (inline code, links).
+ */
+export function excerpt(text, max = 280) {
+  const raw = String(text ?? "").trim();
+  const s = oneLine(raw.replace(/^\s*```.*$/gm, "").replace(/^[ \t]*(?:#{1,6}|>+|[-*+])[ \t]+/gm, "").replace(/\*\*/g, ""));
+  if (s.length <= max) return { text: s, more: /\n\s*\n|^\s*(?:[-*+]|\d+[.)])\s[^]*\n|```/m.test(raw) };
+  const head = s.slice(0, max);
+  const sentence = Math.max(head.lastIndexOf(". "), head.lastIndexOf("? "), head.lastIndexOf("! "));
+  const word = head.lastIndexOf(" ");
+  const end = sentence >= max / 2 ? sentence + 1 : word > 0 ? word : max;
+  return { text: `${s.slice(0, end).replace(/[\s,;:]+$/, "")} …`, more: true };
+}
+
+/** The opened row's timeline: the newest `n` comments (and the close reason), oldest of them first, and how
+ *  many came before. */
+export function timeline(card, n = 3) {
+  const all = cardMessages({ ...card, description: undefined });
+  const items = all.slice(-n);
+  return { items, earlier: all.length - items.length };
+}
+
+/** The open beads a row waits on: from the card once loaded (with titles), else the feed's ids. `yours` =
+ *  it is the operator's own ask. */
+export function waitsFor(row, card) {
+  const mine = new Set(row.waitsOnYou ?? []);
+  const deps = card
+    ? card.deps.filter((d) => d.status !== "closed" && (d.kind === undefined || d.kind === "blocks"))
+    : (row.waitsOn ?? []).map((id) => ({ id }));
+  return deps.map((d) => ({ id: d.id, title: d.title, yours: mine.has(d.id) }));
 }
 
 /** "just now" / "5m ago" — {@link relTime} in a sentence. */
@@ -295,7 +336,7 @@ export function isUnseen(row, seen) {
   return !at || Date.parse(row.activityAt) > Date.parse(at);
 }
 
-/** The red count on an unseen row: comments since you last opened it (a new bead with none = 1). */
+/** What an unseen row's dot stands for: comments since you last opened it (a new bead with none = 1). */
 export function unseenCount(row, seen) {
   if (!isUnseen(row, seen)) return 0;
   const before = seen?.beads?.[row.id]?.n ?? 0;
