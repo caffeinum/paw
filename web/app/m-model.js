@@ -280,6 +280,11 @@ export function ringOf(b) {
   return b.status === "in_progress" ? "prog" : "open";
 }
 
+/** The word beside a bead's ring — from the same rule, so the two never disagree. */
+export function stateWord(b) {
+  return ringOf(b) === "need" ? "Needs you" : statusWord(b.status);
+}
+
 /** The title as shown: a decision whose title doesn't say so gets "Decide: "; "Asks" is never written. */
 export function rowTitle(r) {
   return r.verb && r.verb !== "Asks" && !new RegExp(`^${r.verb}\\b`).test(r.title) ? `${r.verb}: ${r.title}` : r.title;
@@ -287,18 +292,20 @@ export function rowTitle(r) {
 
 /**
  * `text` as one readable paragraph of at most ~`max` characters, cut at a sentence end when there is one
- * in the second half, else between words. `more` = the full text says or shows more than this (cut, or it has
- * lists, code or paragraphs that were run together). The result is still markdown (inline code, links).
+ * in the second half, else between words. Headings, lists and bold are flattened, never what is inside inline
+ * code (a glob's `**` stays). The result is still markdown (inline code, links); the full card has the original.
  */
-export function excerpt(text, max = 280) {
-  const raw = String(text ?? "").trim();
-  const s = oneLine(raw.replace(/^\s*```.*$/gm, "").replace(/^[ \t]*(?:#{1,6}|>+|[-*+])[ \t]+/gm, "").replace(/\*\*/g, ""));
-  if (s.length <= max) return { text: s, more: /\n\s*\n|^\s*(?:[-*+]|\d+[.)])\s[^]*\n|```/m.test(raw) };
+export function excerpt(text, max = 180) {
+  const flat = String(text ?? "").replace(/^\s*```.*$/gm, "").replace(/^[ \t]*(?:#{1,6}|>+|[-*+])[ \t]+/gm, "");
+  const s = oneLine(flat.replace(/`[^`]*`|\*\*(?=\S)((?:[^`*]|`[^`]*`|\*(?!\*))+)\*\*/g, (all, bold) => bold ?? all));
+  if (s.length <= max) return s;
   const head = s.slice(0, max);
   const sentence = Math.max(head.lastIndexOf(". "), head.lastIndexOf("? "), head.lastIndexOf("! "));
   const word = head.lastIndexOf(" ");
   const end = sentence >= max / 2 ? sentence + 1 : word > 0 ? word : max;
-  return { text: `${s.slice(0, end).replace(/[\s,;:]+$/, "")} …`, more: true };
+  const cut = s.slice(0, end).replace(/[\s,;:]+$/, "");
+  const openCode = (cut.match(/`/g) ?? []).length % 2 === 1;
+  return `${cut}${openCode ? "`" : ""}\u00a0…`; // no-break: never a lone … on the last line
 }
 
 /** The opened row's timeline: the newest `n` comments (and the close reason), oldest of them first, and how

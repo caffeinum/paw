@@ -2069,19 +2069,25 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   );
   assert(MM.ringOf({ status: "blocked" }) === "block" && MM.ringOf({ status: "blocked", verb: "Asks" }) === "block", "ringOf: blocked keeps its own ring, on needs-you rows too");
   assert(
+    MM.stateWord({ status: "in_progress", verb: "Asks" }) === "Needs you" && MM.stateWord({ status: "blocked", verb: "Asks" }) === "Blocked" && MM.stateWord({ status: "in_progress" }) === "In progress",
+    "stateWord: the word says what the ring shows",
+  );
+  assert(
     MM.rowTitle({ verb: "Asks", title: "Swap the app" }) === "Swap the app" && MM.rowTitle({ verb: "Decide", title: "Which queue wins" }) === "Decide: Which queue wins" && MM.rowTitle({ verb: "Approve", title: "Approve prod run" }) === "Approve prod run" && MM.rowTitle({ title: "x" }) === "x",
     "rowTitle: the verb only where the title lacks it, never 'Asks'",
   );
   {
-    const short = MM.excerpt("One `line` with SOME_KEY_NAME.");
-    assert(short.text === "One `line` with SOME_KEY_NAME." && !short.more, `excerpt: a short line is itself, with nothing more to show (got ${JSON.stringify(short)})`);
-    const list = MM.excerpt("Needs:\n- **one** thing\n- two\n## Then\nthree");
-    assert(list.text === "Needs: one thing two Then three" && list.more, `excerpt: lists and headings run into one paragraph, the layout behind 'Show all' (got ${JSON.stringify(list)})`);
-    const cut = MM.excerpt(`${"a".repeat(60)} first. ${"word ".repeat(30)}`, 100);
-    assert(cut.text === `${"a".repeat(60)} first. …` && cut.more, `excerpt: cut at a sentence end in the second half (got ${JSON.stringify(cut)})`);
+    const is = (got: string, want: string, what: string): void => assert(got === want, `excerpt: ${what} (got ${JSON.stringify(got)})`);
+    is(MM.excerpt("One `line` with SOME_KEY_NAME."), "One `line` with SOME_KEY_NAME.", "a short line is itself");
+    is(MM.excerpt("Needs:\n- **one** thing\n- two\n## Then\nthree"), "Needs: one thing two Then three", "lists, headings and bold run into one paragraph");
+    is(MM.excerpt("Rename `src/**/*.ts` and compute 2**8"), "Rename `src/**/*.ts` and compute 2**8", "a glob in code and a lone ** are content, not emphasis");
+    is(MM.excerpt("**Rename `src/**/*.ts`** now"), "Rename `src/**/*.ts` now", "bold around a glob in code loses only the bold");
+    is(MM.excerpt(`${"a".repeat(60)} first. ${"word ".repeat(30)}`, 100), `${"a".repeat(60)} first.\u00a0…`, "cut at a sentence end in the second half");
     const words = MM.excerpt("Hi. " + "word ".repeat(40), 100);
-    assert(words.text.length <= 102 && / word …$/.test(words.text), `excerpt: else between words, not at an early full stop (got ${JSON.stringify(words)})`);
-    assert(MM.excerpt("x".repeat(300), 100).text === `${"x".repeat(100)} …` && MM.excerpt(undefined).text === "" && !MM.excerpt(undefined).more, "excerpt: one unbroken run is cut at max; no text is empty");
+    assert(words.length <= 102 && / word\u00a0…$/.test(words), `excerpt: else between words, not at an early full stop (got ${JSON.stringify(words)})`);
+    is(MM.excerpt("run `one two three four`", 14), "run `one two`\u00a0…", "a cut inside code closes the code");
+    is(MM.excerpt("x".repeat(300), 100), `${"x".repeat(100)}\u00a0…`, "one unbroken run is cut at max");
+    is(MM.excerpt(undefined), "", "no text is empty");
   }
   {
     const tl = MM.timeline(card);

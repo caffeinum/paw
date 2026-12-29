@@ -1,5 +1,5 @@
 /**
- * The phone chat at `/m` — iMessage-shaped: a list of agents, then one conversation. Talks to the same
+ * The phone chat at `/m` : a list of agents, then one conversation. Talks to the same
  * daemon as the desktop over the routes the tailnet allows (status, inbox, dm, read, upload, file, push)
  * and the /ws feed. docs/notes/web.md "Phone (tailnet)".
  */
@@ -7,7 +7,7 @@ import { md } from "./md.js";
 import { loadRead, saveRead, messageKey, safeCursor } from "./read-state.js";
 import { priorEcho, survivingPending } from "./pending.js";
 import { chatWith, composeWithImages, listTime, mergeEntry, peelAttachments, plainError, runPositions, stampLabel, statusOf, threads, groupStarts } from "./m-model.js";
-import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, excerpt, idPrefixOf, markSeen, pruneSeen, relTime, ringOf, rowTitle, shortId, statusWord, stripAuthor, timeline, unseenCount, waitsFor } from "./m-model.js";
+import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, excerpt, idPrefixOf, markSeen, pruneSeen, relTime, ringOf, rowTitle, shortId, stateWord, statusWord, stripAuthor, timeline, unseenCount, waitsFor } from "./m-model.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -28,7 +28,7 @@ const SEEN = "paw.m.beads.seen";
 /** bd can sit on a dolt lock for seconds; the feed waits longer than a chat call. */
 const BEADS_TIMEOUT_MS = 45_000;
 const FEED_EVERY_MS = 60_000;
-/** Rows shown in Needs you before "See all". */
+/** Rows shown in Needs you before "Show all". */
 const NEEDS_FOLDED = 5;
 /** Rows shown in In progress before "Show all" (an agent filter shows all of that agent's). */
 const ACTIVE_FOLDED = 5;
@@ -69,9 +69,8 @@ const state = {
   seen: seenFrom(readJson(SEEN)),
   /** id → { data?, error? } for the bead card and the opened rows (a failed re-read keeps the last data). */
   cards: new Map(),
-  /** Beads opened in place in the feed, and those of them showing their whole description. */
+  /** Beads opened in place in the feed. */
   expanded: new Set(),
-  fullText: new Set(),
   needsOpen: false,
   activeOpen: false,
   doneOpen: false,
@@ -324,8 +323,7 @@ function syncBadge(unread) {
 /* ── render ───────────────────────────────────────────────────────────────────────────────────── */
 
 function avatar(t) {
-  const glyph = t.emoji ? esc(t.emoji) : esc((t.name[0] ?? "?").toUpperCase());
-  return `<span class="av${t.emoji ? " e" : ""}">${glyph}<span class="dot ${t.status}"></span></span>`;
+  return `<span class="av${t.emoji ? " e" : ""}">${esc(t.emoji)}<span class="dot ${t.status}"></span></span>`;
 }
 
 /** What the connection looks like right now, in one word ("" = fine). */
@@ -408,8 +406,8 @@ function beadRow(r, now, prefix) {
   const agent = agentOf(r, state.feed.me);
   const fresh = r.verb ? unseenCount(r, state.seen) : 0;
   const open = state.expanded.has(r.id);
-  return `<li data-k="${esc(r.id)}"><button type="button" class="r" data-bead="${esc(r.id)}" aria-expanded="${open}"${open ? ` aria-controls="x-${esc(r.id)}"` : ""}>
-    <span>${fresh ? '<i class="new" aria-hidden="true"></i>' : ""}${ring(ringOf(r))}<span class="vh">${esc(statusWord(r.status))}${fresh ? `, ${fresh} new` : ""}, </span></span>
+  return `<li data-k="${esc(r.id)}" data-at="${esc(r.activityAt)}"><button type="button" class="r" data-bead="${esc(r.id)}" aria-expanded="${open}"${open ? ` aria-controls="x-${esc(r.id)}"` : ""}>
+    <span>${fresh ? '<i class="new" aria-hidden="true"></i>' : ""}${ring(ringOf(r))}<span class="vh">${esc(stateWord(r))}${fresh ? `, ${fresh} new` : ""}, </span></span>
     <span class="t">${esc(rowTitle(r))}</span>
     ${agent ? `<span class="pill"><span class="vh">, </span>${esc(agentLabel(agent, prefix))}</span>` : ""}
     <span class="when"><span class="vh">, </span>${esc(relTime(r.closedAt ?? r.activityAt, now))}</span></button>${open ? rowBody(r, now, prefix) : ""}</li>`;
@@ -423,23 +421,26 @@ function rowBody(r, now, prefix) {
   const to = messageable(r);
   const id = esc(r.id);
   const description = card ? card.description : r.description;
-  const short = excerpt(description);
-  const full = state.fullText.has(r.id);
   const { items, earlier } = card ? timeline(card) : { items: r.latest ? [{ author: r.latest.by, at: r.latest.at, text: stripAuthor(r.latest.by, r.latest.text) }] : [], earlier: 0 };
   const waits = waitsFor(r, card)
     .map((w) => `${w.yours ? "your " : ""}${esc(shortId(w.id))}${w.title ? ` ${esc(w.title)}` : ""}`)
     .join(", ");
   const link = /^https:\/\//.test(card?.externalRef ?? "") ? refHtml(card.externalRef) : "";
-  return `<div class="x" id="x-${id}">
-    <div class="meta"><span>${esc(statusWord(r.status))}</span>${agent ? `<span>${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>${esc(shortId(r.id))}</span></div>
-    ${description ? `<div class="prose">${mdOnce(full ? description : short.text)}</div>` : ""}
-    ${description && short.more ? `<button type="button" class="more" data-full="${id}" aria-expanded="${full}">${full ? "Show less" : "Show all"}</button>` : ""}
-    ${items.length ? `<ol class="tl">${earlier ? `<li>${earlier} earlier</li>` : ""}${items.map((m) => `<li>${m.at ? `${esc(stampLabel(Date.parse(m.at), now))} ` : ""}${m.author ? `<b>${esc(agentLabel(m.author, prefix))}</b> ` : ""}${mdOnce(excerpt(m.text, 200).text)}</li>`).join("")}</ol>` : ""}
-    ${got ? "" : `<p class="fact" role="status">Loading…</p>`}
-    ${got?.error ? `<p class="fact bad" title="${esc(got.error)}">Couldn't load the rest — ${esc(plainError(got.error))}</p>` : ""}
-    ${waits ? `<p class="fact">Waits on ${waits}</p>` : ""}
-    ${link ? `<p class="fact">${link}</p>` : ""}
-    <div class="acts"><button type="button" data-card="${id}">Open</button>${to ? `<button type="button" data-msg="${esc(to)}">Message ${esc(agentLabel(to, prefix))}</button>` : ""}</div></div>`;
+  const entry = (m) =>
+    `<li><span>${m.at ? `${esc(listTime(Date.parse(m.at), now))} ` : ""}${m.author ? `<b>${esc(agentLabel(m.author, prefix))}</b> ` : ""}${mdOnce(excerpt(m.text, 120))}</span></li>`;
+  // Every block is keyed and nothing sits between them: the card's arrival must not replace a button being pressed.
+  const blocks = [
+    description ? `<div class="prose" data-k="text">${mdOnce(excerpt(description))}</div>` : "",
+    items.length ? `<ol class="tl" data-k="tl">${earlier ? `<li><span>${earlier} earlier</span></li>` : ""}${items.map(entry).join("")}</ol>` : "",
+    got ? "" : `<p class="fact" data-k="loading" role="status">Loading…</p>`,
+    got?.error ? `<p class="fact bad" data-k="error" title="${esc(got.error)}">Couldn't load the rest — ${esc(plainError(got.error))}</p>` : "",
+    waits ? `<p class="fact" data-k="waits">Waits on ${waits}</p>` : "",
+    link ? `<p class="fact" data-k="link">${link}</p>` : "",
+    `<div class="acts" data-k="acts"><button type="button" data-card="${id}">Open</button>` +
+      (to ? `<button type="button" data-msg="${esc(to)}">Message ${esc(agentLabel(to, prefix))}</button>` : "") +
+      `<div class="meta">${to ? presenceOf(to) : agent ? `<span class="who-name">${esc(agentLabel(agent, prefix))}</span>` : ""}<span>${esc(shortId(r.id))}</span></div></div>`,
+  ];
+  return `<div class="x" id="x-${id}">${blocks.join("")}</div>`;
 }
 
 /** What the Beads tab shows, section by section, as folded/filtered right now. */
@@ -478,20 +479,17 @@ function renderBeads() {
   if (state.agentFilter && !agents.includes(state.agentFilter)) state.agentFilter = "";
   const { needs, active, today } = shownSections(f, now);
   const filter = agents.length
-    ? `<span class="filter">${state.agentFilter ? esc(agentLabel(state.agentFilter, prefix)) : "All agents"}${CARET}<select data-agent aria-label="Filter in progress by agent"><option value="">All agents</option>${agents.map((a) => `<option value="${esc(a)}">${esc(agentLabel(a, prefix))}</option>`).join("")}</select></span>`
+    ? `<span class="filter" data-k="filter"><span>${state.agentFilter ? esc(agentLabel(state.agentFilter, prefix)) : "All agents"}</span>${CARET}<select data-agent aria-label="Filter in progress by agent"><option value="">All agents</option>${agents.map((a) => `<option value="${esc(a)}">${esc(agentLabel(a, prefix))}</option>`).join("")}</select></span>`
     : "";
-  const needsMore =
-    (state.needsOpen && f.needsYouTotal > f.needsYou.length ? `<div class="note-row">The newest ${f.needsYou.length} of ${f.needsYouTotal}.</div>` : "") +
-    (f.needsYou.length > NEEDS_FOLDED ? `<button type="button" class="note-row" data-needs aria-expanded="${state.needsOpen}">${state.needsOpen ? "Show less" : `See all ${f.needsYouTotal}`}</button>` : "");
-  const activeMore =
-    !state.agentFilter && f.active.length > ACTIVE_FOLDED
-      ? `<button type="button" class="note-row" data-active aria-expanded="${state.activeOpen}">${state.activeOpen ? "Show fewer" : `Show all ${f.active.length}`}</button>`
-      : "";
+  const fold = (attr, open, total) => `<button type="button" class="fold" data-k="fold" ${attr} aria-expanded="${open}">${open ? "Show less" : `Show all ${total}`}</button>`;
+  const needsFold = f.needsYou.length > NEEDS_FOLDED ? fold("data-needs", state.needsOpen, f.needsYouTotal) : "";
+  const activeFold = !state.agentFilter && f.active.length > ACTIVE_FOLDED ? fold("data-active", state.activeOpen, f.active.length) : "";
+  const capped = state.needsOpen && f.needsYouTotal > f.needsYou.length ? `<div class="note-row">The newest ${f.needsYou.length} of ${f.needsYouTotal}.</div>` : "";
   const doneHead = `${ring("done")}Done <em>${today.length} today</em>`;
   patchBeads(
     err +
-      group("needs", "need", "Needs you", `${f.needsYouTotal}${unseen ? ` · ${unseen} new` : ""}`, "", rowsHtml(needs, now, prefix, "Nothing needs you.") + needsMore) +
-      group("active", "prog", "In progress", state.agentFilter ? active.length : f.activeTotal, filter, rowsHtml(active, now, prefix, "Nothing in progress in the last 72 hours.") + activeMore) +
+      group("needs", "need", "Needs you", `${f.needsYouTotal}${unseen ? ` · ${unseen} new` : ""}`, needsFold, rowsHtml(needs, now, prefix, "Nothing needs you.") + capped) +
+      group("active", "prog", "In progress", state.agentFilter ? active.length : f.activeTotal, activeFold + filter, rowsHtml(active, now, prefix, "Nothing in progress in the last 72 hours.")) +
       `<section data-k="done"><div class="g"><h2>${today.length ? `<button type="button" data-done aria-expanded="${state.doneOpen}">${doneHead}${CARET}</button>` : doneHead}</h2></div>${state.doneOpen && today.length ? rowsHtml(today, now, prefix, "") : ""}</section>` +
       `<div class="foot" data-k="foot">${esc(f.workspace)} · ${f.total} beads · updated ${esc(listTime(Date.parse(f.updatedAt), now))}</div>`,
   );
@@ -510,11 +508,12 @@ function patchBeads(html) {
   want.innerHTML = html;
   const focused = box.contains(document.activeElement) ? document.activeElement : undefined;
   const focusedRow = focused?.closest("li[data-k]")?.dataset.k;
-  const top = box.getBoundingClientRect().top;
-  const anchor = box.scrollTop > 0 ? [...box.querySelectorAll("li[data-k]")].find((el) => el.getBoundingClientRect().bottom > top) : undefined;
-  const was = anchor?.getBoundingClientRect().top;
+  const top = box.getBoundingClientRect().top + (box.querySelector(".g")?.offsetHeight ?? 0);
+  const before = box.scrollTop > 0 ? [...box.querySelectorAll("li[data-k]")].map((el) => ({ el, at: el.dataset.at, y: el.getBoundingClientRect() })).filter((r) => r.y.bottom > top) : [];
   morphKids(box, want.content);
-  if (anchor?.isConnected) box.scrollTop += anchor.getBoundingClientRect().top - was;
+  // The feed sorts by activity: a row with new activity is on its way to the top, so hold on to one without.
+  const anchor = before.find((r) => r.el.isConnected && r.el.dataset.at === r.at);
+  if (anchor) box.scrollTop += anchor.el.getBoundingClientRect().top - anchor.y.top;
   if (!focused || document.activeElement === focused) return;
   // Moved by a re-sort (same element), or its bead changed section (a new one).
   const to = focused.isConnected ? focused : focusedRow && box.querySelector(`[data-bead="${CSS.escape(focusedRow)}"]`);
@@ -555,8 +554,7 @@ function morph(have, want) {
 
 /** Open or close a row in place. Either way you have seen what the feed says about it. */
 function toggleRow(id) {
-  if (state.expanded.delete(id)) state.fullText.delete(id);
-  else {
+  if (!state.expanded.delete(id)) {
     state.expanded.add(id);
     void loadCard(id);
   }
@@ -571,7 +569,7 @@ function refreshExpanded() {
   for (const id of state.expanded) {
     const row = feedRow(id);
     const got = state.cards.get(id);
-    if (!row) (state.expanded.delete(id), state.fullText.delete(id));
+    if (!row) state.expanded.delete(id);
     else if (got && (got.error || Date.parse(row.activityAt) > Date.parse(got.data.activityAt))) void loadCard(id, { seen: false });
   }
 }
@@ -623,7 +621,7 @@ function renderBead() {
       : [];
     html =
       `<div class="subj"><h2>${esc(rowTitle(shown))}</h2>` +
-      `<div class="meta"><span>${ring(ringOf(shown))}${esc(statusWord(b.status))}</span>${agent ? `<span>${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>${esc(ago(b.activityAt, now))}</span>` +
+      `<div class="meta"><span>${ring(ringOf(shown))}${esc(stateWord(shown))}</span>${agent ? `<span>${esc(agentLabel(agent, prefix))}</span>${presenceOf(agent)}` : ""}<span>${esc(ago(b.activityAt, now))}</span>` +
       `<span>${esc(shortId(b.id))}</span>${b.priority !== undefined ? `<span>P${esc(b.priority)}</span>` : ""}${b.type && b.type !== "task" ? `<span>${esc(b.type)}</span>` : ""}<span>${count} comment${count === 1 ? "" : "s"}</span></div>` +
       `${facts.map((l) => `<p class="fact">${l}</p>`).join("")}</div>`;
     if (d)
@@ -660,11 +658,11 @@ function mdOnce(text) {
   return h;
 }
 
-/** One message's elements. `pos` = runPositions entry (tail on the last of a run, gap on a turn). */
+/** One message's elements. `pos` = runPositions entry (a wider gap where the speaker changes). */
 function bubble(m, cls, pos) {
   const { body, images } = peelAttachments(m.text, { dropImagePlaceholders: true });
   const text = body.trim();
-  const extra = (pos?.last ? " tail" : "") + (pos?.turn ? " turn" : "");
+  const extra = pos?.turn ? " turn" : "";
   const when = m.ts ? ` title="${esc(new Date(m.ts).toLocaleString())}"` : "";
   const pics = images
     .map((p, i) => {
@@ -727,14 +725,14 @@ function renderChat() {
   for (const p of mine) {
     const failed = p.state === "failed";
     const html =
-      bubble({ text: p.text }, `out tail ${failed ? "failed" : "pending"}`).replace('class="b ', `data-retry="${p.id}" class="b `) +
+      bubble({ text: p.text }, `out ${failed ? "failed" : "pending"}`).replace('class="b ', `data-retry="${p.id}" class="b `) +
       (failed
         ? `<button class="note err" data-retry="${p.id}" title="${esc(p.error)}">Not delivered — ${esc(plainError(p.error))}. Tap to retry.</button>`
         : `<div class="note">Sending…</div>`);
     items.push({ k: `pending-${p.id}-${p.state}`, html });
   }
   if (!mine.length && list.length && list[list.length - 1].dir === "out") items.push({ k: "delivered", html: `<div class="note">Delivered</div>` });
-  if (status === "busy") items.push({ k: "typing", html: `<div class="b in tail typing turn" aria-label="${esc(name)} is working"><i></i><i></i><i></i></div>` });
+  if (status === "busy") items.push({ k: "typing", html: `<div class="b in typing turn" aria-label="${esc(name)} is working"><i></i><i></i><i></i></div>` });
   if (!items.length) items.push({ k: "empty", html: `<div class="empty">${state.loaded ? `Say hi to ${esc(name)}.` : state.error ? esc(plainError(state.error)) : "Loading…"}</div>` });
   if (patchMsgs($("msgs"), items) && state.stuckToBottom) pinBottom();
 }
@@ -952,8 +950,6 @@ $("beads").addEventListener("click", (e) => {
   if (e.target.closest("[data-needs]")) return ((state.needsOpen = !state.needsOpen), renderBeads());
   if (e.target.closest("[data-active]")) return ((state.activeOpen = !state.activeOpen), renderBeads());
   if (e.target.closest("[data-done]")) return ((state.doneOpen = !state.doneOpen), renderBeads());
-  const full = e.target.closest("[data-full]")?.dataset.full;
-  if (full) return (state.fullText.delete(full) || state.fullText.add(full), renderBeads());
   const msg = e.target.closest("[data-msg]");
   if (msg) return void (location.hash = `#/c/${encodeURIComponent(msg.dataset.msg)}`);
   const card = e.target.closest("[data-card]");

@@ -435,7 +435,7 @@ import-time baseline, and the hook sits before ensure()).
 
 ## Phone (tailnet)
 
-`/m` is a phone chat (iMessage-shaped: agent list → one conversation) served by the same `paw web`,
+`/m` is a phone chat (agent list → one conversation) served by the same `paw web`,
 reached from an iPhone through `tailscale serve`, which terminates HTTPS on the machine's MagicDNS name
 and proxies to the loopback bind. Opt-in; without the setting (or the flags) nothing about loopback changes.
 
@@ -549,15 +549,20 @@ share the tokens at the top of `m.html`. Columns stop at 960px. `/m`'s list scre
 (`#/beads`); the Beads badge = unseen needs-you rows.
 
 - **Rows**: Needs you / In progress / Done today (folded), all `beadRow`: ring, one-line title, the agent as a
-  pill (hidden under 560px, where the opened row names it), age. `rowTitle` writes "Decide:" only when the title
+  pill (hidden under 560px, where the opened row's Message button names it), age. `rowTitle` writes "Decide:" only when the title
   lacks it, never "Asks". Unseen = an indigo dot.
 - **A tap opens the row in place** (`state.expanded`; button `aria-expanded`, the body is its sibling): the
-  description as one paragraph (`excerpt`, "Show all" = the full markdown), the newest 3 comments (`timeline`), open
-  blockers (`waitsFor`), an https external ref, Open (`#/b/<id>`) and Message (`#/c/<agent>`). Feed data shows at once,
+  description as one short paragraph (`excerpt`; the whole text is behind Open), the newest 3 comments one line each
+  (`timeline`), open blockers (`waitsFor`), an https external ref, Open (`#/b/<id>`) and Message (`#/c/<agent>`). Feed data shows at once,
   `loadCard` fills in the rest. It marks the bead seen as opening the card does. A poll re-reads an opened row with newer
   activity but does NOT mark it seen (it may be scrolled away): the dot stays until the next tap.
 - `patchBeads` morphs `#beads` in place (keyed by `data-k`) instead of replacing innerHTML: the 60s poll keeps focus,
-  the open agent picker and the scroll position (anchored on the first visible row, by hand: iOS has no scroll anchoring).
+  the open agent picker and the scroll position (by hand: iOS has no scroll anchoring). The anchor is the first row below
+  the sticky header whose `data-at` (activityAt) did not change — one with new activity is re-sorted to the top and would
+  drag the reader along. The opened row's blocks are keyed and have no whitespace between them, so the card's arrival
+  never replaces or moves the Open/Message buttons under a finger.
+- **Chat**: same tokens and left edge; incoming messages are flat text, yours a quiet outlined box (no iOS bubbles). The
+  textarea stays 16px or iOS zooms on focus. An agent without an emoji shows only its presence dot.
 
 - **Feed** (`GET /api/beads`, `src/beads-feed.ts` `buildFeed`, pure): `listFeedTasks()` (open + 7 days closed,
   two `bd list`s, NO per-bead `bd show`/PR enrichment — `listTasks()` ran ~45 shows per cold read; single-flight,
@@ -581,9 +586,9 @@ share the tokens at the top of `m.html`. Columns stop at 960px. `/m`'s list scre
   (never backwards). Entries for beads off the feed that `since` covers are pruned; at most 1000 others kept.
   The card's up/down arrows walk only the rows on screen (folded sections folded, Done only when open). A
   failed read shows a red row naming bd's error above the last good feed and its age. Needs you folds to 5
-  ("See all N"), In progress to 5 ("Show all N"; the All agents select filters it), Done today folds to its header.
+  ("Show all N" in the group header), In progress to 5 (same; the All agents select filters it), Done today folds to its header.
 - Checks: `check:web` (buildFeed sort/needs-you/7d/decision type/done order/cap + total/newest by time/bd's
-  count, card complete + ascending, m-model rings, titles, excerpt, timeline, blockers, badge incl. the past-the-cap phantom, markSeen, pruneSeen, `ago`,
+  count, card complete + ascending, m-model rings + their words, titles, excerpt, timeline, blockers, badge incl. the past-the-cap phantom, markSeen, pruneSeen, `ago`,
   bad time → throw), `check:web-tailnet` (stub `bd` on PATH: 502 on exit 1 and on the closed read alone, an
   old bd → 200 with Done empty, no `bd show` from the feed, GET only, argv log has no write verb, `/api/tasks`
   still 403). Each assertion was proven against a mutant (allowlist /api/tasks, POST accepted, catch → [],
