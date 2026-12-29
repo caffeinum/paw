@@ -7,7 +7,7 @@ import { md } from "./md.js";
 import { loadRead, saveRead, messageKey, safeCursor } from "./read-state.js";
 import { priorEcho, survivingPending } from "./pending.js";
 import { chatWith, composeWithImages, listTime, mergeEntry, peelAttachments, plainError, runPositions, stampLabel, statusOf, threads, groupStarts } from "./m-model.js";
-import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, excerpt, idPrefixOf, markSeen, pruneSeen, relTime, ringOf, rowTitle, shortId, stateWord, statusWord, stripAuthor, timeline, unseenCount, waitsFor } from "./m-model.js";
+import { ago, agentLabel, agentOf, agentsIn, baselineSeen, beadsBadge, cardMessages, doneToday, excerpt, idPrefixOf, markSeen, pruneSeen, relTime, ringOf, rowTitle, sendError, shortId, stateWord, statusWord, stripAuthor, timeline, unseenCount, waitsFor } from "./m-model.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -16,6 +16,8 @@ const INBOX_LIMIT = 1000;
 const MAX_EDGE = 2048;
 const API_TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 60_000;
+/** A send waits longer than the server does for a sleeping agent or a slow mesh, so the server's own answer arrives. */
+const SEND_TIMEOUT_MS = 45_000;
 /** /ws liveness: a ping every PING_MS while visible; no pong within PONG_MS = a dead socket. */
 const PING_MS = 25_000;
 const PONG_MS = 10_000;
@@ -727,7 +729,7 @@ function renderChat() {
     const html =
       bubble({ text: p.text }, `out ${failed ? "failed" : "pending"}`).replace('class="b ', `data-retry="${p.id}" class="b `) +
       (failed
-        ? `<button class="note err" data-retry="${p.id}" title="${esc(p.error)}">Not delivered — ${esc(plainError(p.error))}. Tap to retry.</button>`
+        ? `<button class="note err" data-retry="${p.id}" title="${esc(p.error)}">${esc(sendError(p.error))} Tap to retry.</button>`
         : `<div class="note">Sending…</div>`);
     items.push({ k: `pending-${p.id}-${p.state}`, html });
   }
@@ -810,20 +812,19 @@ function beadBack() {
 
 /* ── sending ──────────────────────────────────────────────────────────────────────────────────── */
 
-let nextId = 1;
-
 async function deliver(p) {
   p.state = "sending";
   render();
   try {
-    await api("/api/dm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to: p.to, text: p.text }) });
+    await api("/api/dm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to: p.to, text: p.text, id: p.id }) }, SEND_TIMEOUT_MS);
     p.state = "sent";
     state.pending = survivingPending(state.pending, state.messages, []);
   } catch (e) {
     p.state = "failed";
     p.error = e.message;
-    // A failure must stay visible: if the row was retired meanwhile, it comes back.
+    // A failure must stay visible: if the row was retired meanwhile, it comes back — unless its own echo shows it landed.
     if (!state.pending.includes(p)) state.pending.push(p);
+    state.pending = survivingPending(state.pending, state.messages, []);
   }
   render();
 }
@@ -847,7 +848,7 @@ async function send() {
   const ready = state.staged.filter((s) => s.path);
   const text = composeWithImages(input.value, ready.map((s) => s.path));
   if (!text.trim() || !state.open) return;
-  const p = { id: nextId++, to: state.open, text, state: "sending", after: priorEcho(state.open, text, state.messages) };
+  const p = { id: crypto.randomUUID(), to: state.open, text, state: "sending", after: priorEcho(state.open, text, state.messages) };
   state.pending.push(p);
   input.value = "";
   localStorage.removeItem(DRAFT(state.open));

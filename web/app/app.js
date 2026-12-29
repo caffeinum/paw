@@ -11,7 +11,7 @@
  */
 import { md } from "./md.js";
 import { peelAttachments } from "./m-model.js";
-import { survivingPending } from "./pending.js";
+import { priorEcho, survivingPending } from "./pending.js";
 import { parseInvite } from "./commands.js";
 import { isBangMode, parseBang } from "./bash.js";
 import { contextChip } from "./context.js";
@@ -1880,7 +1880,10 @@ async function send() {
   // so leaving the draft behind too would resurrect it in the box on the next switch.
   clearDraft(state.focus);
   autogrow(); // back to one row, or the emptied box keeps the height of what was just sent
-  await deliver({ id: `p${Date.now()}${Math.random()}`, from: "you", to: state.focus, text, ts: Date.now(), dir: "out", state: "sending" });
+  const row = { id: crypto.randomUUID(), from: "you", to: state.focus, text, ts: Date.now(), dir: "out", state: "sending" };
+  // A channel echo has no `after` rule of its own (priorEcho reads DMs), so a failed post keeps its row.
+  if (!String(state.focus).startsWith("#")) row.after = priorEcho(state.focus, text, state.messages);
+  await deliver(row);
 }
 
 /**
@@ -1979,7 +1982,7 @@ async function deliver(p) {
       await loadChannel(p.to.slice(1));
       await loadStatus(); // the channel list may have just grown by one
     } else {
-      await api("/api/dm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to: p.to, text: p.text }) });
+      await api("/api/dm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to: p.to, text: p.text, id: p.id }) });
       await loadInbox(); // reconcile immediately rather than waiting for the frame
     }
   } catch (e) {

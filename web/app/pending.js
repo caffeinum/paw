@@ -41,8 +41,9 @@ export function priorEcho(to, text, messages) {
   return after;
 }
 
-/** The pending rows that survive a reconcile: a FAILED send always stays (it is the operator's only
- *  handle to retry it), and an un-echoed send stays because it is still in flight. */
+/** The pending rows that survive a reconcile. An un-echoed send stays: in flight, or failed and the operator's only
+ *  handle to retry it. A FAILED row whose own echo arrived did land (the answer was slow, not the send), so it goes —
+ *  told apart from an earlier identical send only by its `after` stamp, so a failed row without one always stays. */
 export function survivingPending(pending, messages, channelMessages) {
-  return pending.filter((p) => p.state === "failed" || !isEchoed(p, messages, channelMessages));
+  return pending.filter((p) => (p.state === "failed" && !("after" in p)) || !isEchoed(p, messages, channelMessages));
 }

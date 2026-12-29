@@ -227,6 +227,18 @@ assert((await http(port, "GET", "/api/status", { ...T, Host: "other.example-tail
 assert((await http(port, "GET", "/api/status", { ...T, Origin: "https://evil.example" })).status === 403, "tailnet: foreign Origin → 403");
 assert((await http(port, "GET", "/api/status", { Host: `127.0.0.1:${port}`, "Tailscale-User-Login": LOGIN, "X-Forwarded-For": "100.64.0.9" })).status === 403, "a proxied request with a loopback Host → 403");
 
+{
+  const before = sent.length;
+  const send = (body: object) => http(port, "POST", "/api/dm", { ...T, ...json }, JSON.stringify(body));
+  const twice = await Promise.all([send({ to: "dev", text: "once", id: "a-1" }), send({ to: "dev", text: "once", id: "a-1" })]);
+  const later = await send({ to: "dev", text: "once", id: "a-1" });
+  assert([...twice, later].every((r) => r.status === 200) && sent.length === before + 1, "dm: one send id is one message, retried while running or after it landed");
+  await send({ to: "dev", text: "once", id: "a-2" });
+  await send({ to: "dev", text: "once" });
+  assert(sent.length === before + 3, "dm: another id, or none, is another message");
+  assert((await send({ to: "dev", text: "x", id: "no spaces" })).status === 400 && sent.length === before + 3, "dm: a malformed id is 400, nothing sent");
+  sent.length = before;
+}
 assert((await wsStatus(port, T)).includes("101"), "tailnet: /ws upgrades with the right Host, Origin and login");
 assert((await wsStatus(port, { ...T, Origin: "https://evil.example" })).includes("403"), "tailnet: /ws refuses a foreign Origin");
 assert((await wsStatus(port, { ...T, Origin: `http://${HOST}` })).includes("403"), "tailnet: /ws refuses the http:// origin");
@@ -464,6 +476,12 @@ assert(M.statusOf({ live: true, mesh: "idle" }) === "online", "status: live and 
   assert(!isEchoed(p, [old], []) && survivingPending([p], [old], []).length === 1, "pending: resending 'ok' is not retired by the EARLIER 'ok'");
   assert(isEchoed(p, [old, { ...old, ts: 11 }], []), "pending: the new echo retires it");
   assert(isEchoed({ to: "a", text: "ok", state: "sending" }, [old], []), "pending: without `after` the desktop rule is unchanged");
+  const failed = { ...p, state: "failed" };
+  assert(survivingPending([failed], [old], []).length === 1, "pending: a failed resend is not retired by the earlier 'ok'");
+  assert(survivingPending([failed], [old, { ...old, ts: 11 }], []).length === 0, "pending: a failed send whose own echo arrived did land — no red copy beside it");
+  const first = { to: "a", text: "it's a no", state: "failed", after: priorEcho("a", "it's a no", [old]) };
+  assert(survivingPending([first], [{ ...old, text: "it's a no" }], []).length === 0, "pending: the same for a text never sent before (after: undefined)");
+  assert(M.sendError("/api/dm: timed out").startsWith("No answer yet") && M.sendError("paw: nope") === "Not delivered — nope.", "sendError: a timeout never claims 'not delivered'");
 }
 {
   const { readFileSync } = await import("node:fs");

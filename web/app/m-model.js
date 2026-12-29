@@ -193,6 +193,11 @@ export function plainError(raw) {
   return m;
 }
 
+/** Why a send shows red. A timeout proves nothing either way, so it never says "not delivered". */
+export function sendError(raw) {
+  return /timed out|TimeoutError/i.test(String(raw ?? "")) ? "No answer yet, it may have been sent." : `Not delivered — ${plainError(raw)}.`;
+}
+
 /** "14:05", "Yesterday 14:05", "Mon 14:05", or "3 Mar 14:05" — relative to `now`. */
 export function stampLabel(ts, now = Date.now()) {
   const d = new Date(ts);

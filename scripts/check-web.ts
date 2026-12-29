@@ -849,6 +849,33 @@ const stillAligned = async (ws: RawWs, label: string, ...setup: Buffer[]): Promi
   );
 }
 
+// ── one read for every channel's members; one DM per send id ─────────────────────────────────────
+{
+  const { scanBacklogs, SendOnce, Channels } = await import("../src/web.ts");
+  const calls: Array<{ names: string[]; limit?: number }> = [];
+  const msg = (name: string, ts: number) => ({ from: { name }, ts, parts: [] }) as never;
+  const ep = {
+    multiChannelHistory: async (names: string[], o?: { limit?: number }) => {
+      calls.push({ names, limit: o?.limit });
+      return [{ channel: "a", seq: 1, msg: msg("x", 5) }, { channel: "b", seq: 2, msg: msg("y", 6) }, { channel: "a", seq: 3, msg: msg("z", 7) }];
+    },
+  };
+  const ch = new Channels();
+  await scanBacklogs(ep, ch, ["a", "b", "quiet"], 50_000);
+  assert(calls.length === 1 && calls[0].names.length === 3 && calls[0].limit === 50_000, "scanBacklogs: ONE read for all channels, wide enough for all they hold");
+  assert(JSON.stringify(ch.members()) === JSON.stringify({ a: ["x", "z"], b: ["y"] }) && ch.activity({}).a.unread === 2, "scanBacklogs: authors and stamps land on their own channel");
+  await scanBacklogs(ep, ch, [], 0);
+  assert(calls.length === 1, "scanBacklogs: nothing new to scan reads nothing");
+
+  const once = new SendOnce<number>();
+  let n = 0;
+  const refuse = () => Promise.reject(new Error("down"));
+  const err = await once.run("k", refuse).catch((e: Error) => e.message);
+  await new Promise((r) => setImmediate(r));
+  assert(err === "down" && (await once.run("k", async () => ++n)) === 1, "SendOnce: a refused send is forgotten — its retry really sends");
+  assert((await once.run("k", async () => ++n)) === 1, "SendOnce: a landed send is not repeated");
+}
+
 // ── /invite ──────────────────────────────────────────────────────────────────────────────────────
 // An invite is a REQUEST (cotal has no "add someone else to a channel" — an agent joins itself), so
 // what these assert is that paw asks each agent, records only what it actually managed to ask, and

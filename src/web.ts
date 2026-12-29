@@ -723,6 +723,53 @@ export class Channels {
   }
 }
 
+/**
+ * Who has posted in each of `names`, and when, from ONE read over all of them. A read per channel cost ~12 broker
+ * requests each: at 466 channels every start of `paw web` spent the broker guard's per-minute budget for minutes, and
+ * the operator's own sends waited behind it (2026-12-28). `stored` = the messages those channels hold, so none is cut.
+ */
+export async function scanBacklogs(ep: Pick<CotalEndpoint, "multiChannelHistory">, channels: Channels, names: string[], stored: number): Promise<void> {
+  if (!names.length) return;
+  const by = new Map<string, CotalMessage[]>();
+  for (const { channel, msg } of await ep.multiChannelHistory(names, { limit: Math.max(FETCH_CAP, stored) })) {
+    if (!msg?.from) continue;
+    const list = by.get(channel);
+    if (list) list.push(msg);
+    else by.set(channel, [msg]);
+  }
+  for (const [channel, msgs] of by) {
+    channels.noteAuthors(channel, msgs.map((m) => m.from.name));
+    channels.noteStamps(channel, msgs.map((m) => m.ts));
+  }
+}
+
+/** How long a delivered send's id is remembered: a client that never saw the answer retries within this. */
+export const SEND_MEMORY_MS = 10 * 60_000;
+
+/**
+ * One client send id = one DM. A phone that gave up waiting retries with the SAME id: it joins the send still running, or
+ * gets the answer of the one that landed, never a second message. A refused send is forgotten, so its retry is real.
+ */
+export class SendOnce<T> {
+  private sends = new Map<string, Promise<T>>();
+  private readonly keepMs: number;
+  constructor(keepMs = SEND_MEMORY_MS) {
+    this.keepMs = keepMs;
+  }
+  run(id: string | undefined, send: () => Promise<T>): Promise<T> {
+    if (id === undefined) return send();
+    const running = this.sends.get(id);
+    if (running) return running;
+    const p = send();
+    this.sends.set(id, p);
+    p.then(
+      () => void setTimeout(() => this.sends.delete(id), this.keepMs).unref(),
+      () => void this.sends.delete(id),
+    );
+    return p;
+  }
+}
+
 /** What `/api/channel/<name>` answers. `historyError` is present ONLY when the backfill could not be
  *  trusted — an empty `messages` with no error means the channel really is empty. */
 export interface ChannelPayload {
@@ -1210,6 +1257,7 @@ export interface WebServer {
  * the wrong process. A port is a value, and paw does not fabricate a fallback value.
  */
 export async function startWebServer(deps: WebDeps): Promise<WebServer> {
+  const sends = new SendOnce<{ name: string }>();
   const { port, space, convo, status, trace, dm, post, bash } = deps;
   const clientRoot = deps.clientRoot ?? findClientRoot();
   const sockets = new Set<Socket>();
@@ -1764,17 +1812,19 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
 
         if (path === "/api/dm") {
           if (req.method !== "POST") return sendJson(res, 405, { error: "paw: /api/dm is POST — a send is not something a link can do" });
-          let body: { to?: unknown; text?: unknown };
+          let body: { to?: unknown; text?: unknown; id?: unknown };
           try {
-            body = jsonObject(await readBody(req)) as { to?: unknown; text?: unknown };
+            body = jsonObject(await readBody(req)) as { to?: unknown; text?: unknown; id?: unknown };
           } catch (e) {
             return badBody(res, e, "paw: body must be JSON {to, text}");
           }
+          if (body.id !== undefined && (typeof body.id !== "string" || !/^[\w-]{1,64}$/.test(body.id))) return sendJson(res, 400, { error: "paw: id must be 1-64 letters, digits, _ or -" });
+          const id = body.id;
           const to = typeof body.to === "string" ? body.to.trim() : "";
           const text = typeof body.text === "string" ? body.text : "";
           if (!to || !text.trim()) return sendJson(res, 400, { error: "paw: {to, text} are both required" });
           try {
-            const result = await dm(to, text, viaTailnet ? { byName: true } : undefined);
+            const result = await sends.run(id === undefined ? undefined : [id, to, text].join(KEY_SEP), () => dm(to, text, viaTailnet ? { byName: true } : undefined));
             // `name` is the RESOLVED agent — a folder path and a worktree handle both land here, and
             // only the send path knows which agent they became. Echoed back unresolved it would be a
             // guess, so it is reported only when the sender actually returned one.
@@ -2039,18 +2089,14 @@ async function web(argv: string[]): Promise<void> {
       for (const name of channels.seen()) if (!ranked.has(name)) ranked.set(name, 0);
       channelNames = [...ranked.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => name);
       // Seed each channel's author set from its backlog ONCE; the tap keeps it current after that. A
-      // channel that fails to read is retried next tick rather than marked scanned — silence here would
+      // scan that fails is retried next tick rather than marked done — silence here would
       // render as "nobody is in this channel", which is a claim, not an absence of data.
-      for (const name of channelNames) {
-        if (authorsScanned.has(name)) continue;
-        try {
-          const raw = await ep.channelHistory(name, { limit: FETCH_CAP });
-          channels.noteAuthors(name, raw.filter((m) => m && m.from).map((m) => m.from.name));
-          channels.noteStamps(name, raw.filter((m) => m && m.from).map((m) => m.ts));
-          authorsScanned.add(name);
-        } catch (e) {
-          errors = [...errors, `paw: couldn't scan #${name} for members (${(e as Error).message})`];
-        }
+      const unscanned = channelNames.filter((name) => !authorsScanned.has(name));
+      try {
+        await scanBacklogs(ep, channels, unscanned, unscanned.reduce((n, name) => n + (ranked.get(name) ?? 0), 0));
+        for (const name of unscanned) authorsScanned.add(name);
+      } catch (e) {
+        errors = [...errors, `paw: couldn't scan ${unscanned.length} channel(s) for members (${(e as Error).message})`];
       }
     } catch (e) {
       // A channel list paw could not read is reported, not silently emptied — the previous list stands.

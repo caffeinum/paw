@@ -531,7 +531,7 @@ A route added later is OFF on the tailnet until someone adds it here. Loopback b
 |---|---|---|
 | `GET /api/status` | allowed, **without `channels`/`channelMembers`** | the agent list + status dots |
 | `GET /api/inbox` | allowed | the conversation |
-| `POST /api/dm` | allowed, **by name only** | the send; `byName` so a folder path/handle can't spawn a new agent; DMing a sleeping registered agent wakes it, as any DM does |
+| `POST /api/dm` | allowed, **by name only** | the send; `byName` so a folder path/handle can't spawn a new agent; DMing a sleeping registered agent wakes it, as any DM does; optional `id` (both clients send one): one id = one message (`SendOnce`, 10 min), so a retry after a timeout never sends twice |
 | `POST /api/read` | allowed | clears unread (forward-only cursor) |
 | `POST /api/upload` | allowed | the photo button (images only, size cap, generated name) |
 | `GET /api/file` | allowed | still only paths in your own conversation (or uploaded here) |
@@ -588,6 +588,14 @@ returns to the screen. Photos are
 re-encoded on the phone to a ≤2048px JPEG, uploaded, then sent with the `📷 [Image #N] <path>` convention.
 Safe-area insets, `viewport-fit=cover`, dark mode via `prefers-color-scheme`, ≥44px tap targets.
 Pure parts (status dot, threads, previews, grouping) in `m-model.js`, tested in `check:web-tailnet`.
+
+### A slow send is not a failed send (2026-12-28)
+
+"it's a no" showed twice: delivered, and in red as "Not delivered". The POST's answer took >15s, `/m` gave up and called it
+failed, and a failed row was never retired by its own echo. Now `/m` waits 45s, a timeout reads "No answer yet, it may
+have been sent", a failed DM whose echo arrives goes away (`after` keeps an earlier identical send from counting), and a
+retry carries the same `id`. The slowness: every start read 466 channels' backlogs one by one (~20 broker requests
+each, ~9300) and spent the broker guard's budget for minutes; `scanBacklogs` reads them in one call (365 requests).
 
 ### Beads tab (2026-12-17)
 
