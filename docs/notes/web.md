@@ -355,8 +355,9 @@ The launchd web job runs from the checkout, and `git pull` changes the checkout 
 request; the server's routes were loaded at start. A job up for 19 days (2026-12) therefore served the new client from the
 old server: `/m` fell through to the single-page fallback and showed the desktop page, and nothing said so.
 
-src/web-code-watch.ts (`followCode`, started in `web()` beside `followDialRecord`): the baseline is the checkout's commit
-read as the module loads. Every 5s it stats HEAD, its branch's loose ref and packed-refs, and re-reads them only when one
+src/web-code-watch.ts (`followCode`, started in `web()` beside `followDialRecord`): the baseline is the checkout's commit,
+read by src/code-start.ts, which bin/paw.ts loads for `paw web` before the web graph (~700ms on a loaded machine): a pull
+during that load costs one extra restart instead of a stale server. (Only bin/paw.ts's own static imports load earlier.) Every 5s it stats HEAD, its branch's loose ref and packed-refs, and re-reads them only when one
 moved (linked worktrees through `.git` → `commondir`; branch switches and detached HEADs included). It never spawns git per
 tick. When HEAD is on another commit:
 - it waits until HEAD has stood still for 5s with no rebase, merge, cherry-pick, revert or bisect unfinished (one that
@@ -372,6 +373,18 @@ tick. When HEAD is on another commit:
 the current release, maybe older, or nothing. So it keeps serving, prints one line naming `pnpm install
 --frozen-lockfile`, and acts once the tree has been healthy for a settle.
 
+**Uncommitted edits hold the job's exit.** The relaunch loads the working tree, not the commit, so a commit made while
+someone else is mid-edit would restart into their half edit. While a tracked file in those paths differs from HEAD
+(`git status`, asked every 30s) it keeps serving and prints one line naming the file; a checkout left dirty stays on the
+old code until the edits are committed or discarded. Untracked files don't hold it. Not covered: a restart for any other
+reason (a crash, a reboot, the record watch) still loads whatever is on disk, with HEAD as its baseline.
+
+**A running `!cmd` holds it too** (`/api/bash`, bounded by its own timeout): `!git pull && pnpm build` keeps its output and
+result. Other requests in flight are cut off, and the record watch doesn't wait.
+
+**The label is read once.** `web()` takes `underWebJob()`, then deletes `XPC_SERVICE_NAME` from its env: a `paw web`
+started from a `!cmd`, or by a daemon this job's ensure() started, would otherwise exit 75 with nothing to restart it.
+
 **No loop:** the relaunched process takes the commit it starts on as its baseline, so one move is at most one restart. A
 commit whose code can't start does take `paw web` down (launchd retries, the log says why).
 
@@ -383,7 +396,7 @@ and server from one snapshot, so the mismatch above can't happen. The cost: a we
 fatal; a failed diff is asked again every minute. An unreadable HEAD at start is said once and not followed.
 
 The module is imported by src/web.ts only, so it stays out of the manager fingerprint: changing it never restarts an agent.
-`check:web-code` (hermetic: real temp repos, a linked worktree, packed refs, held rebase, lockfile, git failures, real
+`check:web-code` (hermetic: real temp repos, a linked worktree, packed refs, held rebase, lockfile, uncommitted edits, `!cmd`, git failures, real
 child processes, the fingerprint).
 
 ## participant credentials (#142)

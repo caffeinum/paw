@@ -5,7 +5,7 @@
  * is read right without git (loose, packed, detached, linked worktree, branch switch); a commit counts only when it
  * touches what paw web runs, once HEAD settled and no rebase is unfinished; uncommitted edits never count; under the web
  * job's label that is ONE line + exit 75 (a real child too), in a terminal one line and it keeps serving; a tree off its
- * lockfile holds the exit until installed; git failures are said once; a release is left alone; web.ts starts it, and
+ * lockfile, uncommitted edits or a running `!cmd` hold the exit until they end; git failures are said once; a release is left alone; web.ts starts it, and
  * the manager's fingerprint doesn't cover it.
  */
 import { execFileSync, spawn } from "node:child_process";
@@ -21,7 +21,8 @@ process.env.PAW_RELEASE = "dev";
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
 
-const { codeDiffers, followCode, gitDirs, HeadReader } = await import("../src/web-code-watch.ts");
+const { gitDirs, HeadReader } = await import("../src/code-start.ts");
+const { codeDiffers, followCode } = await import("../src/web-code-watch.ts");
 const { computeManagerFingerprint } = await import("../src/manager-fingerprint.ts");
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -197,6 +198,68 @@ try {
     f.stop();
   }
 
+  console.log("a rebase aborted, then another");
+  {
+    const root = repo("abort");
+    const from = git(root, "rev-parse", "HEAD");
+    const f = follow(root, true, { heldSayMs: 1000 });
+    const op = join(root, ".git", "rebase-merge");
+    const begin = () => {
+      mkdirSync(op);
+      commit(root, "src/web.ts");
+    };
+    begin();
+    await sleep(300);
+    git(root, "reset", "-q", "--hard", from);
+    rmSync(op, { recursive: true });
+    await sleep(1200);
+    begin();
+    await sleep(400);
+    assert(f.lines.length === 0, `the second one's wait starts over (${f.lines.join()})`);
+    assert(await until(() => f.lines.length === 1) && /a rebase is unfinished/.test(f.lines[0]), "held long: said");
+    git(root, "reset", "-q", "--hard", from);
+    rmSync(op, { recursive: true });
+    await sleep(200);
+    begin();
+    assert(await until(() => f.lines.length === 2), "a third, held long again: said again");
+    assert(f.exits.length === 0, "none of it exits");
+    f.stop();
+  }
+
+  console.log("uncommitted edits beside a commit");
+  {
+    const root = repo("dirty");
+    commit(root, "src/b.ts");
+    const f = follow(root, true, { dirtyRetryMs: 100 });
+    const g = follow(root, false);
+    put(root, "src/new.ts", "export const half =");
+    put(root, "docs/x.md", "edited\n");
+    put(root, "src/b.ts", "export const half =");
+    commit(root, "src/web.ts");
+    await until(() => f.lines.length > 0 && g.lines.length > 0);
+    commit(root, "src/web.ts");
+    await sleep(QUIET);
+    assert(f.exits.length === 0 && f.lines.length === 1 && /but src\/b\.ts has uncommitted edits/.test(f.lines[0]), `the job keeps serving, one line: ${f.lines[0]}`);
+    assert(g.lines.length === 1 && /restart `paw web`/.test(g.lines[0]), "a terminal is told as before");
+    git(root, "checkout", "-q", "--", "src/b.ts");
+    assert(await until(() => f.exits.length === 1), "discarded ⇒ exits (an untracked file and a docs edit don't hold it)");
+    f.stop();
+    g.stop();
+  }
+
+  console.log("a running !cmd");
+  {
+    const root = repo("bang");
+    let working = true;
+    const f = follow(root, true, { working: () => working });
+    commit(root, "src/web.ts");
+    await sleep(QUIET);
+    assert(f.exits.length === 0, "holds the exit");
+    working = false;
+    assert(await until(() => f.exits.length === 1), "ended ⇒ exits");
+    f.stop();
+  }
+
   console.log("lockfile ahead of node_modules");
   for (const supervised of [true, false]) {
     const root = repo(`lock-${supervised}`);
@@ -291,13 +354,41 @@ try {
     } finally {
       for (const c of [job, term, rel]) c.p.kill();
     }
+
+    // A pull while the web graph loads: the baseline is the commit from before it (bin/paw.ts loads code-start.ts first).
+    const go = join(tmp, "go");
+    const src = (f: string) => JSON.stringify(join(root, "src", f));
+    const p = spawn(process.execPath, ["--input-type=module", "-e", `import { existsSync } from "node:fs"; await import(${src("code-start.ts")}); console.log("read"); while (!existsSync(${JSON.stringify(go)})) await new Promise((r) => setTimeout(r, 20)); const { followCode } = await import(${src("web-code-watch.ts")}); followCode({ intervalMs: 20, settleMs: ${SETTLE} }); setInterval(() => {}, 1000);`], {
+      cwd: tmp,
+      env: { ...process.env, XPC_SERVICE_NAME: "dev.cotal.paw-web" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    try {
+      assert(await until(() => out.includes("read"), 20_000), `baseline read ${err}`);
+      commit(root, "src/web.ts");
+      writeFileSync(go, "");
+      assert(await until(() => p.exitCode !== null, 20_000) && p.exitCode === 75, `a commit before followCode() still counts (got ${p.exitCode}): ${err.trim()}`);
+    } finally {
+      p.kill();
+    }
   }
 
   console.log("wiring");
   const web = readFileSync(join(REPO, "src", "web.ts"), "utf8");
-  const at = web.indexOf("  followCode();");
-  assert(at > 0 && at < web.indexOf("await ensure({ needMesh: true, needManager: true, space })"), "followCode() runs before ensure()");
-  assert(!computeManagerFingerprint(REPO).files.some((f) => /web-code-watch|web-record-watch/.test(f)), "not in the manager's fingerprint");
+  // Whole lines, in order: `if (x) followCode(…)` or a commented-out call doesn't count.
+  const lineOf = (text: string, line: RegExp): number => text.split("\n").findIndex((l) => line.test(l));
+  const order = [/^  const supervised = underWebJob\(\);$/, /^  delete process\.env\.XPC_SERVICE_NAME;$/, /^  followDialRecord\(space, \{ supervised \}\);/, /^  followCode\(\{ supervised, working: \(\) => bangsRunning > 0 \}\);/, /^  const \{ server: ensured \} = await ensure\(/].map((l) => lineOf(web, l));
+  assert(order.every((l, i) => l > (order[i - 1] ?? 0)), `web(): label read, dropped, both watches, then ensure() (lines ${order})`);
+  assert(lineOf(web, /^          bangsRunning\+\+;$/) > 0 && lineOf(web, /^            bangsRunning--;$/) > lineOf(web, /^          bangsRunning\+\+;$/), "/api/bash counts its runs");
+  const bin = readFileSync(join(REPO, "bin", "paw.ts"), "utf8");
+  const early = lineOf(bin, /^if \(cmd === "web"\) await import\("\.\.\/src\/code-start\.ts"\);$/);
+  const firstLoad = lineOf(bin, /^\s*(const .* = )?await import\((?!"\.\.\/src\/code-start)/);
+  assert(early > 0 && early < firstLoad, `bin/paw.ts reads the baseline before it loads anything (lines ${early} < ${firstLoad})`);
+  assert(!computeManagerFingerprint(REPO).files.some((f) => /web-code-watch|web-record-watch|code-start/.test(f)), "not in the manager's fingerprint");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

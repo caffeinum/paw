@@ -174,7 +174,7 @@ try {
 
   console.log("web.ts follows the record before it dials");
   const web = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "web.ts"), "utf8");
-  const at = web.indexOf("followDialRecord(space)");
+  const at = web.indexOf("followDialRecord(space, ");
   assert(at > 0 && at < web.indexOf("await ensure({ needMesh: true, needManager: true, space })"), "followDialRecord(space) runs before ensure()");
 } finally {
   rmSync(home, { recursive: true, force: true });

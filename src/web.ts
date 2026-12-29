@@ -118,7 +118,7 @@ import { isRemoteSpace, pawServer } from "./server.ts";
 import { officeEmbed, type OfficeEmbed } from "./office-link.ts";
 import { logConn } from "./conn-state.ts";
 import { followCode } from "./web-code-watch.ts";
-import { followDialRecord } from "./web-record-watch.ts";
+import { followDialRecord, underWebJob } from "./web-record-watch.ts";
 import { PRESENCE_FRESH_MS, Pusher, type PushRoutes } from "./push.ts";
 import { maskLogin, parseTailnet, resolveTailnet, webPhone, webPhonePath, type Tailnet } from "./web-phone.ts";
 
@@ -1723,6 +1723,7 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
           const command = typeof body.command === "string" ? body.command.trim() : "";
           if (!agent || !command) return sendJson(res, 400, { error: "paw: {agent, command} are both required" });
           if (!bash) return sendJson(res, 501, { error: "paw: this server was built without a command runner" });
+          bangsRunning++;
           try {
             // Run it, then TELL THE AGENT — the point of `!` is that the answer becomes the agent's
             // context, not that a browser gets a terminal. The result still comes back either way, so a
@@ -1737,6 +1738,8 @@ export async function startWebServer(deps: WebDeps): Promise<WebServer> {
             return sendJson(res, 200, { ...result, delivered });
           } catch (e) {
             return sendJson(res, 400, { error: (e as Error).message });
+          } finally {
+            bangsRunning--;
           }
         }
 
@@ -1934,6 +1937,9 @@ export function webTapSubjects(space: string, remote: boolean): Array<string | u
   return [`${p}.chat.>`, `${p}.inst.>`, `${p}.svc.>`];
 }
 
+/** `!cmd` runs this process still owes an answer: their output comes back through it, so the code watch waits for them. */
+let bangsRunning = 0;
+
 async function web(argv: string[]): Promise<void> {
   // `paw web phone` only edits a file — no server, no mesh, so no node reexec.
   if (argv[0] === "phone") {
@@ -1949,8 +1955,12 @@ async function web(argv: string[]): Promise<void> {
   // Before the mesh is touched: a bad web-phone.json must fail the start, not serve loopback-only.
   const phone = resolveTailnet(flagTailnet, space);
   const tailnet = phone.tailnet;
-  followDialRecord(space); // a re-pointed record restarts the launchd job / is said loud in a terminal (src/web-record-watch.ts)
-  followCode(); // so does a checkout that moved to newer code (src/web-code-watch.ts)
+  // Read once, then dropped: a `paw web` started from a `!cmd` or by a daemon ensure() starts would inherit the label
+  // and exit with no launchd to restart it.
+  const supervised = underWebJob();
+  delete process.env.XPC_SERVICE_NAME;
+  followDialRecord(space, { supervised }); // a re-pointed record restarts the launchd job / is said loud in a terminal (src/web-record-watch.ts)
+  followCode({ supervised, working: () => bangsRunning > 0 }); // so does a checkout that moved to newer code (src/web-code-watch.ts)
   // Self-ensuring (like `paw start`/`paw global`) rather than sitting in bin's NEEDS_* gating: this is
   // a long-lived server and it needs BOTH — the mesh for the observer, the manager for the roster.
   const { server: ensured } = await ensure({ needMesh: true, needManager: true, space });

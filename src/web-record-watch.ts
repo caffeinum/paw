@@ -15,8 +15,8 @@
  * A record that can't be read (parse error, stat error) is a change too: the line names the file and the fix; under
  * launchd the relaunch then fails loud until the record is fixed. → docs/notes/web.md#follows-the-record
  */
-import { statSync } from "node:fs";
 import { recordsAtStart } from "./broker-guard-nats.ts";
+import { stamp } from "./code-start.ts";
 import { WEB_LABEL } from "./launchd-plist.ts";
 import { readRemoteMesh, remoteMeshPath, type RemoteMesh } from "./remote-mesh.ts";
 
@@ -41,17 +41,6 @@ export function dialFacts(space: string): string {
 export function underWebJob(env: NodeJS.ProcessEnv = process.env): boolean {
   const label = env.XPC_SERVICE_NAME;
   return label === WEB_LABEL || (label?.startsWith(`${WEB_LABEL}.`) ?? false);
-}
-
-/** A file's identity for a cheap "did it move?" — or "absent". */
-export function stamp(path: string): string {
-  try {
-    const s = statSync(path);
-    return `${s.ino}:${s.mtimeMs}:${s.size}`;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-    throw e;
-  }
 }
 
 export interface FollowOpts {

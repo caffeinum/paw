@@ -30,6 +30,8 @@ import { migratePersonaChannels, reportPersonaChannels } from "../src/persona-ch
 const raw = [...process.argv.slice(2)];
 if (raw.length) raw[0] = expandShortForm(raw[0]) as string;
 const cmd = raw[0];
+// The commit `paw web` runs, read before its modules load: what src/web-code-watch.ts compares against.
+if (cmd === "web") await import("../src/code-start.ts");
 // `paw <verb> --help` / `-h` (as a flag — see helpRequested) prints the verb's usage and exits, answered
 // below before ANY gate: nothing loads the mesh, starts, spawns or registers (#78).
 const wantsHelp = cmd !== undefined && helpRequested(cmd, raw.slice(1));
