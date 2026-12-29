@@ -34,9 +34,10 @@ This file is the INDEX. The full design notes, incident narratives and rationale
 
 ## cotal 0.192.0 (2026-12-03)
 Pinned **0.192.0** (all `@cotal-ai/*` exact; `@nats-io/transport-node`/`jetstream` exact 3.4.0, as every 0.192
-package pins). Patches: the core patch is DROPPED (meta Ajv + rebind consumer delete upstream; the KV
+package pins). Patches: the core patch carries only the broker-guard retry waits + the
+`Authentication Timeout` = `timeout` fix (its old meta Ajv + rebind consumer delete hunks went upstream; the KV
 CONSUMER.DELETE grants stay refused upstream but 0.192 intercepts the own-watch delete client-side, #4123 —
-`check:kv-consumer-perms` retired with the patch); the connector patch is RE-PORTED to 0.192's one-line
+`check:kv-consumer-perms` retired with those hunks); the connector patch is RE-PORTED to 0.192's one-line
 minified `dist/mcp.cjs` (goodbye-flush bound + PAW_BACKGROUND_PROBE on Stop/StopFailure/interrupt-idle + `sent=` message times in delivery metadata/wake meta; regenerate
 with `pnpm patch`, never hand-edit); `@nats-io/transport-node@3.4.0` unchanged. API delta: `loadCotalConfig(root,
 isTrustedProject)`, `createManagerInstanceIdentity(…, mint)`, `ControlEndpoint.version`, `probeConnect`
@@ -97,7 +98,7 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `src/names.ts` — `HUMAN_PEER` (default `you`, UI label) + `humanPeer(space)` (wire name: remote record `human` else `you`). → [cli.md#srcnamests](docs/notes/cli.md#srcnamests)
 - `src/global.ts` — `paw global`: always-on `global` agent at `~/.paw/global`, the wake authority;
   refuses to clobber a differently-named mapping. → [cli.md#paw-global](docs/notes/cli.md#paw-global)
-- `src/keeper.ts` — the unstick sweep on the global keeper tick (history; see the no-auto-restart rule). → [cli.md#keeper-unstick-sweep](docs/notes/cli.md#keeper-unstick-sweep)
+- `src/keeper.ts` — `unstickSweep`, unwired since the no-auto-restart rule: nothing calls it, don't wire it back. → [cli.md#keeper-unstick-sweep](docs/notes/cli.md#keeper-unstick-sweep)
 - `src/hangwatch.ts` + `src/hang-state.ts` — keeper hang watch: each tick probes every manager of THIS home here (signature + owner home, 30s hard cap, broker first); ≥10 min of silence with ≥3 calm misses, judged on TIME not tick count, raised by a calm probe (a starved host's misses don't count; 2h + 10 misses at any load does) → ONE log line + macOS notification + a mesh DM from peer `keeper` to every human peer on the roster (a headless mini's hang reaches the mac's chat), each channel retried ≤30 ticks until it lands, naming `paw restart --full --space <s>`; a `manager-hung` row in `--problems`, doctor's + ensure()'s error; one line on recovery (on the mesh also to every peer the report reached, on the roster then or not); a failed `ps`/`pgrep` is never "gone"; only cotal's EP_UNANSWERED marker on the probe is silence (an error reply = `unknown`, no miss); credential refusals = blind, 2h blind said once; one sweep per space (lock); never restarts/signals; `spaces/<s>/hangwatch.json`. `check:hangwatch`, `scripts/e2e-hangwatch.ts`. → [cli.md#keeper-hang-watch-2026-12-01](docs/notes/cli.md#keeper-hang-watch-2026-12-01)
 - `src/start.ts` — `paw start [<name>…]`: cold-start every REGISTERED agent (restart only revives live ones). → [cli.md#paw-start](docs/notes/cli.md#paw-start)
 - `src/boot-live.ts` + `src/reboot.ts` — after a reboot EVERY space comes back, not just the plist's: the keeper writes
@@ -569,27 +570,12 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 - `chaos/` (`pnpm chaos -- --seed N --minutes M [--only B1,B4] --profile local`) — seeded docker chaos run of paw
   as shipped (fake `claude` on PATH, independent observer peer, toxiproxy/nats faults); 10 behaviour oracles read only
   the event log (CLI output, observer, stub receipts, process table); `.github/workflows/chaos.yml` on dispatch — the
-  weekly schedule stays off until a recorded all-PASS baseline; proven by src mutants (table in the note). First full
-  ci runs (2026-12-05, seeds 123/4242/1010885373): not all-PASS — fixed + still-red list in testing.md's Baseline;
-  round 2 (`fix/chaos-round2`): the double bounce, dead-incarnation DMs/chat lines, slow ghost dms, slow links, sleep
-  re-forwards and the hang report fixed, B2 un-quarantined; paw-host 6g without swap; round 3: the nats.js abandoned
-  dial (the CLI that never exited), retired stand-ins / waking names in the forwarder, /quit's unsent list, the boot
-  reconcile spawn refusal and a dm's link drop fixed, the plan re-laid; round 4 (review of PR #171: part of round 3's
-  "3 seeds all-PASS" was bought by plan shields + oracles widened after reds): a dm to a live agent takes no lifecycle
-  lock (the open weakness, fixed in paw), the shields removed, B3's three fault kinds back, B4 off B9's starts, B2
-  needs all three replies, B1's link allowances measured (scripts/measure-dm-link.ts), B10 groups cron fires by their
-  `due` stamp; round 5 (fresh runs, 4 seeds): B7's pinned port trapping later dials (harness), a hang's end to every
-  peer its report reached, a timed-out spawn with no seat process asked again; 123 all-PASS on 50c02e6, still red:
-  B1 reset-bursts under B3's latency (plan collision), B2's outage reply in the seat-rejoin window, B3 `2-order`
-  (cotal redelivery); round 6 (no run): B3 "in order" = first hand-offs + `2-redelivered` ≤ 2% (cotal's marked
-  re-delivery after ack_wait), chat to a live target skips ensure(), slow links said as slow (measured dials), the
-  goodbye flush in every seat bundle, hangwatch silence = the EP_UNANSWERED marker only, broker-backoff B + hermes
-  checks green; round 7 (fresh runs, 5 seeds + a repeat, nothing in chaos/ changed): a seat booting under an older
-  incarnation's `offline` (cotal ps's name fallback) is starting, not "busy" (wake gate), broker-backoff B3 waited for
-  the flow line (it was red 3/9); a forwarder judged by the DM durable's ack floor was REVERTED (it duplicated taken DMs);
-  no seed all-PASS on the final head — still red: B4's slow trial vs B6's `paw start` (every plan), a dm to a live seat
-  stopped seconds later is lost, B2 `1-twice` from the stub's resend after cotal_dm's "outcome unknown", B3 rule 5 on a
-  failed reply, round 5's B1/B2 items. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
+  weekly schedule stays off until a recorded all-PASS baseline; proven by src mutants (table in the note). No seed is
+  all-PASS yet. Still red: B4's slow trial vs B6's `paw start` (every plan), a dm to a live seat stopped seconds later
+  is lost, B2 `1-twice` from the stub's resend after cotal_dm's "outcome unknown", B3 rule 5 on a failed reply, B1
+  reset-bursts under B3's latency (plan collision), B2's outage reply in the seat-rejoin window. A forwarder judged by
+  the DM durable's ack floor duplicates taken DMs: don't bring it back. Fixes and runs per round are in the note's
+  Baseline. → [testing.md#chaos-suite-chaos](docs/notes/testing.md#chaos-suite-chaos)
 
 ## Env knobs (condensed — full text: [lifecycle.md#env-knobs](docs/notes/lifecycle.md#env-knobs))
 - `PAW_SPACE` — default space (`paw`); set-but-empty fails loud (it used to mean the live `paw`).
@@ -608,8 +594,8 @@ Each entry: what it is + the most load-bearing rule. Full notes behind the link.
 ## Dev
 - ESM, tsx, no build step: `pnpm paw <cmd>`. `pnpm typecheck`, `pnpm check:launch` (+ the other `check:*`).
 - Launcher `~/.local/bin/paw` is generated (`sh scripts/install-launcher.sh`), may exec bun (always `--no-install`); verify the manager process is `node …/tsx/…`, never bun.
-- **GitHub:** `main` tracks `origin/main` (caffeinum/paw); work lands as branches → PRs → merged on GitHub
-  (since 2026-10-19). Local `private-main` is a frozen archive of the pre-2026-09-10 history, never pushed —
+- **GitHub:** `main` tracks `origin/main` (caffeinum/paw); commit and push straight to `main`, no PRs
+  (since 2026-11-11). Local `private-main` is a frozen archive of the pre-2026-09-10 history, never pushed —
   `scripts/githooks/pre-push` refuses it. Visibility is the operator's call.
 - pnpm 11 reads settings from `pnpm-workspace.yaml` (`allowBuilds.esbuild: false`, `verifyDepsBeforeRun: false`).
 - Full Dev notes: [lifecycle.md#dev](docs/notes/lifecycle.md#dev).
